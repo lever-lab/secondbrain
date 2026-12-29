@@ -22,9 +22,9 @@
 - **两阶段中文召回**：
   - **第一阶段（`exact`）**：精确中文连续短语 + 全词 `AND`，保障最高精准度。
   - **第二阶段（`relaxed_2gram`）**：当精确命中不足时自动触发，将较长中文连续词切分为重叠 2-gram 做 `OR` 召回并按词项覆盖率过滤低相关噪音，排在精确命中之后返回。
-- **双池防饿死候选初筛与信噪比加权排序（Phase 9E 加固）**：当未显式指定 `role` 过滤时，`engine/state/fts.py` 在 `exact` 与 `relaxed_2gram` 两阶段各并行拉取两路索引候选池——**人类原声保护池**（`role IN ('user', 'note')`）与**全局混合池**（全角色）——按 `coordinate` 合并去重后再统一走 `ROLE_WEIGHTS`（`user` > `note` > `assistant` > `import` > `record`）与温和时间新鲜度微加权，彻底杜绝几十条 AI 长回复在加权前把短 `user` 原话挤出候选池（零 Schema 变更，显式传 `role` 时仍走单路查询）。
+- **双池防饿死候选初筛与信噪比加权排序**：当未显式指定 `role` 过滤时，`engine/state/fts.py` 在 `exact` 与 `relaxed_2gram` 两阶段各并行拉取两路索引候选池——**人类原声保护池**（`role IN ('user', 'note')`）与**全局混合池**（全角色）——按 `coordinate` 合并去重后再统一走 `ROLE_WEIGHTS`（`user` > `note` > `assistant` > `import` > `record`）与温和时间新鲜度微加权，彻底杜绝几十条 AI 长回复在加权前把短 `user` 原话挤出候选池（零 Schema 变更，显式传 `role` 时仍走单路查询）。
 - **相邻上下文窗**：传入 `--context N` 时，为每条命中附带同文件（优先同 `session`）前后相邻的脱敏短预览（`context.before` / `context.after`），一步看懂上下文指代。
-- **并发写锁、原子重建、过滤版本与全读链隐私护栏（Phase 8A）**：
+- **并发写锁、原子重建、过滤版本与全读链隐私护栏**：
   - `engine/state/fts.py` 所有写操作经 `.runtime/state/.fts5.lock` 独占 `fcntl.flock` 串行化；`reset=True` 先在同目录临时库建完再经 `os.replace()` 原子替换并清理旧 WAL/SHM 旁文件；`meta` 表同步维护 `schema_version` 与 `filter_version`，过滤规则升级时自动触发重建。
   - `reader.py`（`Path.relative_to()`）与 `privacy.py`（`is_protected_path` + 结构化 `has_stop_marker`）覆盖全读链，对受保护目录与显式 `ai-stop`/`禁止读取` 文件执行代码层硬拦截。
   - `engine.state.cli query` 命中活跃外部资产时自动附带伴随 `assets` 字段返回，绝不污染 `fts5.sqlite` 索引。
@@ -52,8 +52,8 @@
 }
 ```
 
-- **零废探与全链路过滤透传（Phase 9E）**：`engine.state.cli query`、`engine.recall.service.recall()`、`engine.recall.cli recall`、MCP `sb_recall`（stdio / `--remote` / Streamable HTTP `POST /mcp`）与 HTTP `GET /v1/recall` 统一透传 `role`、`source`、`date_from`、`date_to`、`stream` 与 `context`（`0..3`，返回脱敏 `{before, after}`）。带过滤条件的查询、精确/日期/坐标/ID 查询，以及配置 `SB_HINDSIGHT_ENABLED=0` 的环境均直走本地 FTS5，不触发多余网络探活。
-- **本地轻量向量启用门槛与零冗余观测信号（Phase 9E）**：不按固定条数门槛强行上向量；复用既有审计与复盘台账采集客观信号：
+- **零废探与全链路过滤透传**：`engine.state.cli query`、`engine.recall.service.recall()`、`engine.recall.cli recall`、MCP `sb_recall`（stdio / `--remote` / Streamable HTTP `POST /mcp`）与 HTTP `GET /v1/recall` 统一透传 `role`、`source`、`date_from`、`date_to`、`stream` 与 `context`（`0..3`，返回脱敏 `{before, after}`）。带过滤条件的查询、精确/日期/坐标/ID 查询，以及配置 `SB_HINDSIGHT_ENABLED=0` 的环境均直走本地 FTS5，不触发多余网络探活。
+- **本地轻量向量启用门槛与零冗余观测信号**：不按固定条数门槛强行上向量；复用既有审计与复盘台账采集客观信号：
   - 被动信号：`engine.runtime.audit.summarize_access()` 统计 `zero_hit_recalls`（覆盖全部模块中 `ok=True`、`hits == 0` 的 `recall`/`sb_recall`/`query`/`search` 调用）并在 `engine.runtime.health --recent-reads` 展示（零查询词持久化、不影响健康状态）；
   - 主动信号：`engine/safeguards/store.py` 在 `FAILURE_CLASSES` 中纳入 `"recall_miss"`，确认为真实漏召回（连多组 `queries` 同义扩展也捞不到已知历史原话）时直接经 `engine.safeguards.cli record --failure-class recall_miss` 记入既有复盘台账。
   - 仅当出现以下真实信号之一时，在 `.runtime/state/` 启用可重建的本地轻量向量派生索引：
@@ -63,7 +63,7 @@
 
 ## 4. 统一读/调用层（`engine/recall/`）与独立上层空间索引
 
-为在不触碰、不迁移 `.runtime/state/fts5.sqlite` 的前提下补齐「写侧已覆盖全上层空间、读侧仍偏重 `01-记忆层`」的结构断层，Phase 9A 引入面向 Agent 真实场景的只读统一门面 `engine/recall/` 与独立轻量上层空间索引：
+为在不触碰、不迁移 `.runtime/state/fts5.sqlite` 的前提下补齐「写侧已覆盖全上层空间、读侧仍偏重 `01-记忆层`」的结构断层，`engine/recall/` 提供面向 Agent 真实场景的只读统一门面与独立轻量上层空间索引：
 
 - **独立轻量上层空间索引（`.runtime/state/upper_fts.sqlite`）**：
   - 纯 Python 标准库 SQLite FTS5（`unicode61 remove_diacritics 0`），覆盖 8 类上层来源：`principles`（原则层与细分原则）、`cognition`（正式认知页）、`hypothesis`（待验假设池）、`safeguards`（防呆清单 + 复盘台账）、`knowledge`（领域知识笔记，跳过 `_categories.md` / `INDEX.md`）、`assets`（仅索引 `working`/`evergreen` 活跃登记元数据，绝不越界读取外部资产正文）、`timeline`（事件总检索表、热记忆卡、大事记与年度时间轴）与 `leverage`（杠杆与产出）。

@@ -2,7 +2,7 @@
 
 # 治理、快慢双通道与原则卫生机制
 
-> **状态：已收敛并落地（2026-12-28 更新，含 Phase 8B 认知相对权威态与 Phase 9B MCP 快通道边界；总导航见 [文档中心](README.md)）。**
+> **状态：现行规范（含认知相对权威态与 MCP 快通道边界；总导航见 [文档中心](README.md)）。**
 > `engine.state.cli pref`（`set|get|list|unset|rollback|brief`）、§9.2 确定性夜间晋升候选扫描器（`engine.safeguards.cli promote-scan`）、§9.3 认知原地相对权威与代码层 AI 写权硬锁（`engine/knowledge/governance.py`）、纯英文空白原则骨架（`templates/vault/00-principles/`）及 `check_boundaries.py` 模板守门均已实现并验收。
 
 下文目录名采用 `engine/paths.toml` 的英文默认名。私人库可通过不入 Git 的 `.runtime/paths.local.toml` 映射为本地化名称（例如 `02-spaces/state/live-preferences.md` 对应 `02-上层空间/事实与状态/实时偏好与当前配置.md`，`02-spaces/safeguards/principle-promotion-queue.md` 对应 `02-上层空间/防呆与复盘/原则与偏好候选队列.md`）。
@@ -80,11 +80,11 @@
 
 仓库严格执行 **「机制与骨架开源，价值观与个人边界 100% 私有」**：
 
-| 维度 | 开源跟踪仓（`secondbrain-core`） | 个人私有区（`vault/00-原则层/`，永久 `.gitignore`） | 宿主客户端适配层 |
+| 维度 | 开源跟踪仓（`secondbrain`） | 个人私有区（`vault/00-原则层/`，永久 `.gitignore`） | 宿主客户端适配层 |
 | --- | --- | --- | --- |
-| **语种与定位** | **代码、文件名与默认框架模板纯英文**；**文档说明中英双版**（`docs/` + `docs/zh-CN/`） | 个人真实原则宪法与中文 `细分原则/`（**唯一跨工具真源**） | 面向单个客户端的薄壳路由与平台特有交互 |
-| **包含内容** | ① 中英双版治理规范（8 阶概念边界、快慢双通道、退役机制）；<br>② 纯英文 `templates/vault/00-principles/00-personal-principles.md` 结构化注释引导骨架（**零预填个人价值观**）；<br>③ 纯英文 `00-agent-rules.md` 开箱即用通用安全与读写护栏；<br>④ 纯英文 `sub-principles/INDEX.md` 边界与退役模板 | 个人总原则、扩展版 Agent 规则与私有领域规范书 | 平台专属触发与工具路由，按路径指向 `vault/00-原则层/`，**绝不复制原则正文** |
-| **自动化守门** | `engine/tests/check_boundaries.py` 自动拦截非 ASCII 跟踪路径、`templates/vault/` 内任何中文字符、个人标记与特定职业路径 | 仅由本人慢通道签发，纳入加密冷备 | 随客户端独立升级或更换，绝不丢失个人原则 |
+| **语种与定位** | **代码、文件名与默认框架模板纯英文**；**全仓 1:1 英中双语文档**（`docs/` + `docs/zh-CN/`） | 用户个人原则与可选本地化 `细分原则/`（**唯一跨工具真源**） | 面向单个客户端的薄壳路由与平台特有交互 |
+| **包含内容** | ① 中英双版治理规范（8 阶概念边界、快慢双通道、退役机制）；<br>② 纯英文 `templates/vault/00-principles/00-personal-principles.md` 结构化注释引导骨架（**零预填个人价值观**）；<br>③ 纯英文 `00-agent-rules.md` 开箱即用通用安全与读写护栏；<br>④ 纯英文 `sub-principles/INDEX.md` 边界与退役模板 | 用户自定原则、扩展版 Agent 规则与私有领域规范 | 平台专属触发与工具路由，按路径指向 `vault/00-原则层/`，**绝不复制原则正文** |
+| **自动化守门** | `engine/tests/check_boundaries.py` 自动拦截非 ASCII 跟踪路径、`templates/vault/` 内任何中文字符、个人标记与敏感领域路径 | 仅由用户慢通道签发，纳入加密冷备 | 随客户端独立升级或更换，绝不丢失个人原则 |
 
 ## 7. 角色权限矩阵与内容四分界
 
@@ -92,7 +92,7 @@
 | --- | --- | --- | --- | --- |
 | 一般 Agent（IDE 代理、领域助手、外部 CLI） | 只读（按需） | 只读 + 只追加采集 | 只读；快通道只能经受控 CLI 或技能写入 | 严禁直写 `00-原则层/`。明确实时偏好 → 快通道；长期原则 → 只提议 |
 | 第二大脑引擎（定时任务、CLI） | 只读参照 | 只读 | 增量写入自身模块；只追加写入 `02-上层空间/防呆与复盘/原则与偏好候选队列.md` | 产出并查重候选，绝不修改 `00-原则层/` |
-| 单一治理入口（本人，或本人明确批准 diff 后的授权管家） | 唯一可写 | 不改写历史 | 审核合并、整合与清理 | 展示完整 diff → 本人确认 → 落盘 → 记入 `vault/演进日志.md` |
+| 单一治理入口（用户本人，或经明确批准 diff 后的受权维护代理） | 唯一可写 | 不改写历史 | 审核合并、整合与清理 | 展示完整 diff → 用户确认 → 落盘 → 记入 `vault/演进日志.md` |
 
 一般 Agent 仅在涉及本人过往对话、既有决定、个人原则、偏好、进行中的项目或记录要求时查询第二大脑；纯通用知识不触发查询。
 
@@ -130,7 +130,7 @@
 - 按游标增量扫描近期 `01-记忆层/` 与实时偏好变更历史；对照 `00-原则层/`（只读）与既有队列查重；向 `02-上层空间/防呆与复盘/原则与偏好候选队列.md` 追加 `0..N` 条带证据候选（状态 `pending|approved|rejected|archived`）。
 - 已接入 `scripts/jobs/nightly.sh`，支持 `--dry-run`，绝不修改 `00-原则层/`。
 
-### 9.3 正式认知原地相对权威与代码层写权硬锁（Phase 8B / 9B）
+### 9.3 正式认知原地相对权威与代码层写权硬锁
 
 - **原地 5 态演进（`engine/knowledge/governance.py`）**：正式认知页在 `正式认知/` 原路径内经 `auto`、`confirmed`、`verified`、`needs_review`、`superseded` 演进（历史无字段页自动归一化为 `auto`）。
 - **代码层 AI 写权硬锁**：AI 提炼 `formal_add`/`promote` 强制写 `authority="auto"`；AI `revise` 命中 `confirmed`/`verified` 页时绝不修改原页，脱敏并幂等去重入队 `待复核建议.md`（`review-queue.md`）；删除仅允许 `authority == "auto"` 白名单。

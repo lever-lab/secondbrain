@@ -2,7 +2,7 @@ English | [简体中文](zh-CN/GOVERNANCE_AND_CHANNELS.md)
 
 # Governance, Fast/Slow Dual Channels, and Principle Hygiene
 
-> **Status: Converged and shipped (updated 2026-12-28, including Phase 8B relative cognition authority and Phase 9B MCP fast-channel boundaries; see the [Documentation Hub](README.md) for top-level navigation).**
+> **Status: Active specification (including in-place relative cognition authority and MCP fast-channel boundaries; see the [Documentation Hub](README.md) for top-level navigation).**
 > `engine.state.cli pref` (`set|get|list|unset|rollback|brief`), the §9.2 deterministic nightly promotion-candidate scanner (`engine.safeguards.cli promote-scan`), §9.3 in-place relative cognition authority and code-level AI write-lock enforcement (`engine/knowledge/governance.py`), the pure-English blank principle skeleton (`templates/vault/00-principles/`), and `check_boundaries.py` template guards are all implemented and verified.
 
 Directory names below follow the default English contract in `engine/paths.toml`. Private vaults can map any path to localized names via the gitignored `.runtime/paths.local.toml` override (for example, mapping `02-spaces/state/live-preferences.md` or `02-spaces/safeguards/principle-promotion-queue.md` to localized filenames via `templates/paths.zh-CN.toml`).
@@ -80,11 +80,11 @@ Without a retirement mechanism, a principle layer inevitably bloats and rots. Fo
 
 The repository strictly enforces **"open-source mechanisms and skeleton; 100% private values and personal boundaries"**:
 
-| Dimension | Open-Source Tracked Repo (`secondbrain-core`) | Private Personal Zone (`vault/00-principles/`, permanently `.gitignore`d) | Host Client Adapter Layer |
+| Dimension | Open-Source Tracked Repo (`secondbrain`) | Private Personal Zone (`vault/00-principles/`, permanently `.gitignore`d) | Host Client Adapter Layer |
 | --- | --- | --- | --- |
-| **Language & Role** | **Pure English code, filenames, and default framework templates**; **bilingual English/Chinese documentation** (`docs/` + `docs/zh-CN/`) | Real personal constitution and localized `sub-principles/` (**single cross-tool source of truth**) | Thin client-specific routing and platform-native interaction glue |
-| **Contents** | (1) Bilingual governance specs (8-tier concept boundaries, fast/slow channels, retirement mechanisms);<br>(2) pure-English `templates/vault/00-principles/00-personal-principles.md` structured guided skeleton (**zero pre-filled personal values**);<br>(3) pure-English `00-agent-rules.md` out-of-the-box universal safety and read/write guardrails;<br>(4) pure-English `sub-principles/INDEX.md` boundary and retirement template | Personal master principles, extended agent rules, and private domain rulebooks | Platform-specific triggers and tool routing pointing by path to `vault/00-principles/`, **never duplicating principle prose** |
-| **Automated Guards** | `engine/tests/check_boundaries.py` automatically rejects non-ASCII tracked paths, any CJK characters inside `templates/vault/`, personal markers, and profession-specific paths | Signed off only via the user's slow channel and included in encrypted cold backups | Upgraded or swapped independently per client without ever losing personal principles |
+| **Language & Role** | **Pure English code, filenames, and default framework templates**; **1:1 bilingual English/Chinese documentation** (`docs/` + `docs/zh-CN/`) | User's private principles and optional localized `sub-principles/` (**single cross-tool source of truth**) | Thin client-specific routing and platform-native interaction glue |
+| **Contents** | (1) Bilingual governance specs (8-tier concept boundaries, fast/slow channels, retirement mechanisms);<br>(2) pure-English `templates/vault/00-principles/00-personal-principles.md` structured guided skeleton (**zero pre-filled personal values**);<br>(3) pure-English `00-agent-rules.md` out-of-the-box universal safety and read/write guardrails;<br>(4) pure-English `sub-principles/INDEX.md` boundary and retirement template | User's own personal principles, extended agent rules, and private domain rulebooks | Platform-specific triggers and tool routing pointing by path to `vault/00-principles/`, **never duplicating principle prose** |
+| **Automated Guards** | `engine/tests/check_boundaries.py` automatically rejects non-ASCII tracked paths, any CJK characters inside `templates/vault/`, personal markers, and private domain paths | Signed off only via the user's slow channel and included in encrypted cold backups | Upgraded or swapped independently per client without ever losing personal principles |
 
 ## 7. Role Permission Matrix and Four-Way Content Boundaries
 
@@ -130,7 +130,7 @@ Ordinary agents query SecondBrain only when a request involves the user's past c
 - Incrementally scans recent `01-memory/` entries and live-preference change history by cursor; deduplicates against `00-principles/` (read-only) and the existing queue; appends `0..N` evidence-backed candidates (`pending|approved|rejected|archived`) to `02-spaces/safeguards/principle-promotion-queue.md`.
 - Wired into `scripts/jobs/nightly.sh`, supports `--dry-run`, and never modifies `00-principles/`.
 
-### 9.3 In-Place Relative Cognition Authority and Code-Level Write Lock (Phase 8B / 9B)
+### 9.3 In-Place Relative Cognition Authority and Code-Level Write Lock
 
 - **Five-state in-place lifecycle (`engine/knowledge/governance.py`)**: Formal cognition pages evolve in place under `02-spaces/cognition/formal/` across `auto`, `confirmed`, `verified`, `needs_review`, and `superseded` (legacy pages without the field are normalized to `auto`).
 - **Code-level AI write lock**: AI extraction (`formal_add`/`promote`) is hardcoded to write `authority="auto"`; when AI `revise` targets a `confirmed`/`verified` page, it never edits the page in place, instead redacting and idempotently enqueueing the suggestion into `review-queue.md`; deletion is restricted strictly to the `authority == "auto"` allowlist.

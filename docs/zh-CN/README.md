@@ -38,7 +38,7 @@
 | --- | --- | --- |
 | [`ROADMAP.md`](ROADMAP.md) | [English](../ROADMAP.md) | **公开工程路线图。** 三条黄金运行闭环、`v0.1.0` 已交付基线、明确边界与 `v0.2+` 开放演进方向 |
 | [`EVOLUTION_AND_ADR.md`](EVOLUTION_AND_ADR.md) | [English](../EVOLUTION_AND_ADR.md) | **演进脉络与 12 项核心架构决策记录（ADR）。** 完整记录两层微内核、零依赖、双层检索、代码级人机写权分离与隐私防线背后的第一性原理取舍 |
-| [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) | [English](../GOVERNANCE_AND_CHANNELS.md) | 快慢双通道治理、`00-原则层/` 三文件边界、防僵化体检与规则退役机制、Phase 8B 认知相对权威态与 AI 写权硬锁 |
+| [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) | [English](../GOVERNANCE_AND_CHANNELS.md) | 快慢双通道治理、`00-原则层/` 三文件边界、防僵化体检与规则退役机制、认知相对权威态与 AI 写权硬锁 |
 | [`CAPTURE_DESIGN.md`](CAPTURE_DESIGN.md) | [English](../CAPTURE_DESIGN.md) | 记忆层存储规范（`sb-mem-v2`）、4 核心仓 + DIY `streams.toml`、4 类源形态插件、12 个内置适配器（含 `claude_code`、`apple_notes`、`markdown_archive`）+ `local:` 本地热挂载、共享噪音过滤与多机同步 |
 | [`RETRIEVAL_DESIGN.md`](RETRIEVAL_DESIGN.md) | [English](../RETRIEVAL_DESIGN.md) | 四类查找动作、FTS5 v2（写锁/原子重建/`filter_version`）、伴随外部资产召回、统一读/调用层（`engine/recall/`）与独立上层空间索引 `upper_fts.sqlite` |
 | [`BACKUP_DESIGN.md`](BACKUP_DESIGN.md) | [English](../BACKUP_DESIGN.md) | 加密冷备与还原验真（`engine/backup/`）：`tar + zstd/gzip + age` 公钥快照、GFS 留存、`rrsync` NAS 同步与隔离沙盒解密校验 |
@@ -79,7 +79,7 @@
 
 - `engine.recall` 与 `engine.mcp`：统一读/调用层（`brief`/`recall`/`preflight`/`trace`/`manifest`/`index`，独立上层空间索引 `.runtime/state/upper_fts.sqlite` + 只读沙箱 `:memory:` 降级）与纯标准库 stdio MCP Server（暴露 `sb_brief`、`sb_recall`、`sb_preflight`、`sb_trace` 与仅双向门 `sb_capture`）。
 - `engine.state` 与 `engine.views`：`02-上层空间/事实与状态/`——FTS5 v2 本地全文检索（写锁 + 原子重建 + `filter_version` + 人类原声防稀释双池）、活动备忘录原地镜像 `live-notes/`、快通道实时偏好 CLI（`live-brief.md`）、可选 Hindsight 单向加速桥、每日事记、事件总检索表、热记忆卡及多尺度个人时间轴/大事记。
-- `engine.knowledge`：`02-上层空间/个人认知/` 与 `领域知识/`——零静默截断直读 `01-记忆层/`、双模式提炼（`extract` / `prepare`+`apply`）、Phase 8B 相对权威态与 AI 写权硬锁（`待复核建议.md`）、防误杀复活、`consolidate` 权威分栏 MOC 与 `pinned-brief.md`。
+- `engine.knowledge`：`02-上层空间/个人认知/` 与 `领域知识/`——零静默截断直读 `01-记忆层/`、双模式提炼（`extract` / `prepare`+`apply`）、原地相对权威态与 AI 写权硬锁（`待复核建议.md`）、防误杀复活、`consolidate` 权威分栏 MOC 与 `pinned-brief.md`。
 - `engine.safeguards`：`02-上层空间/防呆与复盘/`——偏差台账、活清单、五字段语义 `audit`、安静 `daily-review` / `monthly-audit`、确定性 `promote-scan` 与 `01-记忆层/` 纯文本前缀 SHA-256 防篡改指纹链（`integrity.py`）。
 - `engine.media` 与 `engine.assets`：共享防穿越/防符号链接安全挂载内核，承载只读 `media://` 指针与外部 `asset://` 生产资产全生命周期治理（`managed` + `readonly`、零物理删除、伴随活跃资产召回）。
 - `engine.runtime`：路径解析（`paths.toml`）、机器可读契约注册表（`contracts.py`）、统一外发脱敏与受保护区/停读硬拦截（`privacy.py`）、无隐私调用审计（`audit.py`）、一键只读体检（`health.py`）、作业锁与台账（`jobs.py`）与统一模型配置加载器（`models.py`）。

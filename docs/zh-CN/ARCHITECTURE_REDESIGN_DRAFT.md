@@ -172,7 +172,7 @@ evolution-log.md      (演进日志.md)    只追加结构演进与规则退役�
 - **回答**：本人形成了哪些可证伪、可跨情境复用的个人决策模型？
 - **区域**：`正式认知/`（严格一页一个核心判断，四要素完备：核心判断、成立前提、边界/反例、一手坐标）、`待验假设池.md`（未成熟的可检验半成品，无固定过期时间）、`待复核建议.md`（AI `revise` 命中已核定页时的建议队列）、`提炼排除与偏好.md`（结构化排除与防误杀反馈，每次提炼前必读）、只读权威分栏 `主题索引.md`（MOC）。
 - **四道硬准入关**：本人归属、去事件、去防呆、可证伪。
-- **Phase 6 & Phase 8B 加固与相对权威保证**：
+- **运行态加固与相对权威保证**：
   - **双轨读时输入**：`user` 与 `note` 主通道保留在单条投影窗内；紧邻的上一条 `assistant` 仅以受限短挂件 `assistant_context` 附带；`import` 与 `record` 移出提炼输入。
   - **代码层归属硬校验**：`extract` 与 `apply` 确定性拒绝任何缺少已验证 `user`/`note` 坐标的写入。
   - **预算受控的 MAP / REDUCE 扩展**：MAP 只喂排除反馈 + 精简正式认知目录；REDUCE 喂全量精简索引 + 预算受控的确定性 Top-K 相关正式页全文召回，大库场景下每块严格不爆窗。
@@ -196,9 +196,9 @@ evolution-log.md      (演进日志.md)    只追加结构演进与规则退役�
 
 ## 7. 统一读/MCP 调用面、通用生态适配与开放核心边界
 
-- **统一读/调用层与纯标准库 stdio MCP（`engine/recall/`、`engine/mcp/`，Phases 8C–9B）**：
+- **统一读/调用层与纯标准库 stdio MCP（`engine/recall/`、`engine/mcp/`）**：
   - 独立轻量上层空间 FTS5 索引（`.runtime/state/upper_fts.sqlite`，由 `nightly.sh` 的 `upper-index` 刷新，只读沙箱自动降级 `:memory:` 内存建库）与 `01-记忆层` FTS5 互补解耦、互不破坏。
   - 各端 Agent 统一收敛至 **5 个语义原语**，由纯标准库 stdio MCP Server（`engine.mcp.server`）与 CLI 回退（`engine.recall.cli`）暴露：`sb_brief`（开场定位）、`sb_recall`（严格分栏与权威排序全层召回）、`sb_preflight`（行动前防呆/原则检查）、`sb_trace`（精确原文/时间轴回溯）与 `sb_capture`（仅限双向门快通道随手记/实时偏好写入）。
   - 配套严格只读 `SessionStart` 钩子（`scripts/hook_session_start.py`）、零依赖插件模板（`templates/plugins/`）与无隐私元数据审计日志（`.runtime/logs/recall_audit.jsonl`，经 `engine.runtime.health --recent-reads 10` 查看）。
 - **协议优先、客户端无关**：通过四个通用插座适配大众聊天 App、桌面 Agent、命令行编程工具与纯 Markdown 笔记生态：① 统一 `CaptureEntry` 与 `writer.py` 写入插座；② 纯标准库 stdio MCP / 本地 CLI / `SKILL.md`；③ 可便携导出的上下文包；④ 纯 Markdown 原生兼容。
-- **开放核心与价值观中立**：`secondbrain-core` 保持 100% 开源，代码、文件名与 `templates/vault/` 空白骨架均为纯英文且零预填个人价值观（由 `check_boundaries.py` 自动守门），个人原则、私有库与可选商业扩展物理隔离。详见 [GOVERNANCE_AND_CHANNELS.md](GOVERNANCE_AND_CHANNELS.md) 与 [ROADMAP.md](ROADMAP.md)。
+- **开放核心与价值观中立**：`SecondBrain` 保持 100% 开源，代码、文件名与 `templates/vault/` 空白骨架均为纯英文且零预填个人价值观（由 `check_boundaries.py` 自动守门），个人原则、私有库与可选外部扩展物理隔离。详见 [GOVERNANCE_AND_CHANNELS.md](GOVERNANCE_AND_CHANNELS.md) 与 [ROADMAP.md](ROADMAP.md)。

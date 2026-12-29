@@ -172,7 +172,7 @@ Every core or extension module under `02-spaces/` obeys the same seven non-negot
 - **Answers:** what falsifiable, cross-context personal decision models has the user formed?
 - **Areas:** `formal/` (strictly one core judgment per page with 4 elements: core judgment, premises, boundary/counterexample, primary coordinates), `hypothesis-pool.md` (immature testable drafts, no fixed expiry/TTL), `review-queue.md` (AI revision proposals targeting protected confirmed/verified pages), `extraction-feedback.md` (structured exclusion & anti-false-kill feedback read before every run), and read-only authority-partitioned `topic-index.md` (MOC).
 - **Four hard admission gates:** user attribution, event-independence, non-safeguard separation, falsifiability.
-- **Hardened runtime & relative authority guarantees (Phases 6 & 8B):**
+- **Hardened runtime & relative authority guarantees:**
   - **Two-track read-time input:** primary `user` and `note` entries kept verbatim inside the per-entry projection window; immediately preceding `assistant` turns attached only as bounded `assistant_context`; `import` and `record` excluded.
   - **Code-enforced attribution gate:** `extract` and `apply` reject any write lacking a verified `user` or `note` coordinate.
   - **Budget-safe MAP/REDUCE scaling:** MAP passes receive only exclusion feedback + a compact formal catalog; REDUCE receives the full compact index plus deterministic budget-bounded Top-K full-text recall of relevant formal pages, keeping every call within the prompt window even on large vaults.
@@ -196,9 +196,9 @@ Every core or extension module under `02-spaces/` obeys the same seven non-negot
 
 ## 7. Unified Read/MCP Plane, Ecosystem Adaptation & Open-Core Boundary
 
-- **Unified read/recall plane & pure-stdlib stdio MCP (`engine/recall/`, `engine/mcp/`, Phases 8C–9B):**
+- **Unified read/recall plane & pure-stdlib stdio MCP (`engine/recall/`, `engine/mcp/`):**
   - An independent lightweight upper-space FTS5 index (`.runtime/state/upper_fts.sqlite`, refreshed nightly via `upper-index` with read-only `:memory:` fallback) complements the `01-memory/` FTS5 index without altering it.
   - All agent access converges onto **5 semantic primitives** exposed natively over pure-stdlib stdio MCP (`engine.mcp.server`) and CLI fallback (`engine.recall.cli`): `sb_brief` (orientation), `sb_recall` (strictly partitioned multi-layer recall with authority ranking), `sb_preflight` (pre-action safeguards + principles check), `sb_trace` (exact verbatim/timeline traceback), and `sb_capture` (two-way-door fast-channel thought/preference writes only).
   - Paired with a strictly read-only `SessionStart` hook (`scripts/hook_session_start.py`), zero-dependency plugin templates (`templates/plugins/`), and privacy-safe metadata-only audit logging (`.runtime/logs/recall_audit.jsonl`, inspected via `engine.runtime.health --recent-reads 10`).
 - **Protocol-first, client-agnostic adaptation:** supports chat apps/web clients, desktop Agent clients, coding CLIs, and Markdown note ecosystems via four universal sockets: (1) single `CaptureEntry` inlet & `writer.py`, (2) pure-stdlib stdio MCP / local CLI / `SKILL.md`, (3) portable context exports, and (4) native plain-Markdown compatibility.
-- **Open-core & value neutrality:** `secondbrain-core` stays 100% open source with pure-English code, filenames, and blank `templates/vault/` skeletons (zero pre-filled personal values, enforced by `check_boundaries.py`), while personal principles, vaults, and optional commercial extensions remain physically separated. See [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) and [`ROADMAP.md`](ROADMAP.md).
+- **Open-core & value neutrality:** `SecondBrain` stays 100% open source with pure-English code, filenames, and blank `templates/vault/` skeletons (zero pre-filled personal values, enforced by `check_boundaries.py`), while personal principles, vaults, and optional external extensions remain physically separated. See [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) and [`ROADMAP.md`](ROADMAP.md).

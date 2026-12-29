@@ -96,7 +96,7 @@ python3 -m engine.runtime.init --install-scheduler --dry-run --json
 ### 阶段 3：确认后执行落地与全链路验真
 
 ```bash
-# 1. 生成 .runtime/capture_sources.toml（已有配置默认绝不覆盖；--machine 为可选本机标识，可省略或填如 mac-mini / win-home）
+# 1. 生成 .runtime/capture_sources.toml（已有配置默认绝不覆盖；--machine 为可选本机标识，可省略或填如 home-hub / win-home）
 python3 -m engine.capture.cli discover --write-config --machine "MACHINE_ID"
 
 # 2. 真实日志首次增量采集 + FTS5 索引（大体积渐进首灌可加 --since-days 30）

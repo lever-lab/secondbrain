@@ -166,5 +166,5 @@ flowchart LR
 - **最终抉择与第一性原理依据**：采用经开源史长期验证的 **「主权微内核（`AGPL-3.0` + 类 SQLite 核心不收外部功能 PR）+ 二八母舰卫星生态 + 单一干净代码流」**：
   1. **法律与核心主权**：采用 **`AGPL-3.0`** 防止闭源套壳与云端 SaaS 白嫖，配合 `CONTRIBUTING.md` 中的贡献者版权授权声明保留未来多许可独立处置权，同时明确个人本地自用与跨 `sb-mem-v2`/CLI/MCP 协议边界对接的独立外部工具不产生源码披露义务；核心架构由维护者把控，主仓欢迎 Bugfix、安全补丁、文档/测试改进、设计 RFC Issue 与社区卫星适配器目录链接；
   2. **微内核 × 卫星适配器生态**：主流参考宿主与通用导入器留在主仓，长尾边缘数据源与行业专用适配器一律走外部独立卫星仓（`secondbrain-adapter-<tool>` + `check-adapter` 契约自检）或本地 `.runtime/adapters/` 热插件，不使主仓代码膨胀；
-  3. **单一干净代码流与自动化门禁**：所有公开发布与日常演进共用同一条干净开源代码流（个人 `vault/` 与 `.runtime/` 永久 gitignored），依赖三平台 + 离线 Docker 洁净室 CI、AST 零依赖审计、边界扫描与可复现基准脚本守住长期质量。
+  3. **单一干净代码流与自动化门禁**：所有公开发布与日常演进共用同一条干净开源代码流（个人 `vault/` 与 `.runtime/` 永久 gitignored），依赖覆盖 Linux（Python 3.9 / 3.12 含 `age`）、Windows（Python 3.12）与离线 Docker 洁净室的自动 CI（macOS 原生主力开发环境持续实测并保留独立手动 `.github/workflows/ci-macos.yml`）、AST 零依赖审计、边界扫描与可复现基准脚本守住长期质量。
 - **现行代码与文档落点**：`CONTRIBUTING.md`、`docs/zh-CN/ROADMAP.md`、`engine/tests/check_boundaries.py`、`scripts/release_audit.py`。

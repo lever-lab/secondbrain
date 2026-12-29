@@ -2,7 +2,7 @@ English | [简体中文](zh-CN/REFERENCES.md)
 
 # Architectural References and Provenance
 
-> Records the external architectures, methodologies, and open-source tools that `secondbrain-core` explicitly drew from — specifying for each **what was adopted**, **what was deliberately left out**, and **which layer it maps to** (see the [Documentation Hub](README.md) for top-level navigation). Update this document whenever a new architectural reference is adopted.
+> Records the external architectures, methodologies, and open-source tools that SecondBrain explicitly drew from — specifying for each **what was adopted**, **what was deliberately left out**, and **which layer it maps to** (see the [Documentation Hub](README.md) for top-level navigation). Update this document whenever a new architectural reference is adopted.
 
 ## Recording Criteria
 
@@ -57,7 +57,7 @@ Add a new source only when we deliberately adopt a new practice from it, explici
 
 ## 2. Pluggable Open-Source Ecosystem Boundaries (Never Reinvent the Wheel)
 
-`secondbrain-core` maintains only the thinnest "format contract + glue sockets" and delegates heavy capabilities directly to mature open-source tools:
+SecondBrain maintains only the thinnest "format contract + glue sockets" and delegates heavy capabilities directly to mature open-source tools:
 
 | Capability Area | Recommended Open-Source Tools | Integration Boundary |
 | --- | --- | --- |

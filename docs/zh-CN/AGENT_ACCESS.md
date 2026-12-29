@@ -26,7 +26,7 @@
 
 ## 1 句稳定路标规则、零依赖插件包与自动发现架构定稿
 
-定于 2026-12-28（Phase 9B 架构定稿）。
+架构定稿：
 
 1. **常驻全局规则只做 1 句永不改的抽象路标**：各宿主每轮必读的全局规则文件仅保留 [`templates/plugins/signpost-rule.zh-CN.md`](../../templates/plugins/signpost-rule.zh-CN.md) 中的 1 句抽象指针，绝不硬编码具体私人采集流名称。
 2. **能力随插件包与动态目录自动发现**：具体流清单、上层空间统计、活跃偏好与置顶简报由零依赖插件包（`templates/plugins/agy-secondbrain/`、`templates/plugins/host-mcp-examples.json`）、纯标准库 stdio MCP Server（`engine.mcp.server`）与严格只读 `SessionStart` 钩子（`scripts/hook_session_start.py`）自动注入和暴露。

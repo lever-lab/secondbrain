@@ -87,14 +87,14 @@ source: example-agent
   - 新增 `engine/query/` 只读查询核心与 CLI（自动通查内置目录与全部 DIY 目录），以及可开源技能包 `skills/secondbrain/` 与 `skills/secondbrain-memory/`。
 - **2026-12-26 · 新增 AGY 采集适配器**：新增 `agy` 对话适配器（`engine/capture/adapters/platforms/agy.py`），目录扫描仅读取未截断的 `transcript_full.jsonl`，解包 `<USER_REQUEST>` 外壳，将带 `tool_calls` 的过程播报记为 `record`，折重同轮连续重复 `USER_INPUT`，并跳过无 `USER_INPUT` 的子代理会话（同时推进游标）。
 - **2026-12-26 · 工程加固批次**：新增逐字节保真黄金测试、统一查询入口 `engine.state.cli query`、下游作业可续跑检查点、滚动 7 天显式窗口闸门与 `--full-backfill`（结束于昨天的窗口放行），以及 Hindsight 逐块 sha256 游标、尾部删除与持久化 `chunk_chars`；采集仍只追加，不改写任何已存条目。
-- **2026-12-27 · v2.7 单一目录真源与统一 4 类源形态插件**：将 `engine/paths.toml` 收口为 4 个内置核心仓（`dialogue`、`note`→`notes/`、`writing`→`writings/`、`reference`→`references/`），废除冗余 `[substores]`；扩展本地 `streams.toml` 支持 `[streams.<name>]` 表格式及 `default_role`；在 `engine/capture/adapters/base.py` 与 `registry.py` 正式声明 4 类源形态插件（`stream`、`snapshot_diff`、`batch_import`、`summary_pointer`）；在 `.runtime/capture_sources.toml` 与 `engine.capture.cli tick|run` 新增按源 `interval_seconds`、`stream` 与 `default_role` 控制。
-- **2026-12-27 · v2.8 苹果备忘录只读 `snapshot_diff` 适配器**：新增 `apple_notes`（`engine/capture/adapters/platforms/apple_notes.py`），支持 macOS 实时只读 `apple-notes://local`（通过只读 JXA `osascript -l JavaScript`，绝不改写备忘录且不直读 `NoteStore.sqlite`）与确定性离线 JSON 样例；默认全量采集 + `exclude_folders` 黑名单 + 可选 `include_folders` 白名单，不可关闭的加锁/受保护目录/最近删除/`ai-stop` 硬拦截，JXA `since_days` 下推与 `osascript_timeout` 控制，以及按源命名空间隔离的快照差分游标。
-- **2026-12-27 · v2.9 多框架采集降噪与重复源探针键消歧**：新增共享确定性系统注入噪音分类器（`engine/capture/noise.py`）、DSH 协议级 `data.source.kind` 过滤、Codex/AGY/统一流管道过滤（记录 `filtered_noise` 避免纯噪音轮询触发静默断流误报），以及 `engine/capture/cli.py` 重复 `(adapter, source)` 探针键消歧。
-- **2026-12-28 · v2.10 跨平台纯标准库文件锁与 WorkBuddy 5.13.2 实盘适配升级**：新增 `engine/runtime/filelock.py`（POSIX `fcntl.flock` + Windows `ctypes` `LockFileEx`/`UnlockFileEx`），全引擎统一跨平台文件锁并修复 `writer.py` 锁文件打开模式为 `"a+"`；基于 Windows 11 WorkBuddy 5.13.2 实盘日志升级 `workbuddy` 适配器与 `discover.py`（默认优先扫描 `~/.workbuddy/projects/`，剥离 `<system-reminder>` 并解包 `<user_query>`，按 `providerData.conversationRequestId` 成对剔除 `<cb_summary>` 上下文压缩与 `schedule`/`agent` 定时触发轮次）。
-- **2026-12-28 · v2.11 通用历史 Markdown 归档批量导入适配器（`markdown_archive`，`batch_import`）**：新增 `engine/capture/adapters/platforms/markdown_archive.py`（纯 Python 3.9+ 标准库）并注册为第 11 个适配器；支持普通 Markdown 目录或含 `notes/` + `.secondbrainignore` + `metadata/sensitive-skip-manifest.json` + `audio/` 的导出包，提供不可关闭的多层敏感/受保护区/符号链接逃逸/PII 硬拦截（`.secondbrainignore` 与敏感清单路径命中绝不打开、报告零敏感值泄露）、真实创作日期回正（标题/文件名早于迁移 `created_at` 时自动覆盖，无日期默认跳过绝不造假日期）、本地 TOML 路由规则（`templates/runtime/markdown_archive_rules.example.toml`）、确定性正文去重与伴随音频 `media://` 逻辑指针；`capture run` 新增 `--rules`、`--media-mount`、`--report-json`（`0o600` 原子写入），`batch_import` 仅靠 `entry_id` 幂等且绝不写 `capture_cursor.json`，`capture tick` 明确拒绝调度 `batch_import`。
-- **2026-12-28 · v2.12 活动备忘录原地镜像（`sink="live_notes"`）与 `01-记忆层/` 防篡改指纹链**：新增 `engine/state/live_notes.py` 与 `apple_notes.fetch_live_notes()`，在 `capture.cli` 中支持 `sink="live_notes"`（及可选 `freeze_folders` / `freeze_stream`），将可编辑备忘录 1 对 1 原地镜像至 `02-上层空间/事实与状态/活备忘录/`（英文库 `live-notes/`），上游删除仅软归档至 `_archived/` 绝不物理删，定稿经 `freeze_folders` 或 `state.cli live-notes freeze` 单向幂等封存入 `01-记忆层/`，活跃区自动纳入 `upper_fts.sqlite`（`live_notes` 层）；同步落地 `engine/safeguards/integrity.py` 纯文本前缀 SHA-256 防篡改指纹链，严格仅覆盖 `01-记忆层/` 纯文本 `.md`（不碰 `02-上层空间/`、`活备忘录/` 与外置 `media://`）。
+- **单一目录真源与统一 4 类源形态插件**：将 `engine/paths.toml` 收口为 4 个内置核心仓（`dialogue`、`note`→`notes/`、`writing`→`writings/`、`reference`→`references/`），废除冗余 `[substores]`；扩展本地 `streams.toml` 支持 `[streams.<name>]` 表格式及 `default_role`；在 `engine/capture/adapters/base.py` 与 `registry.py` 正式声明 4 类源形态插件（`stream`、`snapshot_diff`、`batch_import`、`summary_pointer`）；在 `.runtime/capture_sources.toml` 与 `engine.capture.cli tick|run` 新增按源 `interval_seconds`、`stream` 与 `default_role` 控制。
+- **苹果备忘录只读 `snapshot_diff` 适配器**：新增 `apple_notes`（`engine/capture/adapters/platforms/apple_notes.py`），支持 macOS 实时只读 `apple-notes://local`（通过只读 JXA `osascript -l JavaScript`，绝不改写备忘录且不直读 `NoteStore.sqlite`）与确定性离线 JSON 样例；默认全量采集 + `exclude_folders` 黑名单 + 可选 `include_folders` 白名单，不可关闭的加锁/受保护目录/最近删除/`ai-stop` 硬拦截，JXA `since_days` 下推与 `osascript_timeout` 控制，以及按源命名空间隔离的快照差分游标。
+- **多框架采集降噪与重复源探针键消歧**：新增共享确定性系统注入噪音分类器（`engine/capture/noise.py`）、DSH 协议级 `data.source.kind` 过滤、Codex/AGY/统一流管道过滤（记录 `filtered_noise` 避免纯噪音轮询触发静默断流误报），以及 `engine/capture/cli.py` 重复 `(adapter, source)` 探针键消歧。
+- **跨平台纯标准库文件锁与 WorkBuddy 实盘适配升级**：新增 `engine/runtime/filelock.py`（POSIX `fcntl.flock` + Windows `ctypes` `LockFileEx`/`UnlockFileEx`），全引擎统一跨平台文件锁并修复 `writer.py` 锁文件打开模式为 `"a+"`；基于 Windows 11 WorkBuddy 5.13.2 实盘日志升级 `workbuddy` 适配器与 `discover.py`（默认优先扫描 `~/.workbuddy/projects/`，剥离 `<system-reminder>` 并解包 `<user_query>`，按 `providerData.conversationRequestId` 成对剔除 `<cb_summary>` 上下文压缩与 `schedule`/`agent` 定时触发轮次）。
+- **通用历史 Markdown 归档批量导入适配器（`markdown_archive`，`batch_import`）**：新增 `engine/capture/adapters/platforms/markdown_archive.py`（纯 Python 3.9+ 标准库）；支持普通 Markdown 目录或含 `notes/` + `.secondbrainignore` + `metadata/sensitive-skip-manifest.json` + `audio/` 的导出包，提供不可关闭的多层敏感/受保护区/符号链接逃逸/PII 硬拦截（`.secondbrainignore` 与敏感清单路径命中绝不打开、报告零敏感值泄露）、真实创作日期回正（标题/文件名早于迁移 `created_at` 时自动覆盖，无日期默认跳过绝不造假日期）、本地 TOML 路由规则（`templates/runtime/markdown_archive_rules.example.toml`）、确定性正文去重与伴随音频 `media://` 逻辑指针；`capture run` 新增 `--rules`、`--media-mount`、`--report-json`（`0o600` 原子写入），`batch_import` 仅靠 `entry_id` 幂等且绝不写 `capture_cursor.json`，`capture tick` 明确拒绝调度 `batch_import`。
+- **活动备忘录原地镜像（`sink="live_notes"`）与 `01-记忆层/` 防篡改指纹链**：新增 `engine/state/live_notes.py` 与 `apple_notes.fetch_live_notes()`，在 `capture.cli` 中支持 `sink="live_notes"`（及可选 `freeze_folders` / `freeze_stream`），将可编辑备忘录 1 对 1 原地镜像至 `02-上层空间/事实与状态/活备忘录/`（英文库 `live-notes/`），上游删除仅软归档至 `_archived/` 绝不物理删，定稿经 `freeze_folders` 或 `state.cli live-notes freeze` 单向幂等封存入 `01-记忆层/`，活跃区自动纳入 `upper_fts.sqlite`（`live_notes` 层）；同步落地 `engine/safeguards/integrity.py` 纯文本前缀 SHA-256 防篡改指纹链，严格仅覆盖 `01-记忆层/` 纯文本 `.md`（不碰 `02-上层空间/`、`活备忘录/` 与外置 `media://`）。
 
-## 6. 4 核心记忆仓、按需 DIY 流与统一 4 类采集插件（v2.7）
+## 6. 4 核心记忆仓、按需 DIY 流与统一 4 类采集插件
 
 ### 6.1 4 个内置核心仓 + 按需 DIY（`streams.toml`）
 
@@ -182,7 +182,7 @@ python3 -m engine.capture.migrate_v1 --src <legacy_dir_or_file>
 - 保留时间（`at` 毫秒按 UTC+8 还原，缺失时退回标题时间或归档日）、来源、角色（`user`/`assistant`；`confirmation`/`progress` 记为 `record`）、原始 `kind`、会话 `thread` 前缀；条目 ID 为 `v1-` + `rev` 前 16 位，重跑幂等。
 - `same_body_as` 别名行引用同文件原文还原正文。
 - 写入后对每个生成的 v2 记忆原档运行 `validator.py`，输出扫描文件数、解析行数、写入数、重复跳过数、校验通过/失败数与错误清单；`--dry-run` 只报告不写入。旧库文件永不修改。
-- 已知边界：writer 会去掉正文首尾空行；正文内撞车 `## [HH:MM] <role> · id:<id>` 的行已由 Phase 3A 在 `writer.py`/`reader.py` 引入无状态双射转义彻底免疫，往返逐字节保真。
+- 已知边界：writer 会去掉正文首尾空行；正文内撞车 `## [HH:MM] <role> · id:<id>` 的行已由 `writer.py`/`reader.py` 的无状态双射转义彻底免疫，往返逐字节保真。
 
 ### 7.4 校验器调整
 
@@ -358,7 +358,7 @@ python3 -m engine.capture.cli check-adapter <adapter> --sample <file_or_dir> [--
 `python3 -m engine.capture.cli tick [--config PATH] [--with-index] [--json] [--no-cursor]` 一次调用采集全部已配置的本地来源（默认配置 `.runtime/capture_sources.toml`）。传入 `--with-index` 时，凡本轮成功且 `written > 0` 或 FTS5 索引尚不存在，自动调用 `engine.state.fts.index_memory()` 完成跨平台单步增量索引并将摘要写入 `report["fts_index"]`。`python3 -m engine.capture.watch_once` 是它的薄别名。`engine.capture.cli discover` 已覆盖 `agy`/`codex`/`claude_code`/`dsh`/`workbuddy`/`qwen`/`gemini`，并在同一适配器命中多个目录时自动消歧生成的 `source` 键避免探针覆盖。
 
 ```toml
-machine_id = "mac-mini"          # 可选
+machine_id = "home-hub"          # 可选
 
 [[source]]
 adapter = "codex"
@@ -379,12 +379,13 @@ source = "codex"                 # 可选来源标签
 
 ### 10.3 近实时调度（2 分钟）
 
+- **推荐一键调度器（`engine.runtime.init`）**：`python3 -m engine.runtime.init --install-scheduler --dry-run` → `--apply` 可跨平台自动配置每 2 分钟执行 `capture tick --with-index`（macOS `launchd` / Linux `# BEGIN/END secondbrain-capture` 标记 crontab / Windows 无黑框 `pythonw.exe` 计划任务），随时可用 `--uninstall-scheduler --apply` 干净卸载。
 - `scripts/capture_tick.sh`：切换到仓库根目录；读取可选且不进 Git 的 `.runtime/capture_tick.env`（模板 `templates/runtime/capture_tick.example.env`）；若设置了 `SB_REQUIRE_MOUNT` 且该目录不存在则中止；把 `SB_EXTRA_PATH`（如设置）与 `/opt/homebrew/bin` 前置进 `PATH`（供可选 `zstd` 使用）；用 `/usr/bin/python3 -m engine.capture.cli tick --json` 运行，并把带时间戳的一行追加到 `SB_LOG_DIR`/capture_tick.log（默认 `.runtime/logs/`）。机器相关路径因此不会出现在受版本管理的文件里。
 - `templates/launchd/` 下的示例 launchd 任务：`StartInterval` 为 120（2 分钟），`RunAtLoad` 为 true。复制并按需修改到 `~/Library/LaunchAgents/` 后用 `launchctl` 加载；由于游标仅在成功时推进，重复或重叠执行也是安全幂等的。
 
-## 11. 双边采集、角色硬隔离与噪音裁剪（v2.6 设计定稿）
+## 11. 双边采集、角色硬隔离与噪音裁剪
 
-定于 2026-12-26（与阶段 2 视图层一并整批实现）。
+核心设计约定：
 
 - **全平台默认双边留存**：`01-记忆层/` 对所有对话平台同时保留 `user` 与 `assistant`，避免“同意”“按第 2 条办”这类短句丢失上下文。DSH 与 Codex 原生适配器已双边留存；`sb_day1`（旧版 Grok 记忆原档）将在实现批次放开 `assistant` 回复摘要并区分条目 id，消除同 `rev` 撞车跳过问题。
 - **保留时间在前的固定标题格式**：继续沿用 `## [HH:MM] <role> · id:<entry_id>`（时间在最前、角色紧跟其后），全部历史记忆原档零破坏兼容，脚本与正则仍可按固定位置低成本筛选角色。

@@ -1,6 +1,6 @@
 English | [简体中文](zh-CN/DEPLOYMENT.md)
 
-# SecondBrain v2 Deployment and Migration Guide
+# SecondBrain Deployment and Migration Guide
 
 All three modes run the **same code, formats, and protocols**. They differ only in where the single primary vault lives and whether edge machines are attached. Mode A is the default and needs no network.
 
@@ -37,8 +37,8 @@ When `.runtime/paths.local.toml` exists, it overrides the matching paths and str
 ## Mode A (single machine, default)
 
 ```bash
-git clone <repository-url>
-cd secondbrain-core
+git clone https://github.com/lever-lab/secondbrain.git
+cd secondbrain
 cp -R templates/vault vault
 python3 -m engine.capture.cli run codex --src <export_dir> --dry-run   # preview
 python3 -m engine.capture.cli run codex --src <export_dir>            # store locally
@@ -86,7 +86,7 @@ Running **Layer 1** alone gives deterministic capture, zero-lag FTS5 search, nig
 
 | Loop | Suggested schedule | Entry script | Exact pipeline & outputs | Lock, ledger & health |
 | --- | --- | --- | --- | --- |
-| Near-real-time capture & FTS5 refresh | Every 2 minutes (`StartInterval=120` or `*/2 * * * *`) | `scripts/capture_tick.sh` | Runs `engine.capture.cli tick --json` across `.runtime/capture_sources.toml` (updating per-source silent-drop probes); whenever `written > 0` or `fts5.sqlite` is missing, runs incremental `engine.state.cli index`; rotates `capture_tick.log` above `SB_LOG_MAX_BYTES`. | `.runtime/capture_tick.lock`, `.runtime/state/capture_sources_status.json` |
+| Near-real-time capture & FTS5 refresh | Every 2 minutes (`StartInterval=120` or `*/2 * * * *`) | `python3 -m engine.runtime.init --install-scheduler --dry-run/--apply` (built-in cross-platform installer) or `scripts/capture_tick.sh` | Runs `engine.capture.cli tick --with-index` across `.runtime/capture_sources.toml` (updating per-source silent-drop probes); whenever `written > 0` or `fts5.sqlite` is missing, refreshes incremental FTS5 index; `--install-scheduler` configures macOS `launchd`, Linux marked `crontab` blocks, or Windows windowless `pythonw.exe` Scheduled Tasks cleanly (reversible via `--uninstall-scheduler --apply`). | `.runtime/capture_tick.lock`, `.runtime/state/capture_sources_status.json` |
 | Nightly closeout | Daily off-peak (e.g. `50 23 * * *`) | `scripts/jobs/nightly.sh` | Chains seven steps via `scripts/run_locked_job.sh`: `engine.knowledge.cli capture-scan` -> `engine.views.cli build` (skip with `SB_SKIP_VIEWS=1`) -> `engine.safeguards.cli daily-review` (exit `3` attention preserved without failing the scheduler) -> `engine.safeguards.cli promote-scan` -> `engine.state.cli index` -> `engine.recall.cli index` (`upper-index`) -> conditional `engine.backup.cli run --json` (when `.runtime/backup.toml` exists and `SB_SKIP_BACKUP!=1`). | `.runtime/state/jobs_status.json`, `scheduled_nightly.log` |
 | Weekly cognition extraction | Weekly (e.g. Monday `10 0 * * 1`) | `scripts/jobs/weekly.sh` | Runs `engine.knowledge.cli extract --end <yesterday> --days 7` (`executor = "api"`) directly from `01-memory/` over the completed rolling week. Alternatively, run in subscription mode via `prepare` -> MAP/REDUCE -> `apply` (`executor = "agent-hosted"`, see [`INTERFACES.md`](INTERFACES.md) and [`../skills/cognition-extract/SKILL.md`](../skills/cognition-extract/SKILL.md)). | `.runtime/state/jobs_status.json`, `scheduled_weekly.log` |
 | Monthly safeguards, timeline & assets closeout | Monthly (e.g. day 1 `0 9 1 * *`) | `scripts/jobs/monthly.sh` | Chains three steps via `scripts/run_locked_job.sh`: dry-run `engine.safeguards.cli monthly-audit` (exit `3` logged cleanly) -> `engine.views.cli rollup-milestones --json` -> `engine.assets.cli check --json` (`assets-audit`, exit `3` logged cleanly). | `.runtime/state/jobs_status.json`, `scheduled_monthly.log` |

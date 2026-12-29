@@ -26,7 +26,7 @@ For cross-client chat histories, memos (such as Apple Notes), prior decisions, l
 
 ## Single-Sentence Stable Signpost Rule, Zero-Dependency Plugin Bundle, and Auto-Discovery Architecture
 
-Decided on 2026-12-28 (Phase 9B architecture finalized).
+Architecture design:
 
 1. **Global always-loaded rules keep only a single immutable abstract signpost**: Each host's per-turn global rules file retains only the single abstract pointer sentence from [`templates/plugins/signpost-rule.md`](../templates/plugins/signpost-rule.md), never hardcoding private capture stream names.
 2. **Capabilities are auto-discovered via plugin bundles and dynamic catalogs**: Concrete stream inventories, upper-space counts, active preferences, and pinned briefs are injected and exposed automatically by the zero-dependency plugin bundle (`templates/plugins/agy-secondbrain/`, `templates/plugins/host-mcp-examples.json`), the pure-stdlib stdio MCP server (`engine.mcp.server`), and the strictly read-only `SessionStart` hook (`scripts/hook_session_start.py`).

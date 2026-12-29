@@ -13,7 +13,7 @@ Run from PowerShell (no Administrator privileges required; registers under the c
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\templates\windows\register_capture_task.ps1 `
-  -RepoRoot "D:\path\to\secondbrain-core" `
+  -RepoRoot "D:\path\to\secondbrain" `
   -IntervalMinutes 2
 ```
 

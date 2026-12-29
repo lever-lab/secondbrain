@@ -1,6 +1,6 @@
 [English](../DEPLOYMENT.md) | 简体中文
 
-# SecondBrain v2 部署与换机迁移指南
+# SecondBrain 部署与换机迁移指南
 
 三种模式运行**同一套代码、同一套格式与协议**，区别只在于唯一主库放在哪里、是否接入边缘机。默认是模式 A，零网络依赖。
 
@@ -37,8 +37,8 @@ cp templates/paths.zh-CN.toml .runtime/paths.local.toml   # .runtime/ 已被 Git
 ## 模式 A（单机默认）
 
 ```bash
-git clone <repository-url>
-cd secondbrain-core
+git clone https://github.com/lever-lab/secondbrain.git
+cd secondbrain
 cp -R templates/vault vault
 python3 -m engine.capture.cli run codex --src <导出目录> --dry-run   # 预览
 python3 -m engine.capture.cli run codex --src <导出目录>            # 本机入库
@@ -86,7 +86,7 @@ python3 -m unittest discover -s engine/tests && python3 engine/tests/check_bound
 
 | 闭环 | 建议频次 | 入口脚本 | 实际执行链路与产出 | 锁、台账与体检 |
 | --- | --- | --- | --- | --- |
-| 准实时采集与 FTS5 刷新 | 每 2 分钟（`StartInterval=120` 或 `*/2 * * * *`） | `scripts/capture_tick.sh` | 执行 `engine.capture.cli tick --json` 扫描 `.runtime/capture_sources.toml`（同步更新分源断流探针）；当 `written > 0` 或 `fts5.sqlite` 缺失时自动增量执行 `engine.state.cli index`；日志超 `SB_LOG_MAX_BYTES` 自动轮转。 | `.runtime/capture_tick.lock`、`.runtime/state/capture_sources_status.json` |
+| 准实时采集与 FTS5 刷新 | 每 2 分钟（`StartInterval=120` 或 `*/2 * * * *`） | `python3 -m engine.runtime.init --install-scheduler --dry-run/--apply`（内置跨平台一键调度器）或 `scripts/capture_tick.sh` | 执行 `engine.capture.cli tick --with-index` 扫描 `.runtime/capture_sources.toml`（同步更新分源断流探针）；当 `written > 0` 或 `fts5.sqlite` 缺失时自动增量刷新 FTS5；`--install-scheduler` 自动配置 macOS `launchd` / Linux 标记 `crontab` 区块 / Windows 无黑框 `pythonw.exe` 计划任务（随时可 `--uninstall-scheduler --apply` 干净卸载）。 | `.runtime/capture_tick.lock`、`.runtime/state/capture_sources_status.json` |
 | 夜间收口闭环 | 每日低峰（如 `23:50`，`50 23 * * *`） | `scripts/jobs/nightly.sh` | 统一经 `scripts/run_locked_job.sh` 串行七步：`engine.knowledge.cli capture-scan` → `engine.views.cli build`（可设 `SB_SKIP_VIEWS=1` 跳过）→ `engine.safeguards.cli daily-review`（退出码 `3` 正常提醒不触发调度失败）→ `engine.safeguards.cli promote-scan` → `engine.state.cli index` → `engine.recall.cli index`（`upper-index`）→ 条件执行 `engine.backup.cli run --json`（存在 `.runtime/backup.toml` 且未设 `SB_SKIP_BACKUP=1` 时运行）。 | `.runtime/state/jobs_status.json`、`scheduled_nightly.log` |
 | 每周个人认知提炼 | 每周一（如 `00:10`，`10 0 * * 1`） | `scripts/jobs/weekly.sh` | 经 `run_locked_job.sh` 直读 `01-memory/` 执行 `engine.knowledge.cli extract --end <昨天> --days 7`（`executor = "api"`），仅处理刚结束的完整自然周；也可改走宿主订阅模式 `prepare` → MAP/REDUCE → `apply`（`executor = "agent-hosted"`，见 [`INTERFACES.md`](INTERFACES.md) 与 [`../../skills/cognition-extract/SKILL.md`](../../skills/cognition-extract/SKILL.md)）。 | `.runtime/state/jobs_status.json`、`scheduled_weekly.log` |
 | 每月防呆、大事记与资产巡检 | 每月 1 日（如 `09:00`，`0 9 1 * *`） | `scripts/jobs/monthly.sh` | 统一经 `run_locked_job.sh` 串行三步：默认 dry-run 的 `engine.safeguards.cli monthly-audit`（退出码 `3` 仅记入日志不报错）→ `engine.views.cli rollup-milestones --json` → `engine.assets.cli check --json`（`assets-audit`，退出码 `3` 仅记入日志不报错）。 | `.runtime/state/jobs_status.json`、`scheduled_monthly.log` |

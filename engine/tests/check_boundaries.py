@@ -388,6 +388,8 @@ def main() -> int:
                 errors.append(f"deprecated path '02-events-views' in tracked skill: {rel}")
             if "Layer 03" in text:
                 errors.append(f"deprecated label 'Layer 03' in tracked skill: {rel}")
+        if parts and parts[0] in {"docs", "templates"} and "secondbrain-core" in text:
+            errors.append(f"legacy repo name 'secondbrain-core' in public doc/template: {rel} (use 'secondbrain')")
 
     quota_warnings = scan_quotas()
     for warning in quota_warnings:

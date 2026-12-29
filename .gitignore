@@ -18,6 +18,10 @@ Temp/
 .venv/
 venv/
 node_modules/
+build/
+dist/
+*.egg-info/
+_site_build/
 
 # Personal vault layer: local only, never committed to the open-source repository
 /vault/

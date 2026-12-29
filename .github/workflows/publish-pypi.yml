@@ -1,0 +1,119 @@
+name: Release PyPI & Official MCP Registry
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Actually publish to PyPI and Official MCP Registry (false = dry-run wheel verification only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: Build wheel/sdist & cleanroom install verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install build & twine (build-time only)
+        run: python -m pip install --no-cache-dir build twine
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Validate distributions with twine check
+        run: twine check dist/*
+
+      - name: Cleanroom wheel install E2E in empty temp directory
+        run: |
+          python -m venv /tmp/sb-wheel-venv
+          /tmp/sb-wheel-venv/bin/pip install --no-deps dist/*.whl
+          mkdir -p /tmp/sb-wheel-e2e-en /tmp/sb-wheel-e2e-zh
+          cd /tmp/sb-wheel-e2e-en
+          /tmp/sb-wheel-venv/bin/secondbrain-init --json
+          /tmp/sb-wheel-venv/bin/secondbrain-init --demo --json
+          /tmp/sb-wheel-venv/bin/secondbrain-health --json
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' \
+            | /tmp/sb-wheel-venv/bin/secondbrain-mcp --root /tmp/sb-wheel-e2e-en > /tmp/sb-mcp-out.jsonl
+          python -c '
+          import json
+          lines = [json.loads(ln) for ln in open("/tmp/sb-mcp-out.jsonl", encoding="utf-8") if ln.strip()]
+          assert len(lines) == 2, lines
+          assert lines[0]["result"]["serverInfo"]["name"] == "secondbrain", lines[0]
+          tools = {t["name"] for t in lines[1]["result"]["tools"]}
+          assert tools == {"sb_brief", "sb_recall", "sb_preflight", "sb_trace", "sb_capture"}, tools
+          print("WHEEL_MCP_OK:", lines[0]["result"]["serverInfo"])
+          '
+          cd /tmp/sb-wheel-e2e-zh
+          /tmp/sb-wheel-venv/bin/secondbrain-init --lang zh-CN --json
+          test -f /tmp/sb-wheel-e2e-zh/.runtime/paths.local.toml
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish-pypi:
+    name: Publish to PyPI (OIDC Trusted Publishing)
+    needs: build-and-verify
+    if: >-
+      github.event.repository.private == false &&
+      (github.event_name == 'release' || inputs.publish == true)
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/secondbrain-core
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-mcp-registry:
+    name: Publish server.json to Official MCP Registry (GitHub OIDC)
+    needs: publish-pypi
+    if: >-
+      github.event.repository.private == false &&
+      (github.event_name == 'release' || inputs.publish == true)
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install mcp-publisher CLI
+        run: |
+          ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_${ARCH}.tar.gz" \
+            | tar -xz mcp-publisher
+          chmod +x ./mcp-publisher
+
+      - name: Validate server.json
+        run: ./mcp-publisher validate server.json
+
+      - name: Login via GitHub OIDC
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish to Official MCP Registry
+        run: ./mcp-publisher publish server.json

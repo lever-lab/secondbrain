@@ -7,6 +7,7 @@ templates default to English names.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from engine.capture.writer import load_paths_config, load_stream_configs
@@ -37,8 +38,41 @@ DEFAULT_SUBSTORES = {
 }
 
 
+def bundled_templates_dir() -> Path:
+    """Return the wheel-bundled templates directory (`engine/_templates`)."""
+    return Path(__file__).resolve().parents[1] / "_templates"
+
+
+def _is_installed_wheel() -> bool:
+    """True when running from an installed wheel without a sibling `templates/vault` checkout."""
+    pkg_dir = Path(__file__).resolve().parents[1]
+    checkout_root = pkg_dir.parent
+    return not (checkout_root / "templates" / "vault").is_dir() and (pkg_dir / "_templates" / "vault").is_dir()
+
+
+def resolve_template_path(repo_root: Path | None, *parts: str) -> Path | None:
+    """Resolve a template path across repo checkout, package checkout, and wheel bundle."""
+    candidates: list[Path] = []
+    if repo_root is not None:
+        candidates.append(repo_root.resolve() / "templates" / Path(*parts))
+    checkout_root = Path(__file__).resolve().parents[2]
+    candidates.append(checkout_root / "templates" / Path(*parts))
+    candidates.append(bundled_templates_dir() / Path(*parts))
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return None
+
+
 def repo_root_of(root: Path | None = None) -> Path:
-    return (root or Path(__file__).resolve().parents[2]).resolve()
+    if root is not None:
+        return root.resolve()
+    if _is_installed_wheel():
+        env_root = os.environ.get("SECONDBRAIN_ROOT", "").strip()
+        if env_root:
+            return Path(env_root).expanduser().resolve()
+        return Path.cwd().resolve()
+    return Path(__file__).resolve().parents[2].resolve()
 
 
 def text_config(repo_root: Path | None = None) -> dict:

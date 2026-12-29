@@ -1,4 +1,5 @@
 English | [简体中文](README.zh-CN.md)
+<!-- mcp-name: io.github.lever-lab/secondbrain -->
 
 # SecondBrain
 

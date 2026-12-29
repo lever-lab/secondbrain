@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-29
+
+### Added
+
+- **Self-Contained PyPI Wheel Packaging (`pyproject.toml`, `engine/runtime/paths.py`, `engine/capture/writer.py`, `engine/runtime/init.py`, `engine/capture/cli.py`)**:
+  - Bundled `templates/` cleanly inside the wheel as `engine._templates` (zero duplicated files in Git, zero top-level `site-packages/templates` collision) with unified `resolve_template_path()` fallback and wheel-safe `repo_root_of()` (defaults to `SECONDBRAIN_ROOT` or current working directory when installed as a wheel, never writing `vault/` into `site-packages/`).
+  - Added `load_paths_config()` fallback to package-bundled `engine/paths.toml` so `secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, and `secondbrain-recall` work out of the box in any empty directory after `pip install secondbrain-core`.
+- **Official MCP Registry & OIDC Release Pipeline (`server.json`, `.github/workflows/publish-pypi.yml`, `README.md`)**:
+  - Added Official MCP Registry manifest `server.json` (`io.github.lever-lab/secondbrain`) and invisible PyPI ownership verification marker (`mcp-name`) in `README.md`.
+  - Added `.github/workflows/publish-pypi.yml` with isolated cleanroom wheel installation verification, zero-secret PyPI OIDC Trusted Publishing, and Official MCP Registry `github-oidc` publishing.
+- **Bilingual GitHub Pages Documentation Site (`scripts/build_docs_site.py`, `.github/workflows/pages.yml`, `docs/assets/social-preview.jpg`)**:
+  - Added pure-stdlib bilingual MkDocs Material staging builder with automated link rewriting, `sitemap.xml`, `robots.txt`, `llms.txt`, Open Graph / Twitter Card metadata, and `SoftwareApplication` JSON-LD structured data.
+
+### Changed
+
+- Aligned `pyproject.toml`, `engine/mcp/server.py` (`SERVER_VERSION`), `server.json`, and `templates/plugins/agy-secondbrain/plugin.json` to `0.1.1`.
+
 ## [0.1.0] - 2026-12-29
 
 Initial public release of **SecondBrain** under **GNU AGPL-3.0** — a local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty microkernel built exclusively on the **Python 3.9+ standard library** (zero third-party runtime dependencies, zero required LLM API keys).

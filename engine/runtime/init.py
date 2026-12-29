@@ -50,7 +50,7 @@ from engine.recall import upper_index as UI
 from engine.runtime import health as HEALTH
 from engine.runtime import privacy as privacy_mod
 from engine.runtime.filelock import file_lock
-from engine.runtime.paths import repo_root_of
+from engine.runtime.paths import repo_root_of, resolve_template_path
 from engine.runtime.stdio import ensure_utf8_stdio
 from engine.runtime.toml_compat import loads as toml_loads
 from engine.state import fts as FTS
@@ -234,15 +234,9 @@ def init_workspace(
         raise InitError(f"invalid --lang {lang!r}; expected auto, en, or zh-CN")
     root = repo_root_of(repo_root)
     src_root = repo_root_of(template_source_root) if template_source_root is not None else root
-    tpl_vault = src_root / "templates" / "vault"
-    if not tpl_vault.is_dir():
-        # Fall back to package checkout templates when --root points to a minimal sandbox.
-        pkg_root = Path(__file__).resolve().parents[2]
-        if (pkg_root / "templates" / "vault").is_dir():
-            src_root = pkg_root
-            tpl_vault = pkg_root / "templates" / "vault"
-        else:
-            raise InitError(f"template vault not found: {tpl_vault}")
+    tpl_vault = resolve_template_path(src_root, "vault")
+    if tpl_vault is None or not tpl_vault.is_dir():
+        raise InitError(f"template vault not found: {src_root / 'templates' / 'vault'}")
 
     runtime_dir = root / ".runtime"
     runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -251,9 +245,9 @@ def init_workspace(
     effective_lang = lang
     if lang == "zh-CN":
         if not paths_local.exists():
-            zh_tpl = src_root / "templates" / "paths.zh-CN.toml"
-            if not zh_tpl.is_file():
-                raise InitError(f"Chinese paths template not found: {zh_tpl}")
+            zh_tpl = resolve_template_path(src_root, "paths.zh-CN.toml")
+            if zh_tpl is None or not zh_tpl.is_file():
+                raise InitError(f"Chinese paths template not found: {src_root / 'templates' / 'paths.zh-CN.toml'}")
             paths_local.write_text(zh_tpl.read_text(encoding="utf-8"), encoding="utf-8")
             paths_local_written = True
     elif lang == "auto":
@@ -1410,13 +1404,10 @@ def _apply_crontab_cas(
 
 
 def _resolve_windows_scheduler_script(repo_root: Path, script_name: str) -> Path:
-    local_cand = repo_root.resolve() / "templates" / "windows" / script_name
-    if local_cand.is_file():
-        return local_cand
-    pkg_cand = Path(__file__).resolve().parents[2] / "templates" / "windows" / script_name
-    if pkg_cand.is_file():
-        return pkg_cand
-    raise InitError(f"Windows scheduler script not found: {local_cand}")
+    cand = resolve_template_path(repo_root, "windows", script_name)
+    if cand is not None and cand.is_file():
+        return cand
+    raise InitError(f"Windows scheduler script not found: {repo_root.resolve() / 'templates' / 'windows' / script_name}")
 
 
 def _windows_powershell_exe() -> str:

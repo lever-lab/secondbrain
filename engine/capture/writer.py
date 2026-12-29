@@ -47,7 +47,12 @@ def _read_toml(path: Path) -> dict:
 def load_paths_config(repo_root: Path | None = None) -> dict:
     """engine/paths.toml merged with optional local .runtime/paths.local.toml (per section)."""
     root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
-    cfg = _read_toml(root / "engine" / "paths.toml")
+    paths_toml = root / "engine" / "paths.toml"
+    if not paths_toml.is_file():
+        pkg_paths = Path(__file__).resolve().parents[1] / "paths.toml"
+        if pkg_paths.is_file():
+            paths_toml = pkg_paths
+    cfg = _read_toml(paths_toml)
     local = _read_toml(root / ".runtime" / "paths.local.toml")
     for section, values in local.items():
         if isinstance(values, dict):

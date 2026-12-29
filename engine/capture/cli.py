@@ -1870,8 +1870,10 @@ def check_adapter(
         paths_toml = (root / "engine" / "paths.toml") if (root / "engine" / "paths.toml").is_file() else (default_root / "engine" / "paths.toml")
         shutil.copy2(paths_toml, sandbox / "engine" / "paths.toml")
 
-        tpl_vault = (root / "templates" / "vault") if (root / "templates" / "vault").is_dir() else (default_root / "templates" / "vault")
-        if tpl_vault.is_dir():
+        from engine.runtime.paths import resolve_template_path
+
+        tpl_vault = resolve_template_path(root, "vault")
+        if tpl_vault is not None and tpl_vault.is_dir():
             shutil.copytree(tpl_vault, sandbox / "vault")
         else:
             (sandbox / "vault" / "01-memory").mkdir(parents=True, exist_ok=True)

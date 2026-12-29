@@ -538,7 +538,7 @@ class ReleaseAuditAndOssArtifactsTests(unittest.TestCase):
         self.assertEqual(examples["qwen"]["mcpServers"]["secondbrain"]["env"]["SB_CALLER"], "qwen")
 
         pyproj = load_toml_file(REPO / "pyproject.toml")
-        self.assertEqual(pyproj["project"]["version"], "0.1.0")
+        self.assertEqual(pyproj["project"]["version"], "0.1.1")
         self.assertEqual(pyproj["project"]["dependencies"], [])
         lic_field = pyproj["project"]["license"]
         lic_val = lic_field.get("text", "") if isinstance(lic_field, dict) else str(lic_field)

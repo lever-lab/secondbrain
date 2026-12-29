@@ -172,7 +172,7 @@ class MCPServerUnitTests(unittest.TestCase):
         self.assertEqual(init["result"]["capabilities"], {"tools": {}})
         self.assertEqual(
             init["result"]["serverInfo"],
-            {"name": "secondbrain", "version": "0.1.0"},
+            {"name": "secondbrain", "version": "0.1.1"},
         )
 
         # Notification must return None (no frame written)

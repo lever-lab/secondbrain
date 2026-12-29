@@ -48,7 +48,7 @@ from engine.runtime.privacy import redact
 from engine.state import prefs as PREFS
 
 SERVER_NAME = "secondbrain"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.1.1"
 PROTOCOL_VERSION = "2024-11-05"
 
 ERR_PARSE = -32700

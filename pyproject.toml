@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "secondbrain-core"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty kernel with 3-channel MCP server (Python 3.9+ stdlib only)"
 readme = "README.md"
 license = { text = "AGPL-3.0-only" }
@@ -41,10 +41,14 @@ secondbrain-health = "engine.runtime.health:main"
 secondbrain-capture = "engine.capture.cli:main"
 secondbrain-recall = "engine.recall.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["engine*"]
-exclude = ["engine.tests*"]
+[tool.setuptools]
+include-package-data = false
+packages = ["engine", "engine.assets", "engine.backup", "engine.capture", "engine.capture.adapters", "engine.capture.adapters.platforms", "engine.knowledge", "engine.mcp", "engine.media", "engine.query", "engine.recall", "engine.runtime", "engine.safeguards", "engine.state", "engine.views", "engine._templates"]
+
+[tool.setuptools.package-dir]
+"" = "."
+"engine._templates" = "templates"
 
 [tool.setuptools.package-data]
 engine = ["paths.toml"]
+"engine._templates" = ["paths.zh-CN.toml", "vault/*", "vault/*/*", "vault/*/*/*", "windows/*.ps1", "runtime/*.toml", "runtime/*.env", "plugins/*", "plugins/*/*", "diy/*"]

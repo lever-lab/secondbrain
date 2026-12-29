@@ -1,0 +1,79 @@
+name: Docs Site (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "README.zh-CN.md"
+      - "CHANGELOG.md"
+      - "CONTRIBUTING.md"
+      - "SECURITY.md"
+      - "llms.txt"
+      - "docs/**"
+      - "scripts/build_docs_site.py"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build bilingual docs site
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install MkDocs Material (build-time only)
+        run: python -m pip install --no-cache-dir "mkdocs-material>=9.5,<10"
+
+      - name: Stage bilingual docs tree (stdlib script)
+        env:
+          GOOGLE_SITE_VERIFICATION: ${{ vars.GOOGLE_SITE_VERIFICATION }}
+          BING_SITE_VERIFICATION: ${{ vars.BING_SITE_VERIFICATION }}
+        run: python scripts/build_docs_site.py --out-dir _site_build --json
+
+      - name: Build static site
+        run: mkdocs build -f _site_build/mkdocs.yml --clean
+
+      - name: Verify SEO & discovery outputs
+        run: |
+          test -f _site_build/site/index.html
+          test -f _site_build/site/sitemap.xml
+          test -f _site_build/site/robots.txt
+          test -f _site_build/site/llms.txt
+          test -f _site_build/site/assets/social-preview.jpg
+          grep -q "og:image" _site_build/site/index.html
+          grep -q "SoftwareApplication" _site_build/site/index.html
+
+      - name: Upload Pages artifact
+        if: github.event.repository.private == false
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site_build/site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event.repository.private == false
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

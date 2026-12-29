@@ -5,7 +5,7 @@
   Do NOT install from this repository directly. Replace every __PLACEHOLDER__
   with a local absolute path/value, copy it to ~/Library/LaunchAgents/ on the
   target machine, and load it there. scripts/run_locked_job.sh delegates to
-  engine.runtime.jobs, which takes an exclusive flock so overlapping launchd
+  lever_secondbrain.runtime.jobs, which takes an exclusive flock so overlapping launchd
   firings skip cleanly instead of re-entering, detects stale lock metadata, and
   records status in .runtime/state/jobs_status.json.
   __TASK_NAME__ must be a simple identifier; __SCRIPT__ must be an existing

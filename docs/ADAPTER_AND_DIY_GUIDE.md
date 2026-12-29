@@ -5,7 +5,7 @@ English | [简体中文](zh-CN/ADAPTER_AND_DIY_GUIDE.md)
 > **Core promise**: Extend SecondBrain to any personal data source without modifying core engine code.
 > Every entry entering `01-memory/` — whether captured by a built-in host adapter, appended by a shell script,
 > piped from another language, or loaded from a local Python plugin — converges on the same plain-Markdown
-> `sb-mem-v2` contract and the single ingestion socket (`engine.capture.writer`).
+> `sb-mem-v2` contract and the single ingestion socket (`lever_secondbrain.capture.writer`).
 
 ---
 
@@ -42,7 +42,7 @@ All raw daily archives under `vault/01-memory/<stream_folder>/` are **append-onl
 
 ## 2. Declarative Streams (`vault/01-memory/streams.toml`)
 
-Four core streams are built into `engine/paths.toml`:
+Four core streams are built into `lever_secondbrain/paths.toml`:
 
 | Stream Key | Default Folder | Default Role | Intended Contents |
 | --- | --- | --- | --- |
@@ -79,14 +79,14 @@ Before connecting a new personal data source, decide whether the upstream conten
 
 ## 4. Three-Tier Progressive DIY Interfaces
 
-All three tiers converge on `engine.capture.writer` (`append_entry` / `append_entries`) + `validator.validate_file`:
+All three tiers converge on `lever_secondbrain.capture.writer` (`append_entry` / `append_entries`) + `validator.validate_file`:
 
 ### Tier 1 · Zero-Code CLI & Built-In Generic Adapters
 Best for shell hooks, quick manual captures, one-off Markdown archives, or simple JSONL exports:
 
 ```bash
 # Append one entry directly (text, --file, or stdin)
-python3 -m engine.capture.cli append \
+python3 -m lever_secondbrain.capture.cli append \
   --stream writing \
   --source personal-cli \
   --time 2026-12-28T09:30:00 \
@@ -96,7 +96,7 @@ python3 -m engine.capture.cli append \
   --json
 
 # Preview without writing
-echo "Quick note" | python3 -m engine.capture.cli append --stream note --dry-run --json
+echo "Quick note" | python3 -m lever_secondbrain.capture.cli append --stream note --dry-run --json
 ```
 
 - When `--role` is omitted, `append` resolves `default_role` from `streams.toml` / built-in streams and falls back to `note`.
@@ -127,10 +127,10 @@ Each non-empty line is a JSON object:
 - **Ingest via CLI** (sample: [`../templates/diy/jsonl_entry.example.jsonl`](../templates/diy/jsonl_entry.example.jsonl)):
   ```bash
   # From a file
-  python3 -m engine.capture.cli ingest-jsonl --file templates/diy/jsonl_entry.example.jsonl --json
+  python3 -m lever_secondbrain.capture.cli ingest-jsonl --file templates/diy/jsonl_entry.example.jsonl --json
 
   # From stdin with stream / default-role / source fallbacks
-  my-exporter | python3 -m engine.capture.cli ingest-jsonl --stream health --default-role record --source wearable --json
+  my-exporter | python3 -m lever_secondbrain.capture.cli ingest-jsonl --stream health --default-role record --source wearable --json
   ```
 - Rows containing structural `ai-stop` markers are skipped and counted under `skipped_stop_marker` without breaking valid sibling rows.
 - For multi-machine setups, remote producers can also push packets to Hub `POST /v1/ingest` (see [`INTERFACES.md`](INTERFACES.md)).
@@ -146,10 +146,10 @@ Best for custom stateful parsers that need to participate in `capture.cli run`, 
    - `def create_adapter(): return MyAdapter()`, OR
    - a zero-arg class defining `parse_path()` or `iter_entries()`.
 3. Declare `source_kind` (`stream` | `snapshot_diff` | `batch_import` | `summary_pointer`).
-   - If your plugin implements only the minimal `CaptureAdapter.iter_entries(path)` protocol (`engine/capture/adapters/base.py`), `engine.capture.registry` automatically wraps it for `run`, `tick`, and `check-adapter`.
+   - If your plugin implements only the minimal `CaptureAdapter.iter_entries(path)` protocol (`lever_secondbrain/capture/adapters/base.py`), `lever_secondbrain.capture.registry` automatically wraps it for `run`, `tick`, and `check-adapter`.
 4. Reference it anywhere as `local:<slug>`:
    ```bash
-   python3 -m engine.capture.cli run local:my_health --src ./exports --json
+   python3 -m lever_secondbrain.capture.cli run local:my_health --src ./exports --json
    ```
    Or register it in `.runtime/capture_sources.toml`:
    ```toml
@@ -182,14 +182,14 @@ Runnable scaffolds for all four kinds live in [`../templates/diy/`](../templates
 Before enabling any new built-in or `local:<slug>` adapter on your real vault, run the isolated sandbox contract checker:
 
 ```bash
-python3 -m engine.capture.cli check-adapter local:my_health --sample ./sample_data --json
+python3 -m lever_secondbrain.capture.cli check-adapter local:my_health --sample ./sample_data --json
 ```
 
 `check-adapter` copies an empty `templates/vault/` skeleton into a disposable temporary directory (never touching your real `vault/`) and verifies four invariants:
 
 1. **`format_and_validation`**: Sample parses cleanly with zero errors, writes entries, and passes `validator.validate_memory_dir()`.
 2. **`idempotency`**: Re-running on the same sample produces `written == 0` and leaves entry counts unchanged.
-3. **`privacy_and_stop_marker`**: Adapter outputs contain no structural `ai-stop` leaks, and synthetic `ai-stop` + protected-directory (`受保护资料/`) probes inside the sandbox yield zero leaks in both `engine.query.reader` and FTS5 search.
+3. **`privacy_and_stop_marker`**: Adapter outputs contain no structural `ai-stop` leaks, and synthetic `ai-stop` + protected-directory (`受保护资料/`) probes inside the sandbox yield zero leaks in both `lever_secondbrain.query.reader` and FTS5 search.
 4. **`metadata_and_timestamps`**: Every produced entry carries a timezone-aware ISO-8601 `ts`, valid `role`, single-line metadata comment, and exact coordinate roundtrip via `reader.get_by_coordinate()`.
 
 Exit code is `0` on `PASS` and `1` on `FAIL`.
@@ -200,16 +200,16 @@ Exit code is `0` on `PASS` and `1` on `FAIL`.
 
 Every DIY integration — whether written by a human or generated by an AI agent — must obey these four invariants:
 
-1. **Never bypass `engine.capture.writer`**: Never write or hand-edit Markdown files under `01-memory/` directly; always flow through `writer.append_entry` / `append_entries` (or CLI `append` / `ingest-jsonl` / `run`).
+1. **Never bypass `lever_secondbrain.capture.writer`**: Never write or hand-edit Markdown files under `01-memory/` directly; always flow through `writer.append_entry` / `append_entries` (or CLI `append` / `ingest-jsonl` / `run`).
 2. **Always produce deterministic, idempotent `entry_id`s**: Re-running on the same input must never duplicate records.
-3. **Always enforce `engine.runtime.privacy` boundaries**: Respect `is_protected_path()` and `has_stop_marker()`; never ingest protected zones or `ai-stop` content, and never log secrets or PII.
-4. **`stream` adapters must integrate `engine.capture.noise`**: Filter harness-injected system wrappers via `is_injected_user_noise()` without false-positiving on real human prose.
+3. **Always enforce `lever_secondbrain.runtime.privacy` boundaries**: Respect `is_protected_path()` and `has_stop_marker()`; never ingest protected zones or `ai-stop` content, and never log secrets or PII.
+4. **`stream` adapters must integrate `lever_secondbrain.capture.noise`**: Filter harness-injected system wrappers via `is_injected_user_noise()` without false-positiving on real human prose.
 
 ---
 
 ## 8. External Satellite Adapter Convention & `AGPL-3.0` Boundary
 
-- **80/20 Head + Satellite Repo Policy:** Mainstream Tier-1 host adapters live in the core repository, while long-tail adapters for niche apps or custom exporters live in **independent external satellite repositories** (recommended naming: `secondbrain-adapter-<tool>`) verified via `engine.capture.cli check-adapter`.
+- **80/20 Head + Satellite Repo Policy:** Mainstream Tier-1 host adapters live in the core repository, while long-tail adapters for niche apps or custom exporters live in **independent external satellite repositories** (recommended naming: `secondbrain-adapter-<tool>`) verified via `lever_secondbrain.capture.cli check-adapter`.
 - **Plain-Language `AGPL-3.0` Boundary for DIY Builders:**
   1. Running or modifying SecondBrain locally for personal use carries **zero copyleft sharing obligation**.
   2. The `sb-mem-v2` Markdown format, CLI (`append` / `ingest-jsonl`), and MCP protocol are open process/protocol boundaries — independent external tools communicating across those boundaries are separate programs.

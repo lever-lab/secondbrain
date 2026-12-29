@@ -19,11 +19,11 @@
 ## One-Sentence AI Onboarding & Deterministic CLI
 
 - Repo: `https://github.com/lever-lab/secondbrain.git` (no-git zip: `https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip`)
-- Bootstrap skeleton & diagnostics: `python3 -m engine.runtime.init --json`
-- Read-only local log discovery: `python3 -m engine.runtime.init --discover-summary --json`
-- Isolated sandbox demo (zero writes to `vault/`): `python3 -m engine.runtime.init --demo --json`
-- Lossless redacted MCP config merge: `python3 -m engine.runtime.init --install-mcp <host> --dry-run` -> `--apply`
-- Built-in 2-minute background capture scheduler: `python3 -m engine.runtime.init --install-scheduler --dry-run` -> `--apply`
+- Bootstrap skeleton & diagnostics: `python3 -m lever_secondbrain.runtime.init --json`
+- Read-only local log discovery: `python3 -m lever_secondbrain.runtime.init --discover-summary --json`
+- Isolated sandbox demo (zero writes to `vault/`): `python3 -m lever_secondbrain.runtime.init --demo --json`
+- Lossless redacted MCP config merge: `python3 -m lever_secondbrain.runtime.init --install-mcp <host> --dry-run` -> `--apply`
+- Built-in 2-minute background capture scheduler: `python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run` -> `--apply`
 
 ## Core Documentation (English Primary)
 

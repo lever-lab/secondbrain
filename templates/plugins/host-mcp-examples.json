@@ -6,7 +6,7 @@
         "command": "python3",
         "args": [
           "-m",
-          "engine.mcp.server",
+          "lever_secondbrain.mcp.server",
           "--root",
           "<SECONDBRAIN_REPO>",
           "--caller",
@@ -26,7 +26,7 @@
         "command": "python3",
         "args": [
           "-m",
-          "engine.mcp.server",
+          "lever_secondbrain.mcp.server",
           "--root",
           "<SECONDBRAIN_REPO>",
           "--caller",
@@ -46,7 +46,7 @@
         "command": "python3",
         "args": [
           "-m",
-          "engine.mcp.server",
+          "lever_secondbrain.mcp.server",
           "--root",
           "<SECONDBRAIN_REPO>",
           "--caller",
@@ -66,7 +66,7 @@
         "command": "python3",
         "args": [
           "-m",
-          "engine.mcp.server",
+          "lever_secondbrain.mcp.server",
           "--root",
           "<SECONDBRAIN_REPO>",
           "--caller",
@@ -88,7 +88,7 @@
         "command": "python3",
         "args": [
           "-m",
-          "engine.mcp.server",
+          "lever_secondbrain.mcp.server",
           "--root",
           "<SECONDBRAIN_REPO>",
           "--caller",
@@ -110,7 +110,7 @@
         "command": "python3",
         "args": [
           "-m",
-          "engine.mcp.server",
+          "lever_secondbrain.mcp.server",
           "--root",
           "<SECONDBRAIN_REPO>",
           "--caller",
@@ -137,21 +137,21 @@
           "-o",
           "ServerAliveInterval=30",
           "<hub-ssh-alias>",
-          "python3 -m engine.mcp.server --root <HUB_SECONDBRAIN_REPO> --caller edge-ssh"
+          "python3 -m lever_secondbrain.mcp.server --root <HUB_SECONDBRAIN_REPO> --caller edge-ssh"
         ],
         "disabled": false
       }
     }
   },
   "mcp_remote_https": {
-    "_note": "Mode B2b (strict HTTPS-only outbound 443 via self-hosted TLS reverse proxy): runs engine.mcp.server --remote locally on the edge machine with zero local vault required. Omit SECONDBRAIN_INGEST_TOKEN on read-only edge machines (or configure .runtime/hub.toml instead of inline env).",
+    "_note": "Mode B2b (strict HTTPS-only outbound 443 via self-hosted TLS reverse proxy): runs lever_secondbrain.mcp.server --remote locally on the edge machine with zero local vault required. Omit SECONDBRAIN_INGEST_TOKEN on read-only edge machines (or configure .runtime/hub.toml instead of inline env).",
     "mcpServers": {
       "secondbrain": {
         "type": "stdio",
         "command": "python3",
         "args": [
           "-m",
-          "engine.mcp.server",
+          "lever_secondbrain.mcp.server",
           "--remote",
           "--hub-url",
           "https://hub.example.invalid",

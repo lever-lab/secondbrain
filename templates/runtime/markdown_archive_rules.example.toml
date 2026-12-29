@@ -1,7 +1,7 @@
 # Example routing and filtering rules for the `markdown_archive` batch importer.
 # Copy to a local gitignored path (for example `.runtime/markdown_archive_rules.toml`)
 # and pass via:
-#   python3 -m engine.capture.cli run markdown_archive --src <ARCHIVE_DIR> \
+#   python3 -m lever_secondbrain.capture.cli run markdown_archive --src <ARCHIVE_DIR> \
 #       --rules .runtime/markdown_archive_rules.toml --media-mount archive_audio --dry-run
 #
 # Note: keep TOML arrays single-line so Python 3.9/3.10 stdlib fallback parses cleanly.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Assemble a bilingual MkDocs Material build tree for GitHub Pages (stdlib only).
 
-Keeps core engine/ and pyproject.toml 100% zero-dependency: MkDocs Material is
+Keeps core lever_secondbrain/ and pyproject.toml 100% zero-dependency: MkDocs Material is
 installed exclusively inside the ephemeral GitHub Actions Pages build runner.
 """
 
@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from engine.runtime.stdio import ensure_utf8_stdio
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 DEFAULT_SITE_URL = "https://lever-lab.github.io/secondbrain/"
 DEFAULT_REPO_URL = "https://github.com/lever-lab/secondbrain"
@@ -197,14 +197,53 @@ def rewrite_markdown_links(
     return "".join(out_lines)
 
 
+def _staged_page_url(clean_site_url: str, dest_rel: str) -> str:
+    """Compute MkDocs directory-style canonical URL for a staged Markdown file."""
+    if dest_rel in ("index.md", "README.md"):
+        return clean_site_url
+    if dest_rel.endswith("/README.md") or dest_rel.endswith("/index.md"):
+        prefix = dest_rel.rsplit("/", 1)[0]
+        return f"{clean_site_url}{prefix}/"
+    if dest_rel.endswith(".md"):
+        return f"{clean_site_url}{dest_rel[:-3]}/"
+    return f"{clean_site_url}{dest_rel}"
+
+
+def _build_hreflang_pairs(clean_site_url: str, staged_values: set[str]) -> dict[str, dict[str, str]]:
+    """Build src_uri -> {en, zh} canonical URL pairs for all bilingual pages."""
+    pairs: dict[str, dict[str, str]] = {}
+
+    def register(en_rel: str, zh_rel: str) -> None:
+        if en_rel in staged_values and zh_rel in staged_values:
+            pair = {
+                "en": _staged_page_url(clean_site_url, en_rel),
+                "zh": _staged_page_url(clean_site_url, zh_rel),
+            }
+            pairs[en_rel] = pair
+            pairs[zh_rel] = pair
+
+    register("index.md", "README.zh-CN.md")
+    for rel in sorted(staged_values):
+        if rel.startswith("docs/archive/") and not rel.startswith("docs/archive/zh-CN/"):
+            name = rel[len("docs/archive/"):]
+            register(rel, f"docs/archive/zh-CN/{name}")
+        elif rel.startswith("docs/") and not rel.startswith("docs/zh-CN/") and "/" not in rel[len("docs/"):]:
+            name = rel[len("docs/"):]
+            register(rel, f"docs/zh-CN/{name}")
+    return pairs
+
+
 def _render_main_override(
     site_url: str,
     repo_url: str,
+    staged_values: set[str],
     google_verification: str = "",
     bing_verification: str = "",
 ) -> str:
     clean_site_url = site_url.rstrip("/") + "/"
     og_image = f"{clean_site_url}assets/social-preview.jpg"
+    hreflang_pairs = _build_hreflang_pairs(clean_site_url, staged_values)
+    hreflang_json = json.dumps(hreflang_pairs, ensure_ascii=False, sort_keys=True)
     json_ld = json.dumps(
         {
             "@context": "https://schema.org",
@@ -213,7 +252,7 @@ def _render_main_override(
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "macOS, Linux, Windows",
             "programmingLanguage": "Python",
-            "softwareVersion": "0.1.0",
+            "softwareVersion": "0.1.1",
             "license": "https://www.gnu.org/licenses/agpl-3.0.en.html",
             "url": clean_site_url,
             "codeRepository": repo_url.rstrip("/"),
@@ -248,6 +287,13 @@ def _render_main_override(
         '{% extends "base.html" %}\n\n'
         "{% block extrahead %}\n"
         "  {{ super() }}\n"
+        f"  {{% set hreflang_pairs = {hreflang_json} %}}\n"
+        "  {% if page and page.file and page.file.src_uri in hreflang_pairs %}\n"
+        "    {% set _hl = hreflang_pairs[page.file.src_uri] %}\n"
+        '    <link rel="alternate" hreflang="en" href="{{ _hl.en }}">\n'
+        '    <link rel="alternate" hreflang="zh-Hans" href="{{ _hl.zh }}">\n'
+        '    <link rel="alternate" hreflang="x-default" href="{{ _hl.en }}">\n'
+        "  {% endif %}"
         f"{verify_block}\n"
         '  <meta property="og:type" content="website">\n'
         '  <meta property="og:site_name" content="SecondBrain">\n'
@@ -383,6 +429,7 @@ theme:
   name: material
   custom_dir: overrides
   language: en
+  font: false
   palette:
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
@@ -498,6 +545,7 @@ def build_docs_site(
         _render_main_override(
             site_url=site_url,
             repo_url=repo_url,
+            staged_values=staged_values,
             google_verification=google_verification,
             bing_verification=bing_verification,
         ),

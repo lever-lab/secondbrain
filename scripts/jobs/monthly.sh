@@ -51,21 +51,21 @@ run_step() {
 
 run_step "monthly-audit" "${PYTHON_BIN}" -c '
 import subprocess, sys
-proc = subprocess.run([sys.executable, "-m", "engine.safeguards.cli", "monthly-audit"])
+proc = subprocess.run([sys.executable, "-m", "lever_secondbrain.safeguards.cli", "monthly-audit"])
 sys.exit(0 if proc.returncode in (0, 3) else proc.returncode)
 '
 
-run_step "rollup-milestones" "${PYTHON_BIN}" -m engine.views.cli rollup-milestones --json
+run_step "rollup-milestones" "${PYTHON_BIN}" -m lever_secondbrain.views.cli rollup-milestones --json
 
 run_step "assets-audit" "${PYTHON_BIN}" -c '
 import subprocess, sys
-proc = subprocess.run([sys.executable, "-m", "engine.assets.cli", "--root", sys.argv[1], "check", "--json"])
+proc = subprocess.run([sys.executable, "-m", "lever_secondbrain.assets.cli", "--root", sys.argv[1], "check", "--json"])
 sys.exit(0 if proc.returncode in (0, 3) else proc.returncode)
 ' "${REPO_ROOT}"
 
 run_step "media-audit" "${PYTHON_BIN}" -c '
 import subprocess, sys
-proc = subprocess.run([sys.executable, "-m", "engine.media.cli", "--root", sys.argv[1], "check", "--scan-memory", "--json"])
+proc = subprocess.run([sys.executable, "-m", "lever_secondbrain.media.cli", "--root", sys.argv[1], "check", "--scan-memory", "--json"])
 sys.exit(0 if proc.returncode in (0, 3) else proc.returncode)
 ' "${REPO_ROOT}"
 

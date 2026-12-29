@@ -43,7 +43,7 @@
 - 每条长期内容仍然必须引用 `01-memory/` 来源；Layer 02 日记只承担紧凑脉络输入的角色。
 
 ### 3.2 即时捕捉
-- 用户随口让记一下（“记一下”“留个念头”“先记下来”，或英文 “jot this down”“save this thought”“note this down”）时，Agent 技能立即从仓库根目录运行 `python3 -m engine.knowledge.cli capture "<想法>"`。念头照常写入 `01-memory/` 随手记，同时立即放入念头孵化池；`--coordinate <坐标>` 可改为关联已有的 `01-memory/` 条目，不重写 Layer 01。
+- 用户随口让记一下（“记一下”“留个念头”“先记下来”，或英文 “jot this down”“save this thought”“note this down”）时，Agent 技能立即从仓库根目录运行 `python3 -m lever_secondbrain.knowledge.cli capture "<想法>"`。念头照常写入 `01-memory/` 随手记，同时立即放入念头孵化池；`--coordinate <坐标>` 可改为关联已有的 `01-memory/` 条目，不重写 Layer 01。
 - 确定性兜底命令 `capture-scan [--date YYYY-MM-DD | --days N] [--end YYYY-MM-DD] [--dry-run]` 只扫描 `user` 条目中的上述触发词（英文不区分大小写，并拒绝“登记一下”这类中文复合词），跳过引号内的元讨论与粘贴的说明/配置文本，跳过敏感念头，并把匹配条目以原坐标关联进孵化池。它是幂等的：已出现在孵化池条目或专题页来源中、或已写入提炼反馈文件（被移除或已升格）的坐标都会被跳过。
 - 之后的每周提炼按同一质量门槛对孵化池条目做归并、升格或清理。
 
@@ -97,12 +97,12 @@
 ## 7. 隐私与脱敏底线
 
 - `03` 层**绝不包含任何可识别个人身份的信息**。
-- 敏感专业领域（例如临床或面向客户的执业场景）**严格脱敏**：只保留通用知识、规律与判断，不保留任何可识别细节。
+- 敏感专业领域（例如受监管或面向客户的执业场景）**严格脱敏**：只保留通用知识、规律与判断，不保留任何可识别细节。
 - 这是单向门底线，优先于某条洞察的完整度。
 
 ## 8. 运行态（已实现）
 
-手动命令，仅用标准库：`python3 -m engine.knowledge.cli <命令>`。
+手动命令，仅用标准库：`python3 -m lever_secondbrain.knowledge.cli <命令>`。
 
 | 命令 | 作用 |
 | --- | --- |
@@ -123,10 +123,10 @@
 
 ### 8.1 Phase 8B 相对权威治理、代码写权硬锁与防误杀排除（现行运行态）
 
-- **原地动态相对态（`engine/knowledge/governance.py`）**：正式认知页保留在 `正式认知/`（`formal/`）原路径不断链，通过 `VALID_AUTHORITIES = ("auto", "confirmed", "verified", "needs_review", "superseded")` 演进；历史无字段页读取时自动归一化为 `authority="auto"`、`pinned=False`、`confirmations=[]`、`feedback=[]`，实现零迁移向后兼容。
+- **原地动态相对态（`lever_secondbrain/knowledge/governance.py`）**：正式认知页保留在 `正式认知/`（`formal/`）原路径不断链，通过 `VALID_AUTHORITIES = ("auto", "confirmed", "verified", "needs_review", "superseded")` 演进；历史无字段页读取时自动归一化为 `authority="auto"`、`pinned=False`、`confirmations=[]`、`feedback=[]`，实现零迁移向后兼容。
 - **代码层 AI 写权硬锁**：`apply_extraction()` 对 `formal_add` 与 `promote` 强制写入 `authority="auto"`（忽略任何伪造的 `authority`/`pinned` 字段）；AI `revise` 命中 `confirmed` / `verified` 页时硬拦截、绝不改动原页，脱敏并幂等去重追加至 `待复核建议.md`（`review-queue.md`），返回 `deferred_review` 与 `skipped`（`protected_confirmed_page_queued`）；命中 `superseded` 页直接跳过（`superseded_page`）。
 - **负面排除「仅拦旧证、新证可复活」**：`extraction-feedback.md` 中活跃 `reject_noise` 排除块仅拦截全部来源均落入旧排除坐标的候选（`excluded_old_evidence`），若候选带有来源日期严格晚于 `excluded_at` 的新证据则放行复活（部分重叠时在报告记录 `revived_from_exclusion`）；`unexclude` 一键可逆撤回并保留历史。
-- **读侧权威硬分栏与跨模块 `pin`**：`consolidate` 输出四分区主题索引（置顶常用 / 已确认与复验 / 自动沉淀 / 底部折叠退役区）并在重复/冲突检测中跳过 `superseded` 页；认知页与外部资产（`engine.assets.cli pin|unpin`）共享显式置顶，统一投影至 `.runtime/state/pinned-brief.md`。
+- **读侧权威硬分栏与跨模块 `pin`**：`consolidate` 输出四分区主题索引（置顶常用 / 已确认与复验 / 自动沉淀 / 底部折叠退役区）并在重复/冲突检测中跳过 `superseded` 页；认知页与外部资产（`lever_secondbrain.assets.cli pin|unpin`）共享显式置顶，统一投影至 `.runtime/state/pinned-brief.md`。
 
 实现细节：
 
@@ -139,5 +139,5 @@
 
 ## 9. 设计批次不包含的内容
 
-- 本设计批次不包含 `engine/` 运行时代码、定时任务或模板变更。
+- 本设计批次不包含 `lever_secondbrain/` 运行时代码、定时任务或模板变更。
 - 不向 [`../../zh-CN/REFERENCES.md`](../../zh-CN/REFERENCES.md) 新增条目：本设计来自项目自身的讨论定稿，没有实际采用某个外部做法。

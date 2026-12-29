@@ -5,10 +5,10 @@ exports: store only a lightweight text summary + `origin` pointer in `01-memory/
 instead of bloating plain-text daily archives with raw blobs.
 
 This template also demonstrates the minimal `iter_entries(path)` protocol, which
-`engine.capture.registry` automatically adapts for `run`, `tick`, and `check-adapter`.
+`lever_secondbrain.capture.registry` automatically adapts for `run`, `tick`, and `check-adapter`.
 
 Copy to `.runtime/adapters/my_pointers.py` and test with:
-  python3 -m engine.capture.cli check-adapter local:my_pointers --sample pointers.json --json
+  python3 -m lever_secondbrain.capture.cli check-adapter local:my_pointers --sample pointers.json --json
 
 Expected sample JSON:
   [{"id": "rec-1", "timestamp": "2026-12-28T14:20:00+08:00", "uri": "media://audio/2026/rec-1.m4a", "summary": "Key takeaways from design review"}]
@@ -21,9 +21,9 @@ import json
 from pathlib import Path
 from typing import Iterable
 
-from engine.capture.adapters.platforms.common import iter_files, to_local
-from engine.capture.writer import CaptureEntry
-from engine.runtime.privacy import has_stop_marker, is_protected_path
+from lever_secondbrain.capture.adapters.platforms.common import iter_files, to_local
+from lever_secondbrain.capture.writer import CaptureEntry
+from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path
 
 
 class ExampleSummaryPointerAdapter:

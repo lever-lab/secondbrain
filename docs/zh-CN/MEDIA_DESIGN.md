@@ -1,6 +1,6 @@
 [English](../MEDIA_DESIGN.md) | 简体中文
 
-# 纯文本外挂多媒体契约（`engine/media/`）
+# 纯文本外挂多媒体契约（`lever_secondbrain/media/`）
 
 > 总导航见 [文档中心](README.md)。2026-12-27 讨论收敛后锁定。让 `vault/01-记忆层/` 始终保持纯文本、小体积、秒级加密冷备，同时支持跨设备不失效地引用图片、音视频与 PDF，并方便开源用户自由 DIY 外挂。
 
@@ -10,11 +10,11 @@
 - **内核仅定义三项极薄契约（纯 Python 标准库）**：
   1. **逻辑指针 URI**：统一写作 `media://<mount>/<rel_path_or_id>`（如 `media://local/2026/12/a1b2c3d4e5f6.png` 或 `media://immich/asset-123`）。换电脑、换盘符、跨系统十年不坏链。
   2. **本机忽略挂载表**：`.runtime/media_mounts.toml`（模板见 [`../../templates/runtime/media_mounts.example.toml`](../../templates/runtime/media_mounts.example.toml)），支持 `local_dir`（本机或挂载的 NAS 目录）与 `url_template`（含 `{path}` 占位符的局域网/服务 URL）。
-  3. **文字锚点 + 只读解引用 CLI**：平时在指针下方保留简洁纯文本锚点（语音转写、OCR、PDF 摘要或一句视觉描述）供 FTS5 毫秒级检索；仅在需要看原图/听原音/读原 PDF 时，由 Agent 调用 `python3 -m engine.media.cli resolve "media://<mount>/<path>" [--json]` 拿到本机真实路径或 URL。
+  3. **文字锚点 + 只读解引用 CLI**：平时在指针下方保留简洁纯文本锚点（语音转写、OCR、PDF 摘要或一句视觉描述）供 FTS5 毫秒级检索；仅在需要看原图/听原音/读原 PDF 时，由 Agent 调用 `python3 -m lever_secondbrain.media.cli resolve "media://<mount>/<path>" [--json]` 拿到本机真实路径或 URL。
 
 ## 2. 安全防线与共享挂载内核
 
-`engine/media/mounts.py` 提供共享的安全逻辑 URI 解析与挂载防穿越内核（`parse_scheme_uri`、`load_mounts`、`resolve_local_root`、`ensure_within_mount`、`resolve_scheme_uri`），同时服务于 `media://`（`.runtime/media_mounts.toml`）与外部 AI 生产资产 `asset://`（`engine/assets/`，`.runtime/assets_mounts.toml`，支持 `readonly`/`managed` 挂载模式），并保持全部 `media://` 入口 100% 向后兼容。
+`lever_secondbrain/media/mounts.py` 提供共享的安全逻辑 URI 解析与挂载防穿越内核（`parse_scheme_uri`、`load_mounts`、`resolve_local_root`、`ensure_within_mount`、`resolve_scheme_uri`），同时服务于 `media://`（`.runtime/media_mounts.toml`）与外部 AI 生产资产 `asset://`（`lever_secondbrain/assets/`，`.runtime/assets_mounts.toml`，支持 `readonly`/`managed` 挂载模式），并保持全部 `media://` 入口 100% 向后兼容。
 
 `resolve_uri()` / `resolve_scheme_uri()` 强制拦截：
 - 非法协议头或未声明挂载名；
@@ -24,13 +24,13 @@
 ## 3. 命令参考
 
 ```bash
-python3 -m engine.media.cli list --json
-python3 -m engine.media.cli check --json
-python3 -m engine.media.cli check --scan-memory --json
-python3 -m engine.media.cli resolve "media://local/2026/12/sample.png" --json
+python3 -m lever_secondbrain.media.cli list --json
+python3 -m lever_secondbrain.media.cli check --json
+python3 -m lever_secondbrain.media.cli check --scan-memory --json
+python3 -m lever_secondbrain.media.cli resolve "media://local/2026/12/sample.png" --json
 ```
 
-> **静态证据防坏链闭环**：`check --scan-memory` 只读扫描 `01-记忆层/` 非对话流中引用的全部 `media://` 逻辑指针（自动跳过受保护目录、`ai-stop` 文件与占位符），存在缺失挂载或坏链时返回退出码 `3`；已接入 `engine.runtime.health` 与月度作业 `scripts/jobs/monthly.sh`（`media-audit`）。
+> **静态证据防坏链闭环**：`check --scan-memory` 只读扫描 `01-记忆层/` 非对话流中引用的全部 `media://` 逻辑指针（自动跳过受保护目录、`ai-stop` 文件与占位符），存在缺失挂载或坏链时返回退出码 `3`；已接入 `lever_secondbrain.runtime.health` 与月度作业 `scripts/jobs/monthly.sh`（`media-audit`）。
 
 ## 4. 三种开源 DIY 外挂模式（共用同一套内核契约）
 

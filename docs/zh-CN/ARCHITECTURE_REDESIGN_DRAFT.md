@@ -4,7 +4,7 @@
 
 > **状态：已校准并落地（2026-12-28 更新）——现行架构真源。**
 >
-> 本文记录校准后的顶层架构：**两层数据架构**（`01-记忆层/` 唯一不可篡改原始底座 + `02-上层空间/` 可重算延伸层，分为 **3 核心 + 受控外部资产台账 + N 扩展**）叠加**跨层控制面**（`00-原则层/` 元宪法），并经**统一读/MCP 调用面**（`engine/recall/` + `engine/mcp/`）向各端 Agent 暴露。早期串行阶段设计稿已归档至只读目录（[`../archive/zh-CN/VIEWS_DESIGN.md`](../archive/zh-CN/VIEWS_DESIGN.md)、[`../archive/zh-CN/KNOWLEDGE_DESIGN.md`](../archive/zh-CN/KNOWLEDGE_DESIGN.md)、[`../archive/zh-CN/SAFEGUARDS_DESIGN.md`](../archive/zh-CN/SAFEGUARDS_DESIGN.md)）；当前三条黄金闭环与分阶段验收证据见 [ROADMAP.md](ROADMAP.md)。
+> 本文记录校准后的顶层架构：**两层数据架构**（`01-记忆层/` 唯一不可篡改原始底座 + `02-上层空间/` 可重算延伸层，分为 **3 核心 + 受控外部资产台账 + N 扩展**）叠加**跨层控制面**（`00-原则层/` 元宪法），并经**统一读/MCP 调用面**（`lever_secondbrain/recall/` + `lever_secondbrain/mcp/`）向各端 Agent 暴露。早期串行阶段设计稿已归档至只读目录（[`../archive/zh-CN/VIEWS_DESIGN.md`](../archive/zh-CN/VIEWS_DESIGN.md)、[`../archive/zh-CN/KNOWLEDGE_DESIGN.md`](../archive/zh-CN/KNOWLEDGE_DESIGN.md)、[`../archive/zh-CN/SAFEGUARDS_DESIGN.md`](../archive/zh-CN/SAFEGUARDS_DESIGN.md)）；当前三条黄金闭环与分阶段验收证据见 [ROADMAP.md](ROADMAP.md)。
 
 ## 1. 为什么转向：第一性原理诊断
 
@@ -51,7 +51,7 @@ flowchart TD
 evolution-log.md      (演进日志.md)    只追加结构演进与规则退役记录
 ```
 
-开源框架仓库默认采用纯英文目录名（`engine/paths.toml`）；私人库可通过本地不入 Git 的 `.runtime/paths.local.toml` 映射为中文目录（模板见 `templates/paths.zh-CN.toml`）。
+开源框架仓库默认采用纯英文目录名（`lever_secondbrain/paths.toml`）；私人库可通过本地不入 Git 的 `.runtime/paths.local.toml` 映射为中文目录（模板见 `templates/paths.zh-CN.toml`）。
 
 ## 3. 认识论与概念边界：完整 8 阶概念谱系
 
@@ -82,7 +82,7 @@ evolution-log.md      (演进日志.md)    只追加结构演进与规则退役�
 
 ### 4.1 单一目录真源（4 个内置核心仓 + 按需 DIY 客观流）
 
-废除旧版 `engine/paths.toml` 中互相重叠的 `[streams]` 与 `[substores]` 两套清单，统一收敛为 **4 个核心文字与索引仓 + 本地 `vault/01-memory/streams.toml` 声明的 DIY 客观流**：
+废除旧版 `lever_secondbrain/paths.toml` 中互相重叠的 `[streams]` 与 `[substores]` 两套清单，统一收敛为 **4 个核心文字与索引仓 + 本地 `vault/01-memory/streams.toml` 声明的 DIY 客观流**：
 
 | 分类 | 核心目录（英 / 中） | 收什么（不绑软件） | 物理形态与默认 `role` | 进认知提炼？ |
 | --- | --- | --- | --- | --- |
@@ -108,17 +108,17 @@ evolution-log.md      (演进日志.md)    只追加结构演进与规则退役�
 
 | 数据形态 | 是否会原地修改 / 淘汰 | 唯一归宿 | 机制与巡检 |
 | --- | --- | --- | --- |
-| **一次性历史表达与事实**（AI 对话、历史日记、定稿文章、精选历史剪藏） | 否（写完即定格） | `01-记忆层/`（纯文本） | `writer.py` 严格只追加、不可删改、`entry_id` 幂等去重；`engine/safeguards/integrity.py` 纯文本前缀 SHA-256 防篡改链校验并随加密冷备清单锚定根哈希 |
-| **静态历史二进制证据**（历史录音 mp3、定格图片/扫描件） | 否（原件不该再改） | 外置媒体仓 + `01-记忆层/` 中写 `media://` 指针 | `engine/media/` 只读解引用，`health` 与 `monthly.sh`（`media-audit`）自动巡检断链（不纳入 `01-记忆层` 纯文本指纹链） |
+| **一次性历史表达与事实**（AI 对话、历史日记、定稿文章、精选历史剪藏） | 否（写完即定格） | `01-记忆层/`（纯文本） | `writer.py` 严格只追加、不可删改、`entry_id` 幂等去重；`lever_secondbrain/safeguards/integrity.py` 纯文本前缀 SHA-256 防篡改链校验并随加密冷备清单锚定根哈希 |
+| **静态历史二进制证据**（历史录音 mp3、定格图片/扫描件） | 否（原件不该再改） | 外置媒体仓 + `01-记忆层/` 中写 `media://` 指针 | `lever_secondbrain/media/` 只读解引用，`health` 与 `monthly.sh`（`media-audit`）自动巡检断链（不纳入 `01-记忆层` 纯文本指纹链） |
 | **可变活备忘录与工作清单**（苹果备忘录草稿、待办清单、持续编辑的便签） | **是**（原地更新或软归档；完成后可单向封存） | `02-上层空间/事实与状态/活备忘录/`（`live-notes/`） | `sink="live_notes"` 一对一原子原地镜像；上游删除时软归档至 `_archived/`（绝不物理删）；命中 `freeze_folders` 或执行 `state.cli live-notes freeze` 单向幂等封存入 `01-记忆层/`；活跃区自动纳入 `upper_fts.sqlite` 的 `live_notes` 层 |
-| **持续演进的活文档与外部台账**（硬件/财务台账、项目文档、SOP、长期知识库） | **是**（会更新、替换、退役） | 留在对应外部目录 + `02-上层空间/资产与资料/` 登记 `asset://` 动态指针 | `engine/assets/` 管 `working`→`evergreen`→`superseded`/`retired` 生命周期，`monthly.sh`（`assets-audit`）巡检 |
+| **持续演进的活文档与外部台账**（硬件/财务台账、项目文档、SOP、长期知识库） | **是**（会更新、替换、退役） | 留在对应外部目录 + `02-上层空间/资产与资料/` 登记 `asset://` 动态指针 | `lever_secondbrain/assets/` 管 `working`→`evergreen`→`superseded`/`retired` 生命周期，`monthly.sh`（`assets-audit`）巡检 |
 | **个人活状态与可证伪认知**（实时偏好、正式认知页、事件最新态） | **是**（随新证据演进） | `02-上层空间/{事实与状态,个人认知}` | `pref set` 快通道、`cognition revise/supersede` 保留演进轨迹 |
 
 ## 5. 第二层：`02-上层空间/`（3 核心 + N 扩展与升级后的 7 条硬规则）
 
 ### 5.1 模块分级（消灭空壳冻结债务）
 
-- **3 个核心引擎模块（开源默认开箱即用，由 `engine/` 原生驱动）**：
+- **3 个核心引擎模块（开源默认开箱即用，由 `lever_secondbrain/` 原生驱动）**：
   1. **`state/`（事实与状态）**——内部显式分两轨：**可重算派生视图**（FTS5 索引、每日事记、事件索引、热记忆卡）与**受控活态真相**（`实时偏好与当前配置.md`、当前订阅、外部台账指针）。
   2. **`cognition/`（个人认知）**——只承载经过概念边界筛选的**正式认知页**（四要素完备）、**待验假设池**（有检验价值的半成品观点）、**提炼排除反馈**，以及只读派生 `主题索引.md`。
   3. **`safeguards/`（防呆与复盘）**——承载偏差与闭环台账、活清单、语义审计摘要，以及只追加的原则晋升候选队列。
@@ -149,23 +149,23 @@ evolution-log.md      (演进日志.md)    只追加结构演进与规则退役�
 ### 6.1 事实与状态（`state/` · 核心 1）
 
 - **回答**：发生了什么、当前经核实的现状是什么、此刻生效的偏好是什么。
-- **零固定行数配额、禁止模型整表重写**：输出为 `0..N`，增量更新；实时偏好走受控键值 upsert（`engine.state.cli pref`），原子替换、追加历史并生成 `.runtime/state/live-brief.md` 极简投影。
+- **零固定行数配额、禁止模型整表重写**：输出为 `0..N`，增量更新；实时偏好走受控键值 upsert（`lever_secondbrain.state.cli pref`），原子替换、追加历史并生成 `.runtime/state/live-brief.md` 极简投影。
 - **多尺度个人时间轴（`state/timeline/` · `事实与状态/时间轴/`）**：
-  - 按公历年幂等生成可重算时间轴（`<YYYY>.md`，按 `YYYY-MM` 月份与 ISO 周 `YYYY-Www` 分组），并由确定性折叠命令 `engine.views.cli rollup-milestones` 将 `[重要]` / `[major]` 事件汇总至 `大事记.md`（`milestones.md`，已接入 `scripts/jobs/monthly.sh`）。
-  - **同轴 `role=record` 客观指标叠加**：`01-记忆层/` 中的客观日汇总/周期指标不复制为事件条目，而是由 `engine/views/timeline.py` 经 `engine.query.reader` 直读 `01-记忆层/`，在周标题下自动附着确定性单行周指标摘要（`> 本周指标（YYYY-Www）：...`），并支持按需 `timeline --with-metrics` 同轴叠加查询。
+  - 按公历年幂等生成可重算时间轴（`<YYYY>.md`，按 `YYYY-MM` 月份与 ISO 周 `YYYY-Www` 分组），并由确定性折叠命令 `lever_secondbrain.views.cli rollup-milestones` 将 `[重要]` / `[major]` 事件汇总至 `大事记.md`（`milestones.md`，已接入 `scripts/jobs/monthly.sh`）。
+  - **同轴 `role=record` 客观指标叠加**：`01-记忆层/` 中的客观日汇总/周期指标不复制为事件条目，而是由 `lever_secondbrain/views/timeline.py` 经 `lever_secondbrain.query.reader` 直读 `01-记忆层/`，在周标题下自动附着确定性单行周指标摘要（`> 本周指标（YYYY-Www）：...`），并支持按需 `timeline --with-metrics` 同轴叠加查询。
   - 领域标签默认中立（`work`、`engineering`、`health`、`life`、`learning`、`finance`），可通过 `.runtime/views.toml`（`domain_tags` / `domain_labels`）自由定制或本地化。
-- **活动备忘录原地镜像区（`state/live-notes/` · `活备忘录/`）**：让可编辑备忘录（如苹果备忘录待办与草稿）不再以差分快照污染不可变 `01-记忆层/`，而是按 `<source>__<id_hash>.md`（`schema: sb-live-note-v1`）在排他锁下 1 对 1 原子镜像，未变更时零写盘；上游消失时绝不物理删除，仅软归档至 `_archived/`（重现自动恢复）；定稿后可通过 `freeze_folders` 或 `engine.state.cli live-notes freeze` 单向幂等封存入 `01-记忆层/`。活跃区自动纳入 `upper_fts.sqlite` 作为 `live_notes` 召回层（严格排除 `_archived/`、受保护路径与 `ai-stop`）。
+- **活动备忘录原地镜像区（`state/live-notes/` · `活备忘录/`）**：让可编辑备忘录（如苹果备忘录待办与草稿）不再以差分快照污染不可变 `01-记忆层/`，而是按 `<source>__<id_hash>.md`（`schema: sb-live-note-v1`）在排他锁下 1 对 1 原子镜像，未变更时零写盘；上游消失时绝不物理删除，仅软归档至 `_archived/`（重现自动恢复）；定稿后可通过 `freeze_folders` 或 `lever_secondbrain.state.cli live-notes freeze` 单向幂等封存入 `01-记忆层/`。活跃区自动纳入 `upper_fts.sqlite` 作为 `live_notes` 召回层（严格排除 `_archived/`、受保护路径与 `ai-stop`）。
 - **两档检索**：零依赖本地 SQLite FTS5/BM25（默认）+ 可选未改造的 Hindsight 可重建单向加速器（不 Fork、不拆分 `01-记忆层/`）。
 
 ### 6.1b 外部 AI 生产资产（`assets/` · `资产与资料/` 受控指针台账）
 
 - **回答**：可复用的 AI 产出物（调研报告、架构蓝图、交互看板、操作指南、SOP）存在哪里，当前哪些有效、哪些已被新版本替代或退役？
-- **`vault/` 严格隔离与双模式挂载（`.runtime/assets_mounts.toml`）**：`vault/02-上层空间/资产与资料/资产总清单.md`（英文 `asset-registry.md`）**仅保存轻量 Markdown 指针台账**（`asset://<mount>/<rel_path>`）与生命周期元数据；实体交付物严格留在 `vault/` 与 `.runtime/` 之外（复用 `engine/media/mounts.py` 共享防穿越与符号链接安全内核）：
+- **`vault/` 严格隔离与双模式挂载（`.runtime/assets_mounts.toml`）**：`vault/02-上层空间/资产与资料/资产总清单.md`（英文 `asset-registry.md`）**仅保存轻量 Markdown 指针台账**（`asset://<mount>/<rel_path>`）与生命周期元数据；实体交付物严格留在 `vault/` 与 `.runtime/` 之外（复用 `lever_secondbrain/media/mounts.py` 共享防穿越与符号链接安全内核）：
   - `mode = "managed"`（受管外部资产库）：`register --file` 将单文件拷贝至 `<root>/<category>/<YYYY-MM-DD>__<safe_name>`（绝不删除源文件）；`retire` 将退役文件安全挪入 `<root>/_trash/YYYY-MM/<id>__<filename>`（可逆双向门，引擎永不做物理删除）。
   - `mode = "readonly"`（只读原地指针）：通过 `register --uri` 原地指向外部目录或 Git 仓库，零重复拷贝；`retire` 仅更新台账状态，绝不移动、修改或删除原文件。
 - **两阶段准入 / 退出生命周期（零武断天数 TTL）**：
   - **准入（`register`）**：对元数据、未展开及解析后的路径与文件内容执行隐私与受保护区硬拦截，拒绝位于 `vault/` 或 `.runtime/` 内的 `--file` 源文件，支持 `--replaces <ID>` 将旧版本标为 `superseded`。
-  - **活态流转与退出（`promote`、`retire`、`check`、`gc-plan`）**：活跃资产在 `working` 与 `evergreen` 间流转；`check` 基于四项客观退出信号（`dangling`、`superseded`、`working`、`trashed`）做只读审计（零天数配额，安静返回 0、有待处理项返回 3，已接入 `scripts/jobs/monthly.sh`）；`gc-plan` 严格只读汇总 `_trash/` 清单。活跃资产会在 `engine.state.cli query` 中以伴随 `assets` 字段返回，绝不污染 FTS5 索引。
+  - **活态流转与退出（`promote`、`retire`、`check`、`gc-plan`）**：活跃资产在 `working` 与 `evergreen` 间流转；`check` 基于四项客观退出信号（`dangling`、`superseded`、`working`、`trashed`）做只读审计（零天数配额，安静返回 0、有待处理项返回 3，已接入 `scripts/jobs/monthly.sh`）；`gc-plan` 严格只读汇总 `_trash/` 清单。活跃资产会在 `lever_secondbrain.state.cli query` 中以伴随 `assets` 字段返回，绝不污染 FTS5 索引。
 
 ### 6.2 个人认知（`cognition/` · 核心 2）
 
@@ -176,15 +176,15 @@ evolution-log.md      (演进日志.md)    只追加结构演进与规则退役�
   - **双轨读时输入**：`user` 与 `note` 主通道保留在单条投影窗内；紧邻的上一条 `assistant` 仅以受限短挂件 `assistant_context` 附带；`import` 与 `record` 移出提炼输入。
   - **代码层归属硬校验**：`extract` 与 `apply` 确定性拒绝任何缺少已验证 `user`/`note` 坐标的写入。
   - **预算受控的 MAP / REDUCE 扩展**：MAP 只喂排除反馈 + 精简正式认知目录；REDUCE 喂全量精简索引 + 预算受控的确定性 Top-K 相关正式页全文召回，大库场景下每块严格不爆窗。
-  - **原地相对权威态与代码层 AI 写权硬锁（`engine/knowledge/governance.py`）**：正式页在原路径内经 `auto`、`confirmed`、`verified`、`needs_review`、`superseded` 演进（历史无字段页零迁移兼容）。AI 提炼新增/升格强制锁定 `authority="auto"`；AI `revise` 命中 `confirmed`/`verified` 页时绝不改原页，脱敏幂等追加至 `待复核建议.md`；负面 `reject_noise` 排除仅拦旧证炒冷饭，新日期新证放行复活。
+  - **原地相对权威态与代码层 AI 写权硬锁（`lever_secondbrain/knowledge/governance.py`）**：正式页在原路径内经 `auto`、`confirmed`、`verified`、`needs_review`、`superseded` 演进（历史无字段页零迁移兼容）。AI 提炼新增/升格强制锁定 `authority="auto"`；AI `revise` 命中 `confirmed`/`verified` 页时绝不改原页，脱敏幂等追加至 `待复核建议.md`；负面 `reject_noise` 排除仅拦旧证炒冷饭，新日期新证放行复活。
   - **`revise` 头尾原子同步与跨模块置顶**：在 `cognition.lock` 下经 `mkstemp`/`fsync`/`os.replace` 原子同步更新页首核心判断/前提/边界与页尾演进轨迹，合并 `sources`、`topics` 与安全校验后的 `related` 指针；正式认知页与外部资产共享显式 `pin`/`unpin`，统一编译至 `.runtime/state/pinned-brief.md`。
-  - **手动低频横向整合（`engine.knowledge.cli consolidate`）**：刷新权威分栏只读 MOC（置顶常用 / 已确认与复验 / 待复核 / 自动沉淀 / 底部折叠退役区）并仅在活跃页间输出 `duplicate_candidates` / `conflict_candidates` 审阅清单，绝不改写正式认知页。
+  - **手动低频横向整合（`lever_secondbrain.knowledge.cli consolidate`）**：刷新权威分栏只读 MOC（置顶常用 / 已确认与复验 / 待复核 / 自动沉淀 / 底部折叠退役区）并仅在活跃页间输出 `duplicate_candidates` / `conflict_candidates` 审阅清单，绝不改写正式认知页。
 
 ### 6.3 防呆与复盘（`safeguards/` · 核心 3）
 
 - **第一段（语义审计，严格 `0..N`）**：直读 `01-记忆层/` 对照 `00-原则层/`，仅认三类可核对事实（`principle_breach`、`repeated_reminder`、`evidence_gap`），每条必须具备五项硬字段（具体条款、一手坐标/原话、客观偏差、根因层、`scriptable` 布尔值），缺一即作废。
 - **第二段（确定性台账与下压闭环，零模型）**：记录偏差与双级升级、脚本验真闭环后从活清单毕业、每晚安静运行 `daily-review` 与 `promote-scan`（只追加候选队列，对 `00-原则层/` 绝对只读）及每月安静归档。
-- **第三段（`01-记忆层/` 纯文本前缀 SHA-256 防篡改指纹链，零模型 — `engine/safeguards/integrity.py`）**：严格限定仅覆盖 `vault/01-记忆层/` 纯文本 `.md`（绝不修改 `01-记忆层/` 一字节，绝不把 `02-上层空间/`、`活备忘录/` 或外置 `media://` 二进制纳入指纹链）。通过外置 `0o600` 双态文件（`.runtime/state/memory_integrity.json` + 只追加 `integrity_chain.jsonl`）验证前缀不变性，原生兼容合法纯追加与历史回灌新文件；`verify` 与 `health` 严格只读（`0555` 沙盒零写盘）；`checkpoint` 遇任何前段篡改、截断、删除或断链即 fail-closed 拒绝推进（退出码 `3`），每晚在 `backup` 之前执行使加密冷备自动锚定最新 `snapshot_root` 与 `chain_hash`；`reseal` 提供带审计原因的显式单向门手术口。
+- **第三段（`01-记忆层/` 纯文本前缀 SHA-256 防篡改指纹链，零模型 — `lever_secondbrain/safeguards/integrity.py`）**：严格限定仅覆盖 `vault/01-记忆层/` 纯文本 `.md`（绝不修改 `01-记忆层/` 一字节，绝不把 `02-上层空间/`、`活备忘录/` 或外置 `media://` 二进制纳入指纹链）。通过外置 `0o600` 双态文件（`.runtime/state/memory_integrity.json` + 只追加 `integrity_chain.jsonl`）验证前缀不变性，原生兼容合法纯追加与历史回灌新文件；`verify` 与 `health` 严格只读（`0555` 沙盒零写盘）；`checkpoint` 遇任何前段篡改、截断、删除或断链即 fail-closed 拒绝推进（退出码 `3`），每晚在 `backup` 之前执行使加密冷备自动锚定最新 `snapshot_root` 与 `chain_hash`；`reseal` 提供带审计原因的显式单向门手术口。
 
 ### 6.4 领域知识（`knowledge/` · 按需扩展）
 
@@ -196,9 +196,9 @@ evolution-log.md      (演进日志.md)    只追加结构演进与规则退役�
 
 ## 7. 统一读/MCP 调用面、通用生态适配与开放核心边界
 
-- **统一读/调用层与纯标准库 stdio MCP（`engine/recall/`、`engine/mcp/`）**：
+- **统一读/调用层与纯标准库 stdio MCP（`lever_secondbrain/recall/`、`lever_secondbrain/mcp/`）**：
   - 独立轻量上层空间 FTS5 索引（`.runtime/state/upper_fts.sqlite`，由 `nightly.sh` 的 `upper-index` 刷新，只读沙箱自动降级 `:memory:` 内存建库）与 `01-记忆层` FTS5 互补解耦、互不破坏。
-  - 各端 Agent 统一收敛至 **5 个语义原语**，由纯标准库 stdio MCP Server（`engine.mcp.server`）与 CLI 回退（`engine.recall.cli`）暴露：`sb_brief`（开场定位）、`sb_recall`（严格分栏与权威排序全层召回）、`sb_preflight`（行动前防呆/原则检查）、`sb_trace`（精确原文/时间轴回溯）与 `sb_capture`（仅限双向门快通道随手记/实时偏好写入）。
-  - 配套严格只读 `SessionStart` 钩子（`scripts/hook_session_start.py`）、零依赖插件模板（`templates/plugins/`）与无隐私元数据审计日志（`.runtime/logs/recall_audit.jsonl`，经 `engine.runtime.health --recent-reads 10` 查看）。
+  - 各端 Agent 统一收敛至 **5 个语义原语**，由纯标准库 stdio MCP Server（`lever_secondbrain.mcp.server`）与 CLI 回退（`lever_secondbrain.recall.cli`）暴露：`sb_brief`（开场定位）、`sb_recall`（严格分栏与权威排序全层召回）、`sb_preflight`（行动前防呆/原则检查）、`sb_trace`（精确原文/时间轴回溯）与 `sb_capture`（仅限双向门快通道随手记/实时偏好写入）。
+  - 配套严格只读 `SessionStart` 钩子（`scripts/hook_session_start.py`）、零依赖插件模板（`templates/plugins/`）与无隐私元数据审计日志（`.runtime/logs/recall_audit.jsonl`，经 `lever_secondbrain.runtime.health --recent-reads 10` 查看）。
 - **协议优先、客户端无关**：通过四个通用插座适配大众聊天 App、桌面 Agent、命令行编程工具与纯 Markdown 笔记生态：① 统一 `CaptureEntry` 与 `writer.py` 写入插座；② 纯标准库 stdio MCP / 本地 CLI / `SKILL.md`；③ 可便携导出的上下文包；④ 纯 Markdown 原生兼容。
 - **开放核心与价值观中立**：`SecondBrain` 保持 100% 开源，代码、文件名与 `templates/vault/` 空白骨架均为纯英文且零预填个人价值观（由 `check_boundaries.py` 自动守门），个人原则、私有库与可选外部扩展物理隔离。详见 [GOVERNANCE_AND_CHANNELS.md](GOVERNANCE_AND_CHANNELS.md) 与 [ROADMAP.md](ROADMAP.md)。

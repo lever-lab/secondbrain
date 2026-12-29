@@ -79,7 +79,7 @@ if [ -f "${LOG_FILE}" ]; then
   fi
 fi
 
-OUTPUT="$("${PYTHON_BIN}" -m engine.capture.cli tick --json 2>&1)"
+OUTPUT="$("${PYTHON_BIN}" -m lever_secondbrain.capture.cli tick --json 2>&1)"
 STATUS=$?
 
 FTS_NOTE=""
@@ -97,7 +97,7 @@ db_missing = not os.path.isfile(".runtime/state/fts5.sqlite")
 print("1" if (written > 0 or db_missing) else "0")
 ' <<< "${OUTPUT}" 2>/dev/null || echo "0")"
   if [ "${SHOULD_INDEX}" = "1" ]; then
-    FTS_OUT="$("${PYTHON_BIN}" -m engine.state.cli index 2>&1)"
+    FTS_OUT="$("${PYTHON_BIN}" -m lever_secondbrain.state.cli index 2>&1)"
     FTS_STATUS=$?
     FTS_COMPACT="${FTS_OUT//$'\n'/ }"
     FTS_NOTE=" fts_exit=${FTS_STATUS} fts=${FTS_COMPACT}"

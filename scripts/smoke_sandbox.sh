@@ -25,7 +25,7 @@ Usage: scripts/smoke_sandbox.sh --adapter NAME --src PATH [OPTIONS]
 Options:
   --adapter NAME      Registered capture adapter (e.g. agy, codex, dsh)
   --src PATH          Read-only source file or directory to test against
-  --repo DIR          Code repository containing engine/ (default: script's repo)
+  --repo DIR          Code repository containing lever_secondbrain/ (default: script's repo)
   --tmp-parent DIR    Parent directory for disposable sandbox (default: $TMPDIR or /tmp)
   --paths-local FILE  Optional paths.local.toml to exercise localized vault layout
   --source LABEL      Optional --source label override
@@ -82,8 +82,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "${SANDBOX}/engine" "${SANDBOX}/.runtime"
-cp "${REPO_DIR}/engine/paths.toml" "${SANDBOX}/engine/paths.toml"
+mkdir -p "${SANDBOX}/lever_secondbrain" "${SANDBOX}/.runtime"
+cp "${REPO_DIR}/lever_secondbrain/paths.toml" "${SANDBOX}/lever_secondbrain/paths.toml"
 if [ -n "${PATHS_LOCAL}" ]; then
   cp "${PATHS_LOCAL}" "${SANDBOX}/.runtime/paths.local.toml"
 fi
@@ -95,11 +95,11 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from engine.capture.cli import run_adapter
-from engine.capture.validator import validate_memory_dir
-from engine.capture.writer import load_paths
-from engine.query import reader
-from engine.state import fts as F
+from lever_secondbrain.capture.cli import run_adapter
+from lever_secondbrain.capture.validator import validate_memory_dir
+from lever_secondbrain.capture.writer import load_paths
+from lever_secondbrain.query import reader
+from lever_secondbrain.state import fts as F
 
 repo_dir = Path(sys.argv[1]).resolve()
 sandbox = Path(sys.argv[2]).resolve()

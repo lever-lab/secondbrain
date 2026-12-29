@@ -33,13 +33,13 @@
 把下面这句话直接发给你的 **Claude Code、Codex、Antigravity（AGY）、DSH、WorkBuddy 或 Qwen Code**（`--install-mcp` 同时支持 **Cursor** 接入 MCP 读写），让 Agent 拉库后基于你本机已有真实历史全自动跑通闭环：
 
 ```text
-把 https://github.com/lever-lab/secondbrain.git 克隆到本机（若 Windows 未装 git，则直接下载解压 https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip），严格按 docs/zh-CN/AGENT_ONBOARDING.md 只调用仓库自带确定性 CLI（engine.runtime.init / engine.capture.cli / engine.recall.cli / engine.runtime.health）：完成骨架初始化、只读探测我本机已有 Agent 日志并预览脱敏摘要、用 --dry-run 预览为你当前所属宿主无损合并（已脱敏）MCP 配置的 diff、用 --install-scheduler --dry-run 预览内置每 2 分钟后台自动增量采集调度器，把全部待写入项（含不可变 01-记忆层 vs 可变 02-上层空间分流提醒、路标规则与技能接入）汇总成一份清单等我一次确认，确认后再执行 --apply（含开启每 2 分钟后台自动采集）并完成全链路验真。
+把 https://github.com/lever-lab/secondbrain.git 克隆到本机（若 Windows 未装 git，则直接下载解压 https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip），严格按 docs/zh-CN/AGENT_ONBOARDING.md 只调用仓库自带确定性 CLI（lever_secondbrain.runtime.init / lever_secondbrain.capture.cli / lever_secondbrain.recall.cli / lever_secondbrain.runtime.health）：完成骨架初始化、只读探测我本机已有 Agent 日志并预览脱敏摘要、用 --dry-run 预览为你当前所属宿主无损合并（已脱敏）MCP 配置的 diff、用 --install-scheduler --dry-run 预览内置每 2 分钟后台自动增量采集调度器，把全部待写入项（含不可变 01-记忆层 vs 可变 02-上层空间分流提醒、路标规则与技能接入）汇总成一份清单等我一次确认，确认后再执行 --apply（含开启每 2 分钟后台自动采集）并完成全链路验真。
 ```
 
-> **默认「真实本机日志首次冷启动」（一律先等你的 1 次确认再写入）**：若本机已有主流 AI 客户端历史对话，先只读探测并汇总摘要请用户确认 1 次，确认后即基于真实日志完成首灌（大体积历史支持 `--since-days 30` 渐进首灌护栏）；若在新机器上本机零历史（`empty_local_history`），会自动引导进入严格隔离的沙盒体验（`python3 -m engine.runtime.init --demo`，仅写 `.runtime/demo-vault/`，绝不污染真实 `vault/`）。
+> **默认「真实本机日志首次冷启动」（一律先等你的 1 次确认再写入）**：若本机已有主流 AI 客户端历史对话，先只读探测并汇总摘要请用户确认 1 次，确认后即基于真实日志完成首灌（大体积历史支持 `--since-days 30` 渐进首灌护栏）；若在新机器上本机零历史（`empty_local_history`），会自动引导进入严格隔离的沙盒体验（`python3 -m lever_secondbrain.runtime.init --demo`，仅写 `.runtime/demo-vault/`，绝不污染真实 `vault/`）。
 
 <details>
-<summary><strong>手工 5 步安装（含可选 <code>pip install git+...</code>）</strong></summary>
+<summary><strong>手工 5 步安装（含可选 <code>pip install lever-secondbrain</code>）</strong></summary>
 
 > **占位符提醒**：运行命令前请把 `HOST_NAME` 替换成你的实际宿主名；在 Windows PowerShell 与 `cmd` 中切勿保留尖括号 `<>` 或竖线 `|`（会被当作重定向/管道符报错）。
 
@@ -48,35 +48,39 @@
 git clone https://github.com/lever-lab/secondbrain.git
 cd secondbrain
 # 若无 git，可直接下载解压 https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip
-# 可选直接通过 pip 安装 CLI 入口（无需依赖 PyPI）：
+# 可选通过 PyPI 直接安装 CLI 入口（提供 secondbrain-init/mcp/health/capture/recall 命令）：
+#   pip install lever-secondbrain
+# 或直接从 GitHub 安装：
 #   pip install git+https://github.com/lever-lab/secondbrain.git
 
 # 1. 初始化空白骨架并自检运行环境（纯 Python 3.9+ 标准库；加 --lang zh-CN 启用中文目录映射）
-python3 -m engine.runtime.init --lang zh-CN --json
+python3 -m lever_secondbrain.runtime.init --lang zh-CN --json
 
 # 2. 只读探测本机已有 Agent 日志，核对脱敏预览后再写入采集配置
-python3 -m engine.runtime.init --discover-summary --json
-python3 -m engine.capture.cli discover --write-config
+python3 -m lever_secondbrain.runtime.init --discover-summary --json
+python3 -m lever_secondbrain.capture.cli discover --write-config
 
 # 3. 首次增量采集 + FTS5 + 上层索引 + 01 层创世指纹封签 + 只读体检
-python3 -m engine.capture.cli tick --with-index --json
-python3 -m engine.recall.cli index --json
-python3 -m engine.safeguards.cli integrity init --json
-python3 -m engine.runtime.health --recent-reads 10
+#    （若新机器在第 2 步未发现任何本地日志源，请跳过 `tick`，直接运行
+#    `python3 -m lever_secondbrain.runtime.init --demo --json` 体验隔离沙盒。）
+python3 -m lever_secondbrain.capture.cli tick --with-index --json
+python3 -m lever_secondbrain.recall.cli index --json
+python3 -m lever_secondbrain.safeguards.cli integrity init --json
+python3 -m lever_secondbrain.runtime.health --recent-reads 10
 
 # 4. 预览并无损合并宿主 MCP 配置（把 HOST_NAME 替换为 claude_code / codex / agy / dsh / workbuddy / qwen / cursor 之一；
 #    首次落 .bak 备份且后续不覆盖原备份，stdout 预览自动脱敏其他 MCP 密钥而磁盘原件 100% 无损保留）
-python3 -m engine.runtime.init --install-mcp HOST_NAME --dry-run
-python3 -m engine.runtime.init --install-mcp HOST_NAME --apply
+python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --dry-run
+python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --apply
 
 # 5. 预览并开启内置每 2 分钟后台自动增量采集调度器
 #    （macOS launchd / Linux 标记 crontab 区块 / Windows 无黑框 pythonw.exe 计划任务；
 #    后续随时可用 --uninstall-scheduler --apply 干净卸载）
-python3 -m engine.runtime.init --install-scheduler --dry-run
-python3 -m engine.runtime.init --install-scheduler --apply
+python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run
+python3 -m lever_secondbrain.runtime.init --install-scheduler --apply
 ```
 
-*Windows 提示：若敲 `python3` 弹微软商店占位符或提示找不到命令，改用 `python`、`py -3` 或 WorkBuddy 内置的 `%USERPROFILE%\.workbuddy\binaries\python\versions\*\python.exe`（详见 [`docs/zh-CN/AGENT_ONBOARDING.md`](docs/zh-CN/AGENT_ONBOARDING.md)）。如果本机暂时没有历史日志，可以先跑隔离沙盒体验：`python3 -m engine.runtime.init --demo --json`（随时可用 `--clean-demo` 一键清理）。*
+*Windows 提示：若敲 `python3` 弹微软商店占位符或提示找不到命令，改用 `python`、`py -3` 或 WorkBuddy 内置的 `%USERPROFILE%\.workbuddy\binaries\python\versions\*\python.exe`（详见 [`docs/zh-CN/AGENT_ONBOARDING.md`](docs/zh-CN/AGENT_ONBOARDING.md)）。如果本机暂时没有历史日志，可以先跑隔离沙盒体验：`python3 -m lever_secondbrain.runtime.init --demo --json`（随时可用 `--clean-demo` 一键清理）。*
 
 </details>
 

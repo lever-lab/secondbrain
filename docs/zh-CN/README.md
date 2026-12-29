@@ -2,7 +2,7 @@
 
 # SecondBrain 文档中心
 
-> **全仓 1:1 中英双语对称策略**：仓库内全部文档保持**默认英文主版**（根目录、`docs/` 与 `docs/archive/`）与**1:1 简体中文伴侣版**（`README.zh-CN.md`、`docs/zh-CN/` 与 `docs/archive/zh-CN/`），由 `engine/tests/check_boundaries.py` 自动化守门校验；根目录常规开源元文档（`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md`）保持标准英文默认。
+> **全仓 1:1 中英双语对称策略**：仓库内全部文档保持**默认英文主版**（根目录、`docs/` 与 `docs/archive/`）与**1:1 简体中文伴侣版**（`README.zh-CN.md`、`docs/zh-CN/` 与 `docs/archive/zh-CN/`），由 `lever_secondbrain/tests/check_boundaries.py` 自动化守门校验；根目录常规开源元文档（`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md`）保持标准英文默认。
 
 ## 按场景解锁进阶能力
 
@@ -28,7 +28,7 @@
 | [`USER_MANUAL.md`](USER_MANUAL.md) | [English](../USER_MANUAL.md) | **随开发同步维护的用户使用与维护手册。** 四层自动读取、5 大原语、三档写权矩阵、维护节奏与**第 4 部分进阶能力速览** |
 | [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) | [English](../AGENT_ONBOARDING.md) | **AI 一键引导搭建指南。** 安全完成 `capture discover`、目录初始化、FTS5 + 上层索引体检、无损 MCP 合并与 Day-2 扩展 |
 | [`ARCHITECTURE_REDESIGN_DRAFT.md`](ARCHITECTURE_REDESIGN_DRAFT.md) | [English](../ARCHITECTURE_REDESIGN_DRAFT.md) | **现行架构真源。** 两层数据架构 + 跨层控制面（`00-原则层/`、`01-记忆层/`、`02-上层空间/`）、8 阶概念边界、7 条硬规则与统一读/MCP 层 |
-| [`INTERFACES.md`](INTERFACES.md) | [English](../INTERFACES.md) | **核心接口总表。** 六大管线（`store`、`capture`、`query`、`cognition`、`safeguards`、`backup`）、`engine.recall.cli`、stdio/HTTP MCP、`SessionStart` 钩子与周期作业契约 |
+| [`INTERFACES.md`](INTERFACES.md) | [English](../INTERFACES.md) | **核心接口总表。** 六大管线（`store`、`capture`、`query`、`cognition`、`safeguards`、`backup`）、`lever_secondbrain.recall.cli`、stdio/HTTP MCP、`SessionStart` 钩子与周期作业契约 |
 | [`ADAPTER_AND_DIY_GUIDE.md`](ADAPTER_AND_DIY_GUIDE.md) | [English](../ADAPTER_AND_DIY_GUIDE.md) | **格式规范与按格式 DIY 指南。** `sb-mem-v2` 契约、`streams.toml`、3 档 DIY 接口（`append`、`ingest-jsonl`、`.runtime/adapters/` `local:` 热挂载）、4 类 `source_kind` 与 `check-adapter` |
 | [`DEPLOYMENT.md`](DEPLOYMENT.md) | [English](../DEPLOYMENT.md) | 单机/多机部署（模式 A / B1 / B2a / B2b / C）、两层定时闭环总表、安全拉取（`deploy_pull.sh`）与沙盒脚本（`smoke_sandbox.sh`）、换机搬家指南 |
 
@@ -40,9 +40,9 @@
 | [`EVOLUTION_AND_ADR.md`](EVOLUTION_AND_ADR.md) | [English](../EVOLUTION_AND_ADR.md) | **演进脉络与 12 项核心架构决策记录（ADR）。** 完整记录两层微内核、零依赖、双层检索、代码级人机写权分离与隐私防线背后的第一性原理取舍 |
 | [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) | [English](../GOVERNANCE_AND_CHANNELS.md) | 快慢双通道治理、`00-原则层/` 三文件边界、防僵化体检与规则退役机制、认知相对权威态与 AI 写权硬锁 |
 | [`CAPTURE_DESIGN.md`](CAPTURE_DESIGN.md) | [English](../CAPTURE_DESIGN.md) | 记忆层存储规范（`sb-mem-v2`）、4 核心仓 + DIY `streams.toml`、4 类源形态插件、12 个内置适配器（含 `claude_code`、`apple_notes`、`markdown_archive`）+ `local:` 本地热挂载、共享噪音过滤与多机同步 |
-| [`RETRIEVAL_DESIGN.md`](RETRIEVAL_DESIGN.md) | [English](../RETRIEVAL_DESIGN.md) | 四类查找动作、FTS5 v2（写锁/原子重建/`filter_version`）、伴随外部资产召回、统一读/调用层（`engine/recall/`）与独立上层空间索引 `upper_fts.sqlite` |
-| [`BACKUP_DESIGN.md`](BACKUP_DESIGN.md) | [English](../BACKUP_DESIGN.md) | 加密冷备与还原验真（`engine/backup/`）：`tar + zstd/gzip + age` 公钥快照、GFS 留存、`rrsync` NAS 同步与隔离沙盒解密校验 |
-| [`MEDIA_DESIGN.md`](MEDIA_DESIGN.md) | [English](../MEDIA_DESIGN.md) | 纯文本外挂多媒体契约（`media://`）与被 `asset://` 复用的共享防穿越挂载内核（`engine/media/mounts.py`） |
+| [`RETRIEVAL_DESIGN.md`](RETRIEVAL_DESIGN.md) | [English](../RETRIEVAL_DESIGN.md) | 四类查找动作、FTS5 v2（写锁/原子重建/`filter_version`）、伴随外部资产召回、统一读/调用层（`lever_secondbrain/recall/`）与独立上层空间索引 `upper_fts.sqlite` |
+| [`BACKUP_DESIGN.md`](BACKUP_DESIGN.md) | [English](../BACKUP_DESIGN.md) | 加密冷备与还原验真（`lever_secondbrain/backup/`）：`tar + zstd/gzip + age` 公钥快照、GFS 留存、`rrsync` NAS 同步与隔离沙盒解密校验 |
+| [`MEDIA_DESIGN.md`](MEDIA_DESIGN.md) | [English](../MEDIA_DESIGN.md) | 纯文本外挂多媒体契约（`media://`）与被 `asset://` 复用的共享防穿越挂载内核（`lever_secondbrain/media/mounts.py`） |
 | [`MODEL_CONFIG.md`](MODEL_CONFIG.md) | [English](../MODEL_CONFIG.md) | 统一外置模型配置（`.runtime/models.env`，权限 600）、`default`/`quality` 两档及 API vs 宿主订阅双执行模式 |
 | [`AGENT_ACCESS.md`](AGENT_ACCESS.md) | [English](../AGENT_ACCESS.md) | Agent 自然语言触发、隐式外部数据源映射、1 句稳定路标规则与跨副本一致性纪律 |
 | [`REFERENCES.md`](REFERENCES.md) | [English](../REFERENCES.md) | 参考借鉴与架构溯源（LLM Wiki、Zep/Graphiti、Letta、PARA 与开源生态复用边界） |
@@ -73,13 +73,13 @@
 - [`../../templates/plugins/agy-secondbrain/README.md`](../../templates/plugins/agy-secondbrain/README.md)：零依赖插件包、stdio MCP Server 与 `SessionStart` 钩子模板
 - [`../../templates/runtime/privacy_patterns.example.toml`](../../templates/runtime/privacy_patterns.example.toml)：可选本地自定义行业脱敏与准入正则模板（复制到 `.runtime/privacy_patterns.local.toml`）
 - [`../../templates/paths.zh-CN.toml`](../../templates/paths.zh-CN.toml)：中文私有库路径覆盖模板（复制到 `.runtime/paths.local.toml`）
-- [`../../engine/runtime/README.md`](../../engine/runtime/README.md)：本地 `.runtime/` 运行态目录与配置说明
+- [`../../lever_secondbrain/runtime/README.md`](../../lever_secondbrain/runtime/README.md)：本地 `.runtime/` 运行态目录与配置说明
 
 ## 现行引擎模块总览
 
-- `engine.recall` 与 `engine.mcp`：统一读/调用层（`brief`/`recall`/`preflight`/`trace`/`manifest`/`index`，独立上层空间索引 `.runtime/state/upper_fts.sqlite` + 只读沙箱 `:memory:` 降级）与纯标准库 stdio MCP Server（暴露 `sb_brief`、`sb_recall`、`sb_preflight`、`sb_trace` 与仅双向门 `sb_capture`）。
-- `engine.state` 与 `engine.views`：`02-上层空间/事实与状态/`——FTS5 v2 本地全文检索（写锁 + 原子重建 + `filter_version` + 人类原声防稀释双池）、活动备忘录原地镜像 `live-notes/`、快通道实时偏好 CLI（`live-brief.md`）、可选 Hindsight 单向加速桥、每日事记、事件总检索表、热记忆卡及多尺度个人时间轴/大事记。
-- `engine.knowledge`：`02-上层空间/个人认知/` 与 `领域知识/`——零静默截断直读 `01-记忆层/`、双模式提炼（`extract` / `prepare`+`apply`）、原地相对权威态与 AI 写权硬锁（`待复核建议.md`）、防误杀复活、`consolidate` 权威分栏 MOC 与 `pinned-brief.md`。
-- `engine.safeguards`：`02-上层空间/防呆与复盘/`——偏差台账、活清单、五字段语义 `audit`、安静 `daily-review` / `monthly-audit`、确定性 `promote-scan` 与 `01-记忆层/` 纯文本前缀 SHA-256 防篡改指纹链（`integrity.py`）。
-- `engine.media` 与 `engine.assets`：共享防穿越/防符号链接安全挂载内核，承载只读 `media://` 指针与外部 `asset://` 生产资产全生命周期治理（`managed` + `readonly`、零物理删除、伴随活跃资产召回）。
-- `engine.runtime`：路径解析（`paths.toml`）、机器可读契约注册表（`contracts.py`）、统一外发脱敏与受保护区/停读硬拦截（`privacy.py`）、无隐私调用审计（`audit.py`）、一键只读体检（`health.py`）、作业锁与台账（`jobs.py`）与统一模型配置加载器（`models.py`）。
+- `lever_secondbrain.recall` 与 `lever_secondbrain.mcp`：统一读/调用层（`brief`/`recall`/`preflight`/`trace`/`manifest`/`index`，独立上层空间索引 `.runtime/state/upper_fts.sqlite` + 只读沙箱 `:memory:` 降级）与纯标准库 stdio MCP Server（暴露 `sb_brief`、`sb_recall`、`sb_preflight`、`sb_trace` 与仅双向门 `sb_capture`）。
+- `lever_secondbrain.state` 与 `lever_secondbrain.views`：`02-上层空间/事实与状态/`——FTS5 v2 本地全文检索（写锁 + 原子重建 + `filter_version` + 人类原声防稀释双池）、活动备忘录原地镜像 `live-notes/`、快通道实时偏好 CLI（`live-brief.md`）、可选 Hindsight 单向加速桥、每日事记、事件总检索表、热记忆卡及多尺度个人时间轴/大事记。
+- `lever_secondbrain.knowledge`：`02-上层空间/个人认知/` 与 `领域知识/`——零静默截断直读 `01-记忆层/`、双模式提炼（`extract` / `prepare`+`apply`）、原地相对权威态与 AI 写权硬锁（`待复核建议.md`）、防误杀复活、`consolidate` 权威分栏 MOC 与 `pinned-brief.md`。
+- `lever_secondbrain.safeguards`：`02-上层空间/防呆与复盘/`——偏差台账、活清单、五字段语义 `audit`、安静 `daily-review` / `monthly-audit`、确定性 `promote-scan` 与 `01-记忆层/` 纯文本前缀 SHA-256 防篡改指纹链（`integrity.py`）。
+- `lever_secondbrain.media` 与 `lever_secondbrain.assets`：共享防穿越/防符号链接安全挂载内核，承载只读 `media://` 指针与外部 `asset://` 生产资产全生命周期治理（`managed` + `readonly`、零物理删除、伴随活跃资产召回）。
+- `lever_secondbrain.runtime`：路径解析（`paths.toml`）、机器可读契约注册表（`contracts.py`）、统一外发脱敏与受保护区/停读硬拦截（`privacy.py`）、无隐私调用审计（`audit.py`）、一键只读体检（`health.py`）、作业锁与台账（`jobs.py`）与统一模型配置加载器（`models.py`）。

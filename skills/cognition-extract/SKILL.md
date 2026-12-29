@@ -10,7 +10,7 @@ Use this skill only when explicitly running Personal Cognition extraction for a 
 ## Mode A — Standalone API (default scheduled runner)
 
 ```bash
-python3 -m engine.knowledge.cli extract --from <YYYY-MM-DD> --to <YYYY-MM-DD>
+python3 -m lever_secondbrain.knowledge.cli extract --from <YYYY-MM-DD> --to <YYYY-MM-DD>
 ```
 
 Add `--full-backfill` for explicit windows ending before yesterday or spanning longer than a rolling week.
@@ -21,7 +21,7 @@ Compatible hosts include Antigravity, Claude Code, Codex, or any agent environme
 
 1. **Prepare sanitized inputs** into a new or empty directory outside the repository and `vault/`:
    ```bash
-   python3 -m engine.knowledge.cli prepare --from <YYYY-MM-DD> --to <YYYY-MM-DD> --out <tmp_dir> [--full-backfill]
+   python3 -m lever_secondbrain.knowledge.cli prepare --from <YYYY-MM-DD> --to <YYYY-MM-DD> --out <tmp_dir> [--full-backfill]
    ```
    - `prepare` uses two-track read-time projection: primary `user`/`note` entries stay full-length, adjacent preceding `assistant` turns are relabeled `assistant_context` (short snippet), and `import`/`record` are excluded.
    - MAP prompts carry only exclusion feedback + a compact formal catalog; `context.md` and `prompts/reduce-template.txt` carry the full compact index plus budget-bounded deterministic full-text recall of the most relevant formal pages.
@@ -34,7 +34,7 @@ Compatible hosts include Antigravity, Claude Code, Codex, or any agent environme
    - Every `formal_add`, `hypothesis_add`, `promote`, and `revise` entry must cite at least one `user` or `note` coordinate (`assistant_context` alone is rejected by `apply`). For `revise`, supply updated `judgment` (defaults to `now`) and optional `premises`/`boundary` so head fields and revision trail stay synchronized.
 4. **Write & apply atomically**: save the final JSON object to `<tmp_dir>/result.json` (beside `manifest.json`, or pass `--manifest <tmp_dir>/manifest.json`), then run:
    ```bash
-   python3 -m engine.knowledge.cli apply --from <YYYY-MM-DD> --to <YYYY-MM-DD> --input <tmp_dir>/result.json [--manifest <tmp_dir>/manifest.json] --executor agent-hosted
+   python3 -m lever_secondbrain.knowledge.cli apply --from <YYYY-MM-DD> --to <YYYY-MM-DD> --input <tmp_dir>/result.json [--manifest <tmp_dir>/manifest.json] --executor agent-hosted
    ```
 5. **Check receipt & clean up**: verify `entries_dropped == 0`, check `cursor_status` (`partial` means new primary entries arrived after `prepare` and need a follow-up run), inspect `applied`/`skipped`, and delete `<tmp_dir>`.
 
@@ -43,8 +43,8 @@ Do not edit `vault/` files directly; `apply` enforces snapshot binding, primary-
 ## Low-Frequency Horizontal Consolidation (Manual Only)
 
 ```bash
-python3 -m engine.knowledge.cli consolidate --dry-run --json
-python3 -m engine.knowledge.cli consolidate --write-moc --json
+python3 -m lever_secondbrain.knowledge.cli consolidate --dry-run --json
+python3 -m lever_secondbrain.knowledge.cli consolidate --write-moc --json
 ```
 
 Generates or refreshes the read-only topic index (`topic-index.md` / localized equivalent) and reports duplicate/conflict candidates for manual review without ever modifying formal cognition pages.

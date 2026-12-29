@@ -3,9 +3,9 @@ English | [简体中文](zh-CN/GOVERNANCE_AND_CHANNELS.md)
 # Governance, Fast/Slow Dual Channels, and Principle Hygiene
 
 > **Status: Active specification (including in-place relative cognition authority and MCP fast-channel boundaries; see the [Documentation Hub](README.md) for top-level navigation).**
-> `engine.state.cli pref` (`set|get|list|unset|rollback|brief`), the §9.2 deterministic nightly promotion-candidate scanner (`engine.safeguards.cli promote-scan`), §9.3 in-place relative cognition authority and code-level AI write-lock enforcement (`engine/knowledge/governance.py`), the pure-English blank principle skeleton (`templates/vault/00-principles/`), and `check_boundaries.py` template guards are all implemented and verified.
+> `lever_secondbrain.state.cli pref` (`set|get|list|unset|rollback|brief`), the §9.2 deterministic nightly promotion-candidate scanner (`lever_secondbrain.safeguards.cli promote-scan`), §9.3 in-place relative cognition authority and code-level AI write-lock enforcement (`lever_secondbrain/knowledge/governance.py`), the pure-English blank principle skeleton (`templates/vault/00-principles/`), and `check_boundaries.py` template guards are all implemented and verified.
 
-Directory names below follow the default English contract in `engine/paths.toml`. Private vaults can map any path to localized names via the gitignored `.runtime/paths.local.toml` override (for example, mapping `02-spaces/state/live-preferences.md` or `02-spaces/safeguards/principle-promotion-queue.md` to localized filenames via `templates/paths.zh-CN.toml`).
+Directory names below follow the default English contract in `lever_secondbrain/paths.toml`. Private vaults can map any path to localized names via the gitignored `.runtime/paths.local.toml` override (for example, mapping `02-spaces/state/live-preferences.md` or `02-spaces/safeguards/principle-promotion-queue.md` to localized filenames via `templates/paths.zh-CN.toml`).
 
 ## 1. Problem and Solution
 
@@ -30,13 +30,13 @@ The solution splits governance by **time sensitivity and door type** (fast/slow 
 
 - **Location**: `02-spaces/state/live-preferences.md` (automatically compiled into a compact read-only projection at `.runtime/state/live-brief.md`).
 - **Model**: Keyed by stable keys; new values overwrite the active table, while previous values are appended to the bottom append-only change log (`h1`, `h2`, ...).
-- **Controlled command**: `python3 -m engine.state.cli pref set <key> "<value>" --source <agent>` (alongside `get`, `list`, `unset`, `rollback`, and `brief`).
+- **Controlled command**: `python3 -m lever_secondbrain.state.cli pref set <key> "<value>" --source <agent>` (alongside `get`, `list`, `unset`, `rollback`, and `brief`).
 - **Admission rule**: Write only when the user **explicitly states** a preference or configuration change in the moment; agents must never write their own inferences into the preference table.
 
 ### 2.2 Fast Channel: Instant Thoughts and Untested Hypotheses
 
-- **Command**: `python3 -m engine.knowledge.cli capture "<thought>"` (or `--coordinate <coord>`).
-- Writes simultaneously to `01-memory/notes/` and links into `02-spaces/cognition/hypothesis-pool.md`, making it immediately searchable via `engine.state.cli query`; sensitive content stays in `01-memory/` and never enters Personal Cognition.
+- **Command**: `python3 -m lever_secondbrain.knowledge.cli capture "<thought>"` (or `--coordinate <coord>`).
+- Writes simultaneously to `01-memory/notes/` and links into `02-spaces/cognition/hypothesis-pool.md`, making it immediately searchable via `lever_secondbrain.state.cli query`; sensitive content stays in `01-memory/` and never enters Personal Cognition.
 
 ### 2.3 Slow Channel
 
@@ -56,7 +56,7 @@ The solution splits governance by **time sensitivity and door type** (fast/slow 
 This loop prevents both unauthorized AI edits (loss of control) and stale, ossified rules (dogma):
 
 1. **Three legitimate evolution entrypoints (proposal-only; never auto-written to disk)**:
-   - **Bottom-up (fast -> slow)**: Preferences in `02-spaces/state/` that prove durable over time and across tools -> `engine.safeguards.cli promote-scan` appends candidates to `principle-promotion-queue.md`.
+   - **Bottom-up (fast -> slow)**: Preferences in `02-spaces/state/` that prove durable over time and across tools -> `lever_secondbrain.safeguards.cli promote-scan` appends candidates to `principle-promotion-queue.md`.
    - **Negative lessons (safeguards -> principles)**: Recurring general rules in `02-spaces/safeguards/` that **cannot be deterministically enforced by scripts or unit tests** -> proposed for addition to the matching file under `sub-principles/`.
    - **Cognitive falsification / major architectural shift (cognition or facts -> constitutional review)**: When empirical evidence overturns a prior premise or the underlying architecture changes fundamentally -> submit an evidence-backed revision or retirement proposal.
 2. **Low-frequency read-only "Principle Checkup" (anti-ossification timer)**:
@@ -84,7 +84,7 @@ The repository strictly enforces **"open-source mechanisms and skeleton; 100% pr
 | --- | --- | --- | --- |
 | **Language & Role** | **Pure English code, filenames, and default framework templates**; **1:1 bilingual English/Chinese documentation** (`docs/` + `docs/zh-CN/`) | User's private principles and optional localized `sub-principles/` (**single cross-tool source of truth**) | Thin client-specific routing and platform-native interaction glue |
 | **Contents** | (1) Bilingual governance specs (8-tier concept boundaries, fast/slow channels, retirement mechanisms);<br>(2) pure-English `templates/vault/00-principles/00-personal-principles.md` structured guided skeleton (**zero pre-filled personal values**);<br>(3) pure-English `00-agent-rules.md` out-of-the-box universal safety and read/write guardrails;<br>(4) pure-English `sub-principles/INDEX.md` boundary and retirement template | User's own personal principles, extended agent rules, and private domain rulebooks | Platform-specific triggers and tool routing pointing by path to `vault/00-principles/`, **never duplicating principle prose** |
-| **Automated Guards** | `engine/tests/check_boundaries.py` automatically rejects non-ASCII tracked paths, any CJK characters inside `templates/vault/`, personal markers, and private domain paths | Signed off only via the user's slow channel and included in encrypted cold backups | Upgraded or swapped independently per client without ever losing personal principles |
+| **Automated Guards** | `lever_secondbrain/tests/check_boundaries.py` automatically rejects non-ASCII tracked paths, any CJK characters inside `templates/vault/`, personal markers, and private domain paths | Signed off only via the user's slow channel and included in encrypted cold backups | Upgraded or swapped independently per client without ever losing personal principles |
 
 ## 7. Role Permission Matrix and Four-Way Content Boundaries
 
@@ -110,11 +110,11 @@ Ordinary agents query SecondBrain only when a request involves the user's past c
 - **Fixed read order** (codified in `skills/secondbrain/SKILL.md` and `docs/USER_MANUAL.md`):
   1. `00-principles/` (`00-personal-principles.md`, `00-agent-rules.md`, `sub-principles/INDEX.md`) as the hard floor;
   2. `.runtime/state/live-brief.md` (or `live-preferences.md`) as the latest non-baseline overlay, combined with `.runtime/state/pinned-brief.md` (pinned cognition/assets and pending-review counts);
-  3. The unified read plane (MCP `sb_brief`/`sb_recall`/`sb_preflight`/`sb_trace` or `engine.recall.cli`), hot memory card, daily digests, and `engine.state.cli query`, drilling down into `01-memory/` by coordinate whenever verbatim evidence is needed.
+  3. The unified read plane (MCP `sb_brief`/`sb_recall`/`sb_preflight`/`sb_trace` or `lever_secondbrain.recall.cli`), hot memory card, daily digests, and `lever_secondbrain.state.cli query`, drilling down into `01-memory/` by coordinate whenever verbatim evidence is needed.
 
 ## 9. Shipped CLI and Scanner Contracts
 
-### 9.1 `engine.state.cli pref`
+### 9.1 `lever_secondbrain.state.cli pref`
 
 | Command | Behavior |
 | --- | --- |
@@ -125,14 +125,14 @@ Ordinary agents query SecondBrain only when a request involves the user's past c
 | `pref rollback <key> --source <agent> [--to <history-id>] [--dry-run]` | Restores the previous value or the value at a specific `history-id` and records it as a new history row. |
 | `pref brief [--vault PATH]` | Compiles active preferences into the compact read-only single file `.runtime/state/live-brief.md`. |
 
-### 9.2 Deterministic Nightly Promotion-Candidate Scanner (`engine.safeguards.cli promote-scan`)
+### 9.2 Deterministic Nightly Promotion-Candidate Scanner (`lever_secondbrain.safeguards.cli promote-scan`)
 
 - Incrementally scans recent `01-memory/` entries and live-preference change history by cursor; deduplicates against `00-principles/` (read-only) and the existing queue; appends `0..N` evidence-backed candidates (`pending|approved|rejected|archived`) to `02-spaces/safeguards/principle-promotion-queue.md`.
 - Wired into `scripts/jobs/nightly.sh`, supports `--dry-run`, and never modifies `00-principles/`.
 
 ### 9.3 In-Place Relative Cognition Authority and Code-Level Write Lock
 
-- **Five-state in-place lifecycle (`engine/knowledge/governance.py`)**: Formal cognition pages evolve in place under `02-spaces/cognition/formal/` across `auto`, `confirmed`, `verified`, `needs_review`, and `superseded` (legacy pages without the field are normalized to `auto`).
+- **Five-state in-place lifecycle (`lever_secondbrain/knowledge/governance.py`)**: Formal cognition pages evolve in place under `02-spaces/cognition/formal/` across `auto`, `confirmed`, `verified`, `needs_review`, and `superseded` (legacy pages without the field are normalized to `auto`).
 - **Code-level AI write lock**: AI extraction (`formal_add`/`promote`) is hardcoded to write `authority="auto"`; when AI `revise` targets a `confirmed`/`verified` page, it never edits the page in place, instead redacting and idempotently enqueueing the suggestion into `review-queue.md`; deletion is restricted strictly to the `authority == "auto"` allowlist.
 - **Anti-false-kill exclusion ("block old evidence only; revive on new evidence")**: `feedback --kind reject_noise` blocks re-extraction only for previously seen evidence and allows revival when new evidence arrives on a newer date; `unexclude` provides one-command reversible undo; cross-module `pin`/`unpin` refreshes `.runtime/state/pinned-brief.md`.
-- **MCP write boundary (`engine.mcp.server`)**: The `sb_capture` tool enforces at the code level that only two-way-door fast-channel writes (`kind="thought"|"pref"`) are permitted, hard-rejecting all one-way-door cognition authority changes and principle-layer writes.
+- **MCP write boundary (`lever_secondbrain.mcp.server`)**: The `sb_capture` tool enforces at the code level that only two-way-door fast-channel writes (`kind="thought"|"pref"`) are permitted, hard-rejecting all one-way-door cognition authority changes and principle-layer writes.

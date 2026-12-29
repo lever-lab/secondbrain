@@ -1,5 +1,5 @@
 # Copy to .runtime/media_mounts.toml (gitignored) and customize for this machine.
-# Used by: python3 -m engine.media.cli resolve "media://<mount>/<rel_path>"
+# Used by: python3 -m lever_secondbrain.media.cli resolve "media://<mount>/<rel_path>"
 # Plain-text 01-memory entries store only logical media:// URIs + short text anchors,
 # never raw binaries or hardcoded OS absolute paths.
 

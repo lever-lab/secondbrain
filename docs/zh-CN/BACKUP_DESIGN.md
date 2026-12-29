@@ -1,6 +1,6 @@
 [English](../BACKUP_DESIGN.md) | 简体中文
 
-# 加密冷备与还原验真设计（`engine/backup/`）
+# 加密冷备与还原验真设计（`lever_secondbrain/backup/`）
 
 > 总导航见 [文档中心](README.md)。目标：用极简、可验证、零凭据泄露的加密冷备方案保护纯 Markdown `vault/` 真源底座，并提供一键隔离沙盒还原验真。
 
@@ -24,19 +24,19 @@
 
 ```bash
 # 生成加密快照并同步远端，同时写入 .runtime/state/backup_status.json
-python3 -m engine.backup.cli run --json
+python3 -m lever_secondbrain.backup.cli run --json
 
 # 仅本地快照 / 仅同步远端 / 查看最近备份状态
-python3 -m engine.backup.cli snapshot --json
-python3 -m engine.backup.cli sync --json
-python3 -m engine.backup.cli status --json
+python3 -m lever_secondbrain.backup.cli snapshot --json
+python3 -m lever_secondbrain.backup.cli sync --json
+python3 -m lever_secondbrain.backup.cli status --json
 
 # 隔离沙盒还原验真（解密并核对双 SHA-256 与文件数，验完自动销毁沙盒）
-python3 -m engine.backup.cli verify \
+python3 -m lever_secondbrain.backup.cli verify \
   --archive /path/to/latest.tar.zst.age \
   --identity /path/to/identity.txt \
   --tmp-parent /path/to/Temp \
   --json
 ```
 
-当 `.runtime/state/memory_integrity.json` 存在时，`scripts/jobs/nightly.sh` 会在 `upper-index` 之后、`backup` 之前自动执行带锁的 `integrity-check`（`python3 -m engine.safeguards.cli integrity checkpoint --json`），确保当晚加密冷备锚定最新根哈希；随后当 `.runtime/backup.toml` 存在时，自动在末尾追加带锁的 `backup` 步骤（经 `scripts/run_locked_job.sh` 记入 `jobs_status.json`），无需新增 `launchd` 任务；`python3 -m engine.runtime.health` 会自动汇报防篡改指纹链状态、备份状态与远端校验结果。
+当 `.runtime/state/memory_integrity.json` 存在时，`scripts/jobs/nightly.sh` 会在 `upper-index` 之后、`backup` 之前自动执行带锁的 `integrity-check`（`python3 -m lever_secondbrain.safeguards.cli integrity checkpoint --json`），确保当晚加密冷备锚定最新根哈希；随后当 `.runtime/backup.toml` 存在时，自动在末尾追加带锁的 `backup` 步骤（经 `scripts/run_locked_job.sh` 记入 `jobs_status.json`），无需新增 `launchd` 任务；`python3 -m lever_secondbrain.runtime.health` 会自动汇报防篡改指纹链状态、备份状态与远端校验结果。

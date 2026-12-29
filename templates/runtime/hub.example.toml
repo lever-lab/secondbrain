@@ -9,7 +9,7 @@
 # channel (HTTPS reverse proxy, WireGuard, or SSH tunnel to 127.0.0.1).
 hub_url = "https://hub.example.invalid"
 
-# Read-only token for queries (engine.query.cli --remote).
+# Read-only token for queries (lever_secondbrain.query.cli --remote).
 read_token = "<read-token>"
 
 # Separate write token for POST /v1/ingest. Keep it off read-only clients.

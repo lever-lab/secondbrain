@@ -1,5 +1,5 @@
 # Copy to .runtime/capture_sources.toml (gitignored) and edit.
-# Used by: python3 -m engine.capture.cli tick [--config PATH] [--json] [--no-cursor]
+# Used by: python3 -m lever_secondbrain.capture.cli tick [--config PATH] [--json] [--no-cursor]
 # Relative src paths resolve against the repository root; ~ is expanded.
 # Never commit real personal paths or secrets.
 

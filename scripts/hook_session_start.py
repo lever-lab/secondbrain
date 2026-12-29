@@ -41,7 +41,7 @@ def _emit(text: str, fmt: str) -> None:
 def _resolve_vault_dir(root: Path, vault: Path | None) -> Path:
     if vault is not None:
         return vault.resolve()
-    from engine.runtime.paths import text_config
+    from lever_secondbrain.runtime.paths import text_config
 
     cfg = text_config(root)
     vault_rel = str(cfg.get("vault") or "vault").rstrip("/")
@@ -65,7 +65,7 @@ def build_session_start_text(
         if not vault_dir.is_dir():
             return ""
 
-        from engine.recall import service as RS
+        from lever_secondbrain.recall import service as RS
 
         data = RS.brief(root, vault=vault, record_audit=False)
         return RS.format_brief_text(data, max_chars=max_chars).strip()
@@ -106,7 +106,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from engine.runtime.stdio import ensure_utf8_stdio
+    from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
     ensure_utf8_stdio()
     fmt = "plain"

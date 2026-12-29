@@ -10,10 +10,10 @@
 
 SecondBrain 坚持「**微内核极简稳定 × 外围生态自由扩展**」，将所有日常运行收敛为三条清晰、零第三方依赖的确定性闭环：
 
-1. **闭环 1 · 增量采集与本地秒搜（零模型）**：`scripts/capture_tick.sh` / `engine.capture.cli tick --with-index` 完成跨宿主对话、笔记与自定义流的增量采集，凡有新条目写入即触发增量 FTS5 索引（零滞后）。
+1. **闭环 1 · 增量采集与本地秒搜（零模型）**：`scripts/capture_tick.sh` / `lever_secondbrain.capture.cli tick --with-index` 完成跨宿主对话、笔记与自定义流的增量采集，凡有新条目写入即触发增量 FTS5 索引（零滞后）。
 2. **闭环 2 · 夜间收尾与数据底线（统一锁台账）**：`scripts/jobs/nightly.sh` 通过 `scripts/run_locked_job.sh` 顺序执行 `capture-scan` → `views build` → `safeguards daily-review` → `safeguards promote-scan` → `fts-index` → `upper-index` → `integrity-check`（`01-memory` 前缀 SHA-256 防篡改检查点，遇篡改/断链 fail-closed 返回退出码 `3`）→ 条件 `backup`（`tar + zstd/gzip + age` 公钥加密冷备），状态统一落盘 `.runtime/state/jobs_status.json`。
 3. **闭环 3 · 低频认知沉淀与资产巡检**：`scripts/jobs/weekly.sh`（可选个人认知提炼，支持 API 或宿主订阅 `prepare`/`apply` 双模式）与 `scripts/jobs/monthly.sh`（`safeguards monthly-audit` → `views rollup-milestones` → `assets-audit` → `media-audit`）。
-4. **唯一只读观测入口**：`python3 -m engine.runtime.health --recent-reads 10`（严格只读、不改盘、兼容 `0555` 沙盒）。
+4. **唯一只读观测入口**：`python3 -m lever_secondbrain.runtime.health --recent-reads 10`（严格只读、不改盘、兼容 `0555` 沙盒）。
 
 ---
 
@@ -22,12 +22,12 @@ SecondBrain 坚持「**微内核极简稳定 × 外围生态自由扩展**」，
 | 能力域 | 已交付核心能力 |
 | --- | --- |
 | **双层主权底座与控制面** | `00-principles/`（运行时只读）+ `01-memory/`（`sb-mem-v2` 只追加纯文本、4 核心仓 + `streams.toml` DIY 客观流、无状态双射防撞车转义、精确 `rel_path#entry_id` 坐标）+ `02-spaces/`（`state`、`cognition`、`safeguards` 及可选 `assets`/`knowledge`/`leverage`） |
-| **纯标准库跨平台内核** | Python 3.9+ 纯标准库（0 第三方运行包），跨 macOS / Linux / Windows 原生文件锁（`engine/runtime/filelock.py`），AST 零依赖门禁、跨平台内置后台定时采集管理（`--install-scheduler` / `--uninstall-scheduler`），以及覆盖 Linux（3.9 & 3.12）、Windows（3.12）与离线 Docker 洁净室的自动 CI（macOS 原生主力开发环境持续实测，并保留独立手动工作流 `.github/workflows/ci-macos.yml`） |
+| **纯标准库跨平台内核** | Python 3.9+ 纯标准库（0 第三方运行包），跨 macOS / Linux / Windows 原生文件锁（`lever_secondbrain/runtime/filelock.py`），AST 零依赖门禁、跨平台内置后台定时采集管理（`--install-scheduler` / `--uninstall-scheduler`），以及覆盖 Linux（3.9 & 3.12）、Windows（3.12）与离线 Docker 洁净室的自动 CI（macOS 原生主力开发环境持续实测，并保留独立手动工作流 `.github/workflows/ci-macos.yml`） |
 | **两层检索与统一读面** | 双 SQLite FTS5（`fts5.sqlite` + `upper_fts.sqlite`）、中文 2-gram 自动降级、人类原声防稀释双池、调用侧 Agent 批量同义词服务端合并（`queries=[...]`）、5 语义原语（`sb_brief`、`sb_recall`、`sb_preflight`、`sb_trace`、`sb_capture`）与纯元数据调用审计 |
 | **三通道 MCP 与多端接入** | 本地 `stdio` MCP、`--remote` HTTPS 代理、无状态 Streamable HTTP `POST /mcp` + `/v1/*`（读写双 Token 分离、全 `Origin` 403 防重绑定、无查询词与 session ID 脱敏访问日志、`templates/relay/` 模板） |
 | **人机写权硬分离与治理** | 认知五态相对权威（代码硬锁 `AI = auto`、`review-queue.md` 建议队列）、快慢双通道治理（`pref` 实时偏好 + `live-brief.md`、夜间只读 `promote-scan`）、`live-notes/` 活动备忘录镜像与单向封存 |
 | **完整性与纵深隐私防线** | `01-memory/` 前缀 SHA-256 防篡改指纹链（锚定加密冷备清单）、统一 `privacy.py` 外发脱敏真源 + 可扩展 `.runtime/privacy_patterns.local.toml` 自定义行业正则、结构化 `ai-stop` / 受保护区全读链硬拦截、`age + zstd` 加密冷备与沙盒还原验真 |
-| **多源采集、DIY 与一句装机** | 6 大主流宿主内置适配器（`claude_code`、`codex`、`agy`、`dsh`、`workbuddy`、`qwen`）+ `apple_notes` + `markdown_archive` + 3 档零改内核 DIY 扩展（`append` / `ingest-jsonl` / `local:` 热插件）+ `check-adapter` 沙盒校验 + `engine.runtime.init` 自举套件（含脱敏预览与首次 `.bak` 防覆盖） |
+| **多源采集、DIY 与一句装机** | 6 大主流宿主内置适配器（`claude_code`、`codex`、`agy`、`dsh`、`workbuddy`、`qwen`）+ `apple_notes` + `markdown_archive` + 3 档零改内核 DIY 扩展（`append` / `ingest-jsonl` / `local:` 热插件）+ `check-adapter` 沙盒校验 + `lever_secondbrain.runtime.init` 自举套件（含脱敏预览与首次 `.bak` 防覆盖） |
 
 ---
 

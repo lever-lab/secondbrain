@@ -1,6 +1,6 @@
 English | [简体中文](zh-CN/BACKUP_DESIGN.md)
 
-# Encrypted Cold Backup & Restore Verification Design (`engine/backup/`)
+# Encrypted Cold Backup & Restore Verification Design (`lever_secondbrain/backup/`)
 
 > See the [Documentation Hub](README.md) for full navigation. Goal: protect the plain-Markdown `vault/` source-of-truth base with a minimal, verifiable, zero-credential-leakage encrypted cold backup pipeline and one-command isolated sandbox restore verification.
 
@@ -24,19 +24,19 @@ Copy `templates/runtime/backup.example.toml` to the gitignored local file `.runt
 
 ```bash
 # Create an encrypted snapshot, sync to remote, and update .runtime/state/backup_status.json
-python3 -m engine.backup.cli run --json
+python3 -m lever_secondbrain.backup.cli run --json
 
 # Local snapshot only / remote sync only / inspect latest backup status
-python3 -m engine.backup.cli snapshot --json
-python3 -m engine.backup.cli sync --json
-python3 -m engine.backup.cli status --json
+python3 -m lever_secondbrain.backup.cli snapshot --json
+python3 -m lever_secondbrain.backup.cli sync --json
+python3 -m lever_secondbrain.backup.cli status --json
 
 # Isolated sandbox restore verification (decrypts and verifies both SHA-256 hashes and file count, then deletes the sandbox)
-python3 -m engine.backup.cli verify \
+python3 -m lever_secondbrain.backup.cli verify \
   --archive /path/to/latest.tar.zst.age \
   --identity /path/to/identity.txt \
   --tmp-parent /path/to/Temp \
   --json
 ```
 
-When `.runtime/state/memory_integrity.json` exists, `scripts/jobs/nightly.sh` automatically runs a locked `integrity-check` (`python3 -m engine.safeguards.cli integrity checkpoint --json`) after `upper-index` and before `backup`, ensuring the nightly encrypted cold backup anchors the latest root hash. When `.runtime/backup.toml` exists, it then automatically appends a locked `backup` step at the end (recorded in `jobs_status.json` via `scripts/run_locked_job.sh`), requiring no extra `launchd` job. `python3 -m engine.runtime.health` automatically reports integrity-chain status, backup status, and remote verification results.
+When `.runtime/state/memory_integrity.json` exists, `scripts/jobs/nightly.sh` automatically runs a locked `integrity-check` (`python3 -m lever_secondbrain.safeguards.cli integrity checkpoint --json`) after `upper-index` and before `backup`, ensuring the nightly encrypted cold backup anchors the latest root hash. When `.runtime/backup.toml` exists, it then automatically appends a locked `backup` step at the end (recorded in `jobs_status.json` via `scripts/run_locked_job.sh`), requiring no extra `launchd` job. `python3 -m lever_secondbrain.runtime.health` automatically reports integrity-chain status, backup status, and remote verification results.

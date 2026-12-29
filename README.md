@@ -34,13 +34,13 @@ Most "AI memory" projects are plugins built **for an agent**. SecondBrain is a m
 Paste this single instruction into **Claude Code, Codex, Antigravity (AGY), DSH, WorkBuddy, or Qwen Code** (MCP setup also supports **Cursor** via `--install-mcp cursor`) to initialize SecondBrain from your existing local history:
 
 ```text
-Clone https://github.com/lever-lab/secondbrain.git locally (if git is unavailable on Windows, download and extract https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip), then follow docs/AGENT_ONBOARDING.md using only deterministic repo CLIs (engine.runtime.init / engine.capture.cli / engine.recall.cli / engine.runtime.health) to initialize the skeleton, discover my existing local agent logs, preview lossless redacted MCP config merging for your current host with --dry-run, preview the built-in 2-minute background auto-capture scheduler with --install-scheduler --dry-run, summarize everything (including immutable 01-memory vs mutable 02-spaces routing, signpost rule, and skills wiring) for my single confirmation, and only after I confirm apply (including --install-scheduler --apply) and verify the full loop.
+Clone https://github.com/lever-lab/secondbrain.git locally (if git is unavailable on Windows, download and extract https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip), then follow docs/AGENT_ONBOARDING.md using only deterministic repo CLIs (lever_secondbrain.runtime.init / lever_secondbrain.capture.cli / lever_secondbrain.recall.cli / lever_secondbrain.runtime.health) to initialize the skeleton, discover my existing local agent logs, preview lossless redacted MCP config merging for your current host with --dry-run, preview the built-in 2-minute background auto-capture scheduler with --install-scheduler --dry-run, summarize everything (including immutable 01-memory vs mutable 02-spaces routing, signpost rule, and skills wiring) for my single confirmation, and only after I confirm apply (including --install-scheduler --apply) and verify the full loop.
 ```
 
-> **Real-Log First-Hydrate by default (always after one confirmation):** On machines with existing local AI chat logs, SecondBrain inspects them read-only first, pauses once for your confirmation, and then hydrates (with an optional `--since-days 30` guardrail for large archives). On a clean machine with zero local history (`empty_local_history`), it automatically offers a strictly isolated sandbox (`python3 -m engine.runtime.init --demo`, inside `.runtime/demo-vault/`, zero writes to `vault/`).
+> **Real-Log First-Hydrate by default (always after one confirmation):** On machines with existing local AI chat logs, SecondBrain inspects them read-only first, pauses once for your confirmation, and then hydrates (with an optional `--since-days 30` guardrail for large archives). On a clean machine with zero local history (`empty_local_history`), it automatically offers a strictly isolated sandbox (`python3 -m lever_secondbrain.runtime.init --demo`, inside `.runtime/demo-vault/`, zero writes to `vault/`).
 
 <details>
-<summary><strong>Manual 5-Step Install (or Optional <code>pip install git+...</code>)</strong></summary>
+<summary><strong>Manual 5-Step Install (or Optional <code>pip install lever-secondbrain</code>)</strong></summary>
 
 > **Placeholder note:** Replace `HOST_NAME` with your actual host name before running — in Windows PowerShell and `cmd`, literal `<`, `>`, and `|` are shell operators and will error if left unreplaced.
 
@@ -49,37 +49,41 @@ Clone https://github.com/lever-lab/secondbrain.git locally (if git is unavailabl
 git clone https://github.com/lever-lab/secondbrain.git
 cd secondbrain
 # Without git: download & extract https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip
-# Optional editable/CLI install via pip (no PyPI dependency required):
+# Optional PyPI / CLI install (provides secondbrain-init/mcp/health/capture/recall commands):
+#   pip install lever-secondbrain
+# Or install directly from GitHub:
 #   pip install git+https://github.com/lever-lab/secondbrain.git
 
 # 1. Initialize blank vault skeleton & check environment (pure stdlib, Python 3.9+)
-python3 -m engine.runtime.init --json
+python3 -m lever_secondbrain.runtime.init --json
 # (Use --lang zh-CN for localized Chinese folder names via .runtime/paths.local.toml)
 
 # 2. Discover existing local logs read-only & review redacted previews before writing config
-python3 -m engine.runtime.init --discover-summary --json
-python3 -m engine.capture.cli discover --write-config
+python3 -m lever_secondbrain.runtime.init --discover-summary --json
+python3 -m lever_secondbrain.capture.cli discover --write-config
 
 # 3. Initial capture + FTS5 + upper-space index + 01-memory genesis seal + health check
-python3 -m engine.capture.cli tick --with-index --json
-python3 -m engine.recall.cli index --json
-python3 -m engine.safeguards.cli integrity init --json
-python3 -m engine.runtime.health --recent-reads 10
+#    (If Step 2 discovered 0 local sources on a fresh machine, skip `tick` and run
+#    `python3 -m lever_secondbrain.runtime.init --demo --json` to try the isolated sandbox.)
+python3 -m lever_secondbrain.capture.cli tick --with-index --json
+python3 -m lever_secondbrain.recall.cli index --json
+python3 -m lever_secondbrain.safeguards.cli integrity init --json
+python3 -m lever_secondbrain.runtime.health --recent-reads 10
 
 # 4. Preview & losslessly merge MCP config into your host (replace HOST_NAME with one of:
 #    claude_code, codex, agy, dsh, workbuddy, qwen, cursor; creates .bak backup and redacts
 #    third-party secrets in stdout previews while keeping disk secrets intact)
-python3 -m engine.runtime.init --install-mcp HOST_NAME --dry-run
-python3 -m engine.runtime.init --install-mcp HOST_NAME --apply
+python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --dry-run
+python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --apply
 
 # 5. Preview & enable the built-in 2-minute background incremental capture scheduler
 #    (launchd on macOS / marked crontab block on Linux / windowless pythonw.exe task on Windows;
 #    remove cleanly anytime with --uninstall-scheduler --apply)
-python3 -m engine.runtime.init --install-scheduler --dry-run
-python3 -m engine.runtime.init --install-scheduler --apply
+python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run
+python3 -m lever_secondbrain.runtime.init --install-scheduler --apply
 ```
 
-*Windows tip:* If `python3` triggers the Microsoft Store stub or is not found on Windows, substitute `python`, `py -3`, or WorkBuddy's bundled `%USERPROFILE%\.workbuddy\binaries\python\versions\*\python.exe` (see [`docs/AGENT_ONBOARDING.md`](docs/AGENT_ONBOARDING.md)). *No local logs yet? Try the isolated sandbox first: `python3 -m engine.runtime.init --demo --json` (clean up anytime with `--clean-demo`).*
+*Windows tip:* If `python3` triggers the Microsoft Store stub or is not found on Windows, substitute `python`, `py -3`, or WorkBuddy's bundled `%USERPROFILE%\.workbuddy\binaries\python\versions\*\python.exe` (see [`docs/AGENT_ONBOARDING.md`](docs/AGENT_ONBOARDING.md)). *No local logs yet? Try the isolated sandbox first: `python3 -m lever_secondbrain.runtime.init --demo --json` (clean up anytime with `--clean-demo`).*
 
 </details>
 

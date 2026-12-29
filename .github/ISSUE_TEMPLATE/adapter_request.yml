@@ -1,0 +1,36 @@
+name: Adapter / Host Integration Request
+description: Propose a new host integration or discuss building an external satellite adapter (`secondbrain-adapter-*`).
+labels: ["enhancement", "adapter"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        SecondBrain is a **sovereign microkernel** with zero third-party runtime dependencies.
+        Before requesting a core adapter, note that you can already ingest any data source without touching core code via:
+        1. `secondbrain-capture append` / `ingest-jsonl`
+        2. Drop-in `.runtime/adapters/<slug>.py` (`local:<slug>`)
+        3. External satellite repositories (`secondbrain-adapter-*`) — see `docs/ADAPTER_AND_DIY_GUIDE.md` and `CONTRIBUTING.md`.
+  - type: input
+    id: target
+    attributes:
+      label: Host or data source name
+      placeholder: "e.g., OpenClaw, Windsurf, Obsidian plugin, Apple Health export"
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Integration scope
+      options:
+        - Mainstream AI agent host (capture + MCP)
+        - Personal note / archive / life stream
+        - External satellite repo (`secondbrain-adapter-*`) collaboration
+    validations:
+      required: true
+  - type: textarea
+    id: format
+    attributes:
+      label: Local log / export format details
+      description: Where files live on macOS/Linux/Windows, schema/format (JSONL/SQLite/Markdown), and whether stdlib-only parsing is feasible.
+    validations:
+      required: true

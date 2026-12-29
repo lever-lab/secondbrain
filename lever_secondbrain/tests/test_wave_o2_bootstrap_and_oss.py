@@ -1574,6 +1574,18 @@ class CrossPlatformSchedulerAndHttpHardeningTests(unittest.TestCase):
             self.assertEqual(entry["command"], expected)
             self.assertNotIn("..", entry["command"])
 
+        # Cross-platform normalization: preserve POSIX paths on Windows and drive paths on POSIX
+        with mock.patch.object(init_mod.os, "name", "nt"):
+            self.assertEqual(
+                init_mod._normalize_python_executable("/opt/py/sub/../bin/python3"),
+                "/opt/py/bin/python3",
+            )
+        with mock.patch.object(init_mod.os, "name", "posix"):
+            self.assertEqual(
+                init_mod._normalize_python_executable(r"C:\venv\sub\..\python.exe"),
+                r"C:\venv\python.exe",
+            )
+
     def test_tick_config_missing_emits_friendly_hint(self) -> None:
         from lever_secondbrain.capture import cli as cap_cli
 

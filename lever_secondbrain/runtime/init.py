@@ -152,10 +152,13 @@ def _normalize_python_executable(exe: str) -> str:
     raw = str(exe).strip()
     if not raw:
         return raw
-    # Preserve Windows drive paths passed during cross-platform tests on POSIX hosts.
+    # Preserve foreign-OS absolute paths passed during cross-platform calls/tests.
     if os.name != "nt" and len(raw) >= 3 and raw[1] == ":" and raw[2] in ("\\", "/"):
         import ntpath
         return ntpath.normpath(raw)
+    if os.name == "nt" and raw.startswith("/") and not raw.startswith("//"):
+        import posixpath
+        return posixpath.normpath(raw)
     if os.path.isabs(raw) or os.sep in raw or (os.altsep and os.altsep in raw):
         return os.path.abspath(raw)
     return raw

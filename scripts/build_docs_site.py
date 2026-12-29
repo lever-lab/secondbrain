@@ -270,7 +270,7 @@ def _render_main_override(
 
 def _nav_entry(label: str, rel: str, staged_values: set[str]) -> str | None:
     if rel in staged_values:
-        return f"      - {label}: {rel}"
+        return f"      - {json.dumps(label, ensure_ascii=False)}: {rel}"
     return None
 
 
@@ -363,7 +363,7 @@ def _render_mkdocs_yml(
             entry for label, rel in items if (entry := _nav_entry(label, rel, staged_values)) is not None
         ]
         if rendered_items:
-            nav_lines.append(f"  - {sec_title}:")
+            nav_lines.append(f"  - {json.dumps(sec_title, ensure_ascii=False)}:")
             nav_lines.extend(rendered_items)
 
     nav_yaml = "\n".join(nav_lines)

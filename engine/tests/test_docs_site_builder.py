@@ -56,7 +56,8 @@ class DocsSiteBuilderTests(unittest.TestCase):
 
             mkdocs_yml = (out_dir / "mkdocs.yml").read_text(encoding="utf-8")
             self.assertIn("site_url: https://lever-lab.github.io/secondbrain/", mkdocs_yml)
-            self.assertIn("简体中文:", mkdocs_yml)
+            self.assertIn('"简体中文":', mkdocs_yml)
+            self.assertIn('"Archive: Stage 2 Views": docs/archive/VIEWS_DESIGN.md', mkdocs_yml)
 
 
 if __name__ == "__main__":

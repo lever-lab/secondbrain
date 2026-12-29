@@ -4,7 +4,7 @@
 
 # 事件与视图层设计（`02-事件与视图层/` · 历史归档）
 
-状态：**历史阶段设计参考（目录结构与现行调度以 [`../../zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md`](../../zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md) 与 [`../../zh-CN/ROADMAP.md`](../../zh-CN/ROADMAP.md) 为准）。** 现行运行态位于 `02-上层空间/事实与状态/`（`engine.views` + `engine.state`，由 `scripts/capture_tick.sh` 自动增量刷新 FTS5，由 `scripts/jobs/nightly.sh` 统一调度）。
+状态：**历史阶段设计参考（目录结构与现行调度以 [`../../zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md`](../../zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md) 与 [`../../zh-CN/ROADMAP.md`](../../zh-CN/ROADMAP.md) 为准）。** 现行运行态位于 `02-上层空间/事实与状态/`（`lever_secondbrain.views` + `lever_secondbrain.state`，由 `scripts/capture_tick.sh` 自动增量刷新 FTS5，由 `scripts/jobs/nightly.sh` 统一调度）。
 
 本文定义第二大脑 v2 阶段 2（`02-事件与视图层/`）的完整设计。它位于原始证据底库（`01-记忆层/`）与长期专题沉淀（`03-认知与知识层/`）之间，是日常高频查询的主入口。
 
@@ -55,7 +55,7 @@
 | 完整复现某段讨论现场 | 按 `session` 查 `01` 层 | 成对拉取 `user` + `assistant`（按需含 `record`） |
 
 本批已同步补齐：
-- `engine.query.cli` 的 `date`、`search`、`session`、`sessions` 已支持 `--role` 过滤参数（支持 `user`、`assistant`、`record`、`note`、`all` 或逗号组合）。
+- `lever_secondbrain.query.cli` 的 `date`、`search`、`session`、`sessions` 已支持 `--role` 过滤参数（支持 `user`、`assistant`、`record`、`note`、`all` 或逗号组合）。
 - 上述路由与角色过滤引导已写入 `skills/secondbrain/SKILL.md` 与 `skills/secondbrain-memory/SKILL.md`。
 
 ## 5. 更新节奏与成本控制
@@ -66,9 +66,9 @@
 
 ## 6. 事实与状态运行态：检索、统一查询与增量 Hindsight
 
-收敛后的运行模块为 `02-spaces/state/`（`事实与状态/`）下的 `engine.state`，绝不修改 `01-memory/`。
+收敛后的运行模块为 `02-spaces/state/`（`事实与状态/`）下的 `lever_secondbrain.state`，绝不修改 `01-memory/`。
 
-- **本地 FTS5/BM25 检索**：`python3 -m engine.state.cli index|search` 维护 `.runtime/state/fts5.sqlite`，支持中文按字间距建索引、mtime/size 增量更新，以及日期/角色/来源过滤。
-- **统一查询入口**：`python3 -m engine.state.cli query QUERY [--mode auto|fts|hindsight|hybrid] [--limit N]`（默认 `auto`）。`auto` 模式以 1 秒超时探测本地 Hindsight（交互查询的物理时延预算），将原文引述、文件名、ID 与日期路由到 FTS5，将语义或时间线问题路由到 Hindsight；Hindsight 不可达或报错时无缝回退到 FTS5，并在结果中标记 `fallback_used` 与 `fallback_reason`。JSON 输出包含 `mode_requested`、`engine_used`、回退信息与 `results`。Hindsight 命中通过 `document_id` 与分块元数据映射回原始的 `source`、`date`、`chunk` 与 `coordinate`；`hybrid` 同时查询两个引擎并按坐标去重合并。
+- **本地 FTS5/BM25 检索**：`python3 -m lever_secondbrain.state.cli index|search` 维护 `.runtime/state/fts5.sqlite`，支持中文按字间距建索引、mtime/size 增量更新，以及日期/角色/来源过滤。
+- **统一查询入口**：`python3 -m lever_secondbrain.state.cli query QUERY [--mode auto|fts|hindsight|hybrid] [--limit N]`（默认 `auto`）。`auto` 模式以 1 秒超时探测本地 Hindsight（交互查询的物理时延预算），将原文引述、文件名、ID 与日期路由到 FTS5，将语义或时间线问题路由到 Hindsight；Hindsight 不可达或报错时无缝回退到 FTS5，并在结果中标记 `fallback_used` 与 `fallback_reason`。JSON 输出包含 `mode_requested`、`engine_used`、回退信息与 `results`。Hindsight 命中通过 `document_id` 与分块元数据映射回原始的 `source`、`date`、`chunk` 与 `coordinate`；`hybrid` 同时查询两个引擎并按坐标去重合并。
 - **Hindsight 增量同步**：`sync-hindsight` 在 `.runtime/state/hindsight_cursor.json` 中保存逐块 sha256 游标以及顶层 `chunk_chars`。追加与局部修改只发送新增/哈希变化的块，`document_id` 仍是块序号、`update_mode=replace`；文件缩短时通过本地 Hindsight 的 `DELETE /v1/default/banks/{bank}/documents/{document_id}` 删除尾部文档，服务不支持或删除失败时记入 `pending_cleanup` 下次重试。旧的 size/mtime 游标保守迁移（未变化且已同步完成的文件仅在本地补齐哈希不重发；未变化的部分同步文件从已同步前缀续跑；已变化的旧文件按旧前缀逻辑从第 0 块重发，之后转为哈希游标）。未传 `--chunk-chars` 时沿用记录值；旧游标则仅在唯一候选能对上全部未变化文件的 `chunks_total` 时推断沿用，否则报告 `chunk_chars_mismatch` 并拒绝真实发送（dry-run 只报告）。显式 `--chunk-chars` 始终被尊重，与游标不同时报告 `chunk_chars_changed`，同步成功后写回实际值。
-- **技能路由**：两个技能在通用检索/回忆时调用 `python3 -m engine.state.cli query`，同时保留 `engine.query.cli` 用于精确日期、会话、坐标与角色过滤查询。
+- **技能路由**：两个技能在通用检索/回忆时调用 `python3 -m lever_secondbrain.state.cli query`，同时保留 `lever_secondbrain.query.cli` 用于精确日期、会话、坐标与角色过滤查询。

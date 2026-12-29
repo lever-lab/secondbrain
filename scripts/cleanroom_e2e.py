@@ -40,10 +40,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from engine.query.server import build_server
-from engine.runtime.init import default_host_config_path
-from engine.runtime.stdio import ensure_utf8_stdio
-from engine.runtime.toml_compat import load_toml_file
+from lever_secondbrain.query.server import build_server
+from lever_secondbrain.runtime.init import default_host_config_path
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
+from lever_secondbrain.runtime.toml_compat import load_toml_file
 
 TIER1_HOSTS: tuple[str, ...] = (
     "workbuddy",
@@ -54,7 +54,7 @@ TIER1_HOSTS: tuple[str, ...] = (
     "qwen",
 )
 EXPECTED_MCP_TOOLS = ("sb_brief", "sb_recall", "sb_preflight", "sb_trace", "sb_capture")
-CLEAN_REPO_DIRS: tuple[str, ...] = ("engine", "scripts", "templates", "skills", "docs")
+CLEAN_REPO_DIRS: tuple[str, ...] = ("lever_secondbrain", "scripts", "templates", "skills", "docs")
 CLEAN_REPO_FILES: tuple[str, ...] = (
     "README.md",
     "README.zh-CN.md",
@@ -411,31 +411,31 @@ def _test_host_cell(host: str, base_tmp: Path) -> dict[str, Any]:
         except ValueError as exc:
             raise AssertionError(f"[{host}:{step}] non-JSON output: {exc}; stdout={out!r}") from None
 
-    init_rep = must_json(["-m", "engine.runtime.init", "--root", str(repo_dir), "--json"], "init")
+    init_rep = must_json(["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--json"], "init")
     assert init_rep.get("core_mode_ready") is True
 
-    disc_sum = must_json(["-m", "engine.runtime.init", "--root", str(repo_dir), "--discover-summary", "--json"], "discover-summary")
+    disc_sum = must_json(["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--discover-summary", "--json"], "discover-summary")
     assert disc_sum.get("recommended_mode") == "real_log_first_hydrate", disc_sum
     assert disc_sum.get("discovered_count", 0) >= 1, disc_sum
 
-    must_json(["-m", "engine.capture.cli", "--root", str(repo_dir), "discover", "--json"], "discover")
-    disc_w = must_json(["-m", "engine.capture.cli", "--root", str(repo_dir), "discover", "--write-config", "--json"], "discover-write")
+    must_json(["-m", "lever_secondbrain.capture.cli", "--root", str(repo_dir), "discover", "--json"], "discover")
+    disc_w = must_json(["-m", "lever_secondbrain.capture.cli", "--root", str(repo_dir), "discover", "--write-config", "--json"], "discover-write")
     assert disc_w.get("config_written") is True, disc_w
 
-    tick_rep = must_json(["-m", "engine.capture.cli", "--root", str(repo_dir), "tick", "--with-index", "--json"], "tick")
+    tick_rep = must_json(["-m", "lever_secondbrain.capture.cli", "--root", str(repo_dir), "tick", "--with-index", "--json"], "tick")
     assert tick_rep.get("written", 0) >= 1, tick_rep
     assert (tick_rep.get("fts_index") or {}).get("ran") is True, tick_rep
 
-    must_json(["-m", "engine.recall.cli", "--root", str(repo_dir), "index", "--json"], "recall-index")
-    ig_rep = must_json(["-m", "engine.safeguards.cli", "--root", str(repo_dir), "integrity", "init", "--json"], "integrity-init")
+    must_json(["-m", "lever_secondbrain.recall.cli", "--root", str(repo_dir), "index", "--json"], "recall-index")
+    ig_rep = must_json(["-m", "lever_secondbrain.safeguards.cli", "--root", str(repo_dir), "integrity", "init", "--json"], "integrity-init")
     assert ig_rep.get("ok") is True, ig_rep
 
-    health_rep = must_json(["-m", "engine.runtime.health", "--root", str(repo_dir), "--json"], "health-pre")
+    health_rep = must_json(["-m", "lever_secondbrain.runtime.health", "--root", str(repo_dir), "--json"], "health-pre")
     assert health_rep.get("status") == "ok", health_rep
 
     # Dry-run install-mcp must not modify disk or create .bak
     dry_rep = must_json(
-        ["-m", "engine.runtime.init", "--root", str(repo_dir), "--install-mcp", host, "--dry-run", "--json"],
+        ["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--install-mcp", host, "--dry-run", "--json"],
         "install-mcp-dry",
     )
     assert dry_rep.get("dry_run") is True and dry_rep.get("applied") is False
@@ -445,7 +445,7 @@ def _test_host_cell(host: str, base_tmp: Path) -> dict[str, Any]:
 
     # Apply install-mcp must create .bak and preserve existing_other_mcp
     app_rep = must_json(
-        ["-m", "engine.runtime.init", "--root", str(repo_dir), "--install-mcp", host, "--apply", "--json"],
+        ["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--install-mcp", host, "--apply", "--json"],
         "install-mcp-apply",
     )
     assert app_rep.get("applied") is True and app_rep.get("backup_created") is True
@@ -459,7 +459,7 @@ def _test_host_cell(host: str, base_tmp: Path) -> dict[str, Any]:
     audit_lines = [json.loads(ln) for ln in audit_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert any(rec.get("module") == "mcp" for rec in audit_lines), "no module=mcp audit records found"
 
-    health_post = must_json(["-m", "engine.runtime.health", "--root", str(repo_dir), "--recent-reads", "10", "--json"], "health-post")
+    health_post = must_json(["-m", "lever_secondbrain.runtime.health", "--root", str(repo_dir), "--recent-reads", "10", "--json"], "health-post")
     assert health_post.get("status") == "ok", health_post
 
     return {
@@ -480,14 +480,14 @@ def _test_empty_history_demo(base_tmp: Path) -> dict[str, Any]:
     _copy_clean_repo(REPO_ROOT, repo_dir)
     env = _clean_env(home_dir)
 
-    rc0, out0, err0 = _run_py(repo_dir, ["-m", "engine.runtime.init", "--root", str(repo_dir), "--json"], env=env)
+    rc0, out0, err0 = _run_py(repo_dir, ["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--json"], env=env)
     assert rc0 == 0, err0
-    rc1, out1, err1 = _run_py(repo_dir, ["-m", "engine.runtime.init", "--root", str(repo_dir), "--discover-summary", "--json"], env=env)
+    rc1, out1, err1 = _run_py(repo_dir, ["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--discover-summary", "--json"], env=env)
     assert rc1 == 0, err1
     disc = json.loads(out1)
     assert disc.get("discovered_count") == 0 and disc.get("recommended_mode") == "empty_local_history", disc
 
-    rc2, out2, err2 = _run_py(repo_dir, ["-m", "engine.runtime.init", "--root", str(repo_dir), "--demo", "--json"], env=env)
+    rc2, out2, err2 = _run_py(repo_dir, ["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--demo", "--json"], env=env)
     assert rc2 == 0, err2
     demo_rep = json.loads(out2)
     assert demo_rep.get("ok") is True and demo_rep.get("ai_stop_leaked") is False, demo_rep
@@ -495,7 +495,7 @@ def _test_empty_history_demo(base_tmp: Path) -> dict[str, Any]:
     real_mem_files = list((repo_dir / "vault" / "01-memory").rglob("*.md"))
     assert real_mem_files == [], f"real vault polluted by --demo: {real_mem_files}"
 
-    rc3, out3, err3 = _run_py(repo_dir, ["-m", "engine.runtime.init", "--root", str(repo_dir), "--clean-demo", "--json"], env=env)
+    rc3, out3, err3 = _run_py(repo_dir, ["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--clean-demo", "--json"], env=env)
     assert rc3 == 0, err3
     clean_rep = json.loads(out3)
     assert clean_rep.get("removed") is True
@@ -532,10 +532,10 @@ def _test_remote_and_streamable_http(base_tmp: Path) -> dict[str, Any]:
     # Seed hub via codex sample
     marker = _seed_host_logs("codex", hub_home)
     for cmd in (
-        ["-m", "engine.runtime.init", "--root", str(hub_repo), "--json"],
-        ["-m", "engine.capture.cli", "--root", str(hub_repo), "discover", "--write-config", "--json"],
-        ["-m", "engine.capture.cli", "--root", str(hub_repo), "tick", "--with-index", "--json"],
-        ["-m", "engine.recall.cli", "--root", str(hub_repo), "index", "--json"],
+        ["-m", "lever_secondbrain.runtime.init", "--root", str(hub_repo), "--json"],
+        ["-m", "lever_secondbrain.capture.cli", "--root", str(hub_repo), "discover", "--write-config", "--json"],
+        ["-m", "lever_secondbrain.capture.cli", "--root", str(hub_repo), "tick", "--with-index", "--json"],
+        ["-m", "lever_secondbrain.recall.cli", "--root", str(hub_repo), "index", "--json"],
     ):
         rc, _o, err = _run_py(hub_repo, cmd, env=env)
         assert rc == 0, err
@@ -598,7 +598,7 @@ def _test_remote_and_streamable_http(base_tmp: Path) -> dict[str, Any]:
         assert not (edge_repo / "vault").exists()
         remote_spec = {
             "command": sys.executable,
-            "args": ["-m", "engine.mcp.server", "--remote", "--hub-url", base_url, "--caller", "cleanroom-edge"],
+            "args": ["-m", "lever_secondbrain.mcp.server", "--remote", "--hub-url", base_url, "--caller", "cleanroom-edge"],
             "cwd": str(edge_repo),
             "env": {
                 "SECONDBRAIN_READ_TOKEN": read_token,

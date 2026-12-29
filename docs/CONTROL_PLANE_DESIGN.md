@@ -42,7 +42,7 @@ The bundled console provides an out-of-the-box experience for open-source releas
 
 Candidate views to be trimmed after real-world usage:
 
-- Global architecture and scheduled-job overview (backed by `engine.runtime.health --json`).
+- Global architecture and scheduled-job overview (backed by `lever_secondbrain.runtime.health --json`).
 - First-time model setup: pick a preset, paste a key, and test connectivity.
 - Personal Cognition authority governance, hypothesis pool, and pending review suggestions.
 - Open safeguards items, live checklist, and principle promotion candidates queue.

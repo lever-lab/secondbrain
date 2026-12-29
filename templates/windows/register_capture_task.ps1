@@ -21,7 +21,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $ResolvedRepo = (Resolve-Path -LiteralPath $RepoRoot).Path
-if (-not (Test-Path -LiteralPath (Join-Path $ResolvedRepo "engine\capture\cli.py"))) {
+if (-not (Test-Path -LiteralPath (Join-Path $ResolvedRepo "lever_secondbrain\capture\cli.py"))) {
     throw "RepoRoot does not look like a SecondBrain checkout: $ResolvedRepo"
 }
 
@@ -61,7 +61,7 @@ function Resolve-WindowlessPython {
 }
 
 $ExecPath = Resolve-WindowlessPython -Requested $PythonExe
-$Args = "-m engine.capture.cli tick --with-index --root `"$ResolvedRepo`""
+$Args = "-m lever_secondbrain.capture.cli tick --with-index --root `"$ResolvedRepo`""
 
 $Action = New-ScheduledTaskAction -Execute $ExecPath -Argument $Args -WorkingDirectory $ResolvedRepo
 $Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `

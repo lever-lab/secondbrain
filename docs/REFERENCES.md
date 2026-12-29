@@ -43,7 +43,7 @@ Add a new source only when we deliberately adopt a new practice from it, explici
 - **What we deliberately left out**:
   - Mandatory always-on heavyweight memory backend database services.
 - **Where it lands in this project**:
-  - `02-spaces/state/hot-memory.md` (hot tier), `01-memory/` (cold archive), and `engine/views/` (rebuildable background view generation modules).
+  - `02-spaces/state/hot-memory.md` (hot tier), `01-memory/` (cold archive), and `lever_secondbrain/views/` (rebuildable background view generation modules).
 
 ### 1.4 PARA and Zettelkasten (Classic PKM Foundations)
 - **What we adopted**:

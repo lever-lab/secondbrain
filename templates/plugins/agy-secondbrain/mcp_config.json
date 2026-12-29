@@ -4,7 +4,7 @@
       "command": "python3",
       "args": [
         "-m",
-        "engine.mcp.server",
+        "lever_secondbrain.mcp.server",
         "--root",
         "<SECONDBRAIN_REPO>",
         "--caller",

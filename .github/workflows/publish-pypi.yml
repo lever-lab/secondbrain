@@ -19,21 +19,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - name: Install build & twine (build-time only)
-        run: python -m pip install --no-cache-dir build twine
+      - name: Install build & twine (build-time only, pinned range)
+        run: python -m pip install --no-cache-dir "build>=1.2.2,<2" "twine>=6.1.0,<7"
 
       - name: Build sdist and wheel
         run: python -m build
 
       - name: Validate distributions with twine check
-        run: twine check dist/*
+        run: twine check --strict dist/*
 
       - name: Cleanroom wheel install E2E in empty temp directory
         run: |
@@ -44,14 +44,16 @@ jobs:
           /tmp/sb-wheel-venv/bin/secondbrain-init --json
           /tmp/sb-wheel-venv/bin/secondbrain-init --demo --json
           /tmp/sb-wheel-venv/bin/secondbrain-health --json
-          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' \
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}\n{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}\n{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}\n' \
             | /tmp/sb-wheel-venv/bin/secondbrain-mcp --root /tmp/sb-wheel-e2e-en > /tmp/sb-mcp-out.jsonl
           python -c '
           import json
           lines = [json.loads(ln) for ln in open("/tmp/sb-mcp-out.jsonl", encoding="utf-8") if ln.strip()]
-          assert len(lines) == 2, lines
+          assert len(lines) == 3, lines
+          assert lines[0]["result"]["protocolVersion"] == "2025-03-26", lines[0]
+          assert lines[1]["result"]["protocolVersion"] == "2024-11-05", lines[1]
           assert lines[0]["result"]["serverInfo"]["name"] == "secondbrain", lines[0]
-          tools = {t["name"] for t in lines[1]["result"]["tools"]}
+          tools = {t["name"] for t in lines[2]["result"]["tools"]}
           assert tools == {"sb_brief", "sb_recall", "sb_preflight", "sb_trace", "sb_capture"}, tools
           print("WHEEL_MCP_OK:", lines[0]["result"]["serverInfo"])
           '
@@ -60,7 +62,7 @@ jobs:
           test -f /tmp/sb-wheel-e2e-zh/.runtime/paths.local.toml
 
       - name: Upload built distributions
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
@@ -74,19 +76,19 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/secondbrain-core
+      url: https://pypi.org/p/lever-secondbrain
     permissions:
       id-token: write
       contents: read
     steps:
       - name: Download built distributions
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
 
       - name: Publish distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   publish-mcp-registry:
     name: Publish server.json to Official MCP Registry (GitHub OIDC)
@@ -100,13 +102,23 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install mcp-publisher CLI
+      - name: Install mcp-publisher CLI (version & SHA256 pinned)
         run: |
+          MCP_PUBLISHER_VERSION="v1.8.53"
           ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_${ARCH}.tar.gz" \
-            | tar -xz mcp-publisher
+          case "$ARCH" in
+            amd64) EXPECTED_SHA256="b9517fc6841361743e14153002a62c0ffc1ec69e51579427cfcd7715bfa7edfa" ;;
+            arm64) EXPECTED_SHA256="a76ce9d960d2b6cff27f5255e50981970e3714c464eef1a8b14c1a64ecb7edb5" ;;
+            *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+          esac
+          TARBALL="mcp-publisher_linux_${ARCH}.tar.gz"
+          curl -fsSL -o "$TARBALL" \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/${TARBALL}"
+          echo "${EXPECTED_SHA256}  ${TARBALL}" | sha256sum -c -
+          tar -xzf "$TARBALL" mcp-publisher
+          rm -f "$TARBALL"
           chmod +x ./mcp-publisher
 
       - name: Validate server.json

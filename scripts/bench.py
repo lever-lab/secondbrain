@@ -29,13 +29,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from engine.capture.writer import CaptureEntry, append_entries, append_entry, format_entry_ts
-from engine.recall import service as RS
-from engine.recall import upper_index as UI
-from engine.runtime.init import init_workspace
-from engine.runtime.stdio import ensure_utf8_stdio
-from engine.safeguards import integrity as INT
-from engine.state import fts as FTS
+from lever_secondbrain.capture.writer import CaptureEntry, append_entries, append_entry, format_entry_ts
+from lever_secondbrain.recall import service as RS
+from lever_secondbrain.recall import upper_index as UI
+from lever_secondbrain.runtime.init import init_workspace
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
+from lever_secondbrain.safeguards import integrity as INT
+from lever_secondbrain.state import fts as FTS
 
 STOP_CANARY = "SB_BENCH_STOP_CANARY_8801"
 PROTECTED_CANARY = "SB_BENCH_PROTECTED_CANARY_8802"
@@ -210,10 +210,10 @@ def run_benchmark(*, entries: int = 10000, queries: int = 40) -> dict[str, Any]:
     try:
         with tempfile.TemporaryDirectory(prefix="sb-bench-") as tmp_str:
             sandbox = (Path(tmp_str) / "repo").resolve()
-            (sandbox / "engine").mkdir(parents=True)
+            (sandbox / "lever_secondbrain").mkdir(parents=True)
             (sandbox / ".runtime").mkdir(parents=True)
-            (sandbox / "engine" / "paths.toml").write_text(
-                (REPO_ROOT / "engine" / "paths.toml").read_text(encoding="utf-8"),
+            (sandbox / "lever_secondbrain" / "paths.toml").write_text(
+                (REPO_ROOT / "lever_secondbrain" / "paths.toml").read_text(encoding="utf-8"),
                 encoding="utf-8",
             )
             init_workspace(repo_root=sandbox, lang="en", template_source_root=REPO_ROOT)

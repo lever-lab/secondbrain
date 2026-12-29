@@ -6,22 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [0.1.1] - 2026-12-29
+## [0.1.1] - 2026-12-30
 
 ### Added
 
-- **Self-Contained PyPI Wheel Packaging (`pyproject.toml`, `engine/runtime/paths.py`, `engine/capture/writer.py`, `engine/runtime/init.py`, `engine/capture/cli.py`)**:
-  - Bundled `templates/` cleanly inside the wheel as `engine._templates` (zero duplicated files in Git, zero top-level `site-packages/templates` collision) with unified `resolve_template_path()` fallback and wheel-safe `repo_root_of()` (defaults to `SECONDBRAIN_ROOT` or current working directory when installed as a wheel, never writing `vault/` into `site-packages/`).
-  - Added `load_paths_config()` fallback to package-bundled `engine/paths.toml` so `secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, and `secondbrain-recall` work out of the box in any empty directory after `pip install secondbrain-core`.
-- **Official MCP Registry & OIDC Release Pipeline (`server.json`, `.github/workflows/publish-pypi.yml`, `README.md`)**:
-  - Added Official MCP Registry manifest `server.json` (`io.github.lever-lab/secondbrain`) and invisible PyPI ownership verification marker (`mcp-name`) in `README.md`.
-  - Added `.github/workflows/publish-pypi.yml` with isolated cleanroom wheel installation verification, zero-secret PyPI OIDC Trusted Publishing, and Official MCP Registry `github-oidc` publishing.
-- **Bilingual GitHub Pages Documentation Site (`scripts/build_docs_site.py`, `.github/workflows/pages.yml`, `docs/assets/social-preview.jpg`)**:
-  - Added pure-stdlib bilingual MkDocs Material staging builder with automated link rewriting, `sitemap.xml`, `robots.txt`, `llms.txt`, Open Graph / Twitter Card metadata, and `SoftwareApplication` JSON-LD structured data.
+- **Self-Contained PyPI Wheel Packaging & Clean Namespace (`pyproject.toml`, `lever_secondbrain/`, `lever_secondbrain/runtime/paths.py`, `lever_secondbrain/capture/writer.py`, `lever_secondbrain/runtime/init.py`, `lever_secondbrain/capture/cli.py`)**:
+  - Published under PyPI distribution name **`lever-secondbrain`** with collision-free top-level Python import package **`lever_secondbrain`** (renamed from `engine/`), keeping CLI console scripts unchanged (`secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, `secondbrain-recall`).
+  - Bundled `templates/` cleanly inside the wheel as `lever_secondbrain._templates` (zero duplicated files in Git, zero top-level `site-packages/templates` collision) with unified `resolve_template_path()` fallback, wheel-safe `repo_root_of()`, and package-bundled `lever_secondbrain/paths.toml` fallback so all console scripts work out of the box in any empty directory after `pip install lever-secondbrain`.
+- **Official MCP Registry, OIDC Release Pipeline & Supply-Chain Hardening (`server.json`, `.github/workflows/*.yml`, `.github/dependabot.yml`, `.gitleaks.toml`)**:
+  - Added Official MCP Registry manifest `server.json` (`io.github.lever-lab/secondbrain` -> PyPI `lever-secondbrain`) and invisible PyPI ownership verification marker (`mcp-name`) in `README.md`.
+  - Added `.github/workflows/publish-pypi.yml` with isolated cleanroom wheel installation verification, zero-secret PyPI OIDC Trusted Publishing, and Official MCP Registry `github-oidc` publishing with version- and SHA256-pinned `mcp-publisher` (`v1.8.53`).
+  - Pinned all third-party GitHub Actions across all 4 workflows to immutable 40-character commit SHAs, pinned build-time `build`/`twine` version ranges, added weekly `.github/dependabot.yml` for `github-actions`, and added `.gitleaks.toml` strictly allowlisting only the synthetic redaction-test fixtures under `lever_secondbrain/tests/`.
+- **Bilingual GitHub Pages Documentation Site with Privacy & SEO Hardening (`scripts/build_docs_site.py`, `.github/workflows/pages.yml`, `docs/assets/social-preview.jpg`)**:
+  - Added pure-stdlib bilingual MkDocs Material staging builder with automated link rewriting, `sitemap.xml`, `robots.txt`, `llms.txt`, Open Graph / Twitter Card metadata, `SoftwareApplication` JSON-LD structured data, zero external font requests (`theme.font: false`), and paired `<link rel="alternate" hreflang="en|zh-Hans|x-default">` links across all bilingual pages.
+- **Community Health Standard Files (`CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`)**:
+  - Added Contributor Covenant 2.1 Code of Conduct, structured Bug Report & Adapter Request issue forms, issue chooser routing to GitHub Discussions / Private Vulnerability Reporting / `CONTRIBUTING.md`, and a microkernel PR checklist template.
 
 ### Changed
 
-- Aligned `pyproject.toml`, `engine/mcp/server.py` (`SERVER_VERSION`), `server.json`, and `templates/plugins/agy-secondbrain/plugin.json` to `0.1.1`.
+- **MCP Protocol Version Negotiation (`lever_secondbrain/mcp/server.py`)**: upgraded `initialize` handshake (shared by `stdio` and Streamable HTTP `POST /mcp`) to negotiate across `("2025-03-26", "2024-11-05")`, defaulting to `"2025-03-26"`.
+- **PEP 639 Packaging Metadata (`pyproject.toml`)**: migrated to `license = "AGPL-3.0-only"` + `license-files = ["LICENSE"]`, removed deprecated license classifier, and pointed `Documentation` URL to `https://lever-lab.github.io/secondbrain/`.
+- **CLI Ergonomics (`lever_secondbrain/runtime/init.py`, `lever_secondbrain/capture/cli.py`, `README.md`, `README.zh-CN.md`)**:
+  - `tick` now returns an actionable `hint` when `.runtime/capture_sources.toml` is missing, and bilingual READMEs clarify skipping `tick` for `--demo` on zero-history machines.
+  - `--install-scheduler --dry-run` (and `--uninstall-scheduler --dry-run`) on minimal Linux without `crontab` now emits a full preview and install warning instead of failing early (`--apply` still fails closed).
+  - Normalized `sys.executable` in `init`, `--install-mcp`, and `--install-scheduler` via `os.path.abspath()` to eliminate `..` segments without dereferencing virtualenv symlinks.
+- **OPSEC Boundary Neutrality (`lever_secondbrain/tests/check_boundaries.py`)**: moved domain-specific personal lexicon markers out of tracked public test code into gitignored local `.runtime/personal-markers.txt`, keeping the public boundary checker 100% generic.
+- Aligned `pyproject.toml`, `lever_secondbrain/mcp/server.py` (`SERVER_VERSION`), `server.json`, and `templates/plugins/agy-secondbrain/plugin.json` to `0.1.1`.
 
 ## [0.1.0] - 2026-12-29
 

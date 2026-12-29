@@ -1,14 +1,14 @@
 # SecondBrain Ownership & Governance Boundaries
 # Sovereign Microkernel (Open Source, Not Open Feature Contribution — Author-Owned Core):
 *                                     @lever-lab/maintainers
-/engine/runtime/                      @lever-lab/maintainers
-/engine/capture/                      @lever-lab/maintainers
-/engine/recall/                       @lever-lab/maintainers
-/engine/mcp/                          @lever-lab/maintainers
-/engine/query/                        @lever-lab/maintainers
-/engine/state/                        @lever-lab/maintainers
-/engine/safeguards/                   @lever-lab/maintainers
-/engine/backup/                       @lever-lab/maintainers
+/lever_secondbrain/runtime/                      @lever-lab/maintainers
+/lever_secondbrain/capture/                      @lever-lab/maintainers
+/lever_secondbrain/recall/                       @lever-lab/maintainers
+/lever_secondbrain/mcp/                          @lever-lab/maintainers
+/lever_secondbrain/query/                        @lever-lab/maintainers
+/lever_secondbrain/state/                        @lever-lab/maintainers
+/lever_secondbrain/safeguards/                   @lever-lab/maintainers
+/lever_secondbrain/backup/                       @lever-lab/maintainers
 /LICENSE                              @lever-lab/maintainers
 /SECURITY.md                          @lever-lab/maintainers
 /CONTRIBUTING.md                      @lever-lab/maintainers

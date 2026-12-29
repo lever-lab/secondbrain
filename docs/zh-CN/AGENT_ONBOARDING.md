@@ -13,10 +13,10 @@
 
 1. **所有只读与双向门准备工作静默全自动跑完（不反复打断用户）**：
    - 克隆或解压仓库并进入仓库根目录。
-   - 环境自检与幂等骨架建库（`engine.runtime.init --json`）。
-   - 只读探测本机六大主力宿主已有真实历史日志（`engine.runtime.init --discover-summary --json`）。
-   - 为 **Agent 当前自身所属宿主** 预览无损合并 MCP 配置（`engine.runtime.init --install-mcp HOST_NAME --dry-run --json` —— stdout/JSON 预览自动脱敏第三方 MCP 密钥）。
-   - 预览内置每 2 分钟后台自动增量采集调度器（`engine.runtime.init --install-scheduler --dry-run --json` —— macOS launchd plist / Linux 带标记 crontab 区块 / Windows 无黑框 `pythonw.exe` 计划任务）。
+   - 环境自检与幂等骨架建库（`lever_secondbrain.runtime.init --json`）。
+   - 只读探测本机六大主力宿主已有真实历史日志（`lever_secondbrain.runtime.init --discover-summary --json`）。
+   - 为 **Agent 当前自身所属宿主** 预览无损合并 MCP 配置（`lever_secondbrain.runtime.init --install-mcp HOST_NAME --dry-run --json` —— stdout/JSON 预览自动脱敏第三方 MCP 密钥）。
+   - 预览内置每 2 分钟后台自动增量采集调度器（`lever_secondbrain.runtime.init --install-scheduler --dry-run --json` —— macOS launchd plist / Linux 带标记 crontab 区块 / Windows 无黑框 `pythonw.exe` 计划任务）。
 2. **在执行写外部宿主配置、写采集源或开启定时任务前，汇总半屏清单请用户集中确认 1 次**：
    - 展示探测到的本机日志源、文件数、估算体积与脱敏样例预览。
    - 若返回 `large_history_hint`，主动提供可选 `--since-days 30` 渐进首灌护栏（更早历史后续按需补灌）。
@@ -30,8 +30,8 @@
 ## 引导 Agent 必守安全红线
 
 1. `vault/` 与 `.runtime/` 为本地忽略目录，绝不提交进 Git 仓库。
-2. 绝不全盘盲扫磁盘或隐私目录；仅调用 `engine.runtime.init --discover-summary` 与 `engine.capture.cli discover`。
-3. 严禁手工直接改写或覆盖用户的宿主 MCP 配置文件；必须通过 `engine.runtime.init --install-mcp HOST_NAME --dry-run` → `--apply`（磁盘原件 100% 保留原有其他 MCP 与密钥，stdout/JSON 预览自动脱敏其他 MCP 密钥，写前保留首次 `.bak` 不覆盖并原子替换）。
+2. 绝不全盘盲扫磁盘或隐私目录；仅调用 `lever_secondbrain.runtime.init --discover-summary` 与 `lever_secondbrain.capture.cli discover`。
+3. 严禁手工直接改写或覆盖用户的宿主 MCP 配置文件；必须通过 `lever_secondbrain.runtime.init --install-mcp HOST_NAME --dry-run` → `--apply`（磁盘原件 100% 保留原有其他 MCP 与密钥，stdout/JSON 预览自动脱敏其他 MCP 密钥，写前保留首次 `.bak` 不覆盖并原子替换）。
 4. 密钥、令牌与密码绝不打印在终端、日志或聊天中。
 5. `--demo` 仅写入 `.runtime/demo-vault/`，绝不写入真实 `vault/`（代码层强校验拦截）。
 
@@ -64,23 +64,23 @@
 
 ```bash
 # 1. 环境自检与幂等骨架建库（绝不覆盖已有用户文件；中文目录加 --lang zh-CN）
-python3 -m engine.runtime.init --lang zh-CN --json
+python3 -m lever_secondbrain.runtime.init --lang zh-CN --json
 
 # 2. 只读探测本机六大主力宿主（claude_code / codex / agy / dsh / workbuddy / qwen）真实日志
-python3 -m engine.runtime.init --discover-summary --json
+python3 -m lever_secondbrain.runtime.init --discover-summary --json
 # 如日志位于自定义目录或外接盘，可显式指定 --scan-root：
-python3 -m engine.runtime.init --discover-summary --scan-root /path/to/custom/root --json
+python3 -m lever_secondbrain.runtime.init --discover-summary --scan-root /path/to/custom/root --json
 
 # 3. 为当前宿主预览无损且已脱敏的 MCP 配置合并（默认 --dry-run，零写盘）
-python3 -m engine.runtime.init --install-mcp HOST_NAME --dry-run --json
+python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --dry-run --json
 # 如需纯手工片段兜底：
-python3 -m engine.runtime.init --print-mcp HOST_NAME
+python3 -m lever_secondbrain.runtime.init --print-mcp HOST_NAME
 
 # 4. 预览默认内置每 2 分钟后台自动增量采集调度器（默认 --dry-run，不修改系统定时任务）
-python3 -m engine.runtime.init --install-scheduler --dry-run --json
+python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run --json
 ```
 
-> **Windows 与 WorkBuddy 提示**：`engine.runtime.init` 在 Windows 上会自动探测 WorkBuddy 内置 Python（`%USERPROFILE%\.workbuddy\binaries\python\versions\<ver>\python.exe` 或 `C:\Program Files\WorkBuddy\...\vendor\python\python.exe`）并安全转义 JSON/TOML 路径；所有核心 CLI 均已内置 UTF-8 控制台兜底（`engine/runtime/stdio.py`），避免中文 Windows GBK 终端编码崩溃。
+> **Windows 与 WorkBuddy 提示**：`lever_secondbrain.runtime.init` 在 Windows 上会自动探测 WorkBuddy 内置 Python（`%USERPROFILE%\.workbuddy\binaries\python\versions\<ver>\python.exe` 或 `C:\Program Files\WorkBuddy\...\vendor\python\python.exe`）并安全转义 JSON/TOML 路径；所有核心 CLI 均已内置 UTF-8 控制台兜底（`lever_secondbrain/runtime/stdio.py`），避免中文 Windows GBK 终端编码崩溃。
 
 ### 阶段 2：1 次集中确认清单
 
@@ -97,25 +97,25 @@ python3 -m engine.runtime.init --install-scheduler --dry-run --json
 
 ```bash
 # 1. 生成 .runtime/capture_sources.toml（已有配置默认绝不覆盖；--machine 为可选本机标识，可省略或填如 home-hub / win-home）
-python3 -m engine.capture.cli discover --write-config --machine "MACHINE_ID"
+python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID"
 
 # 2. 真实日志首次增量采集 + FTS5 索引（大体积渐进首灌可加 --since-days 30）
-python3 -m engine.capture.cli tick --with-index --json
+python3 -m lever_secondbrain.capture.cli tick --with-index --json
 
 # 3. 建立上层空间独立索引 & 01-记忆层创世防篡改指纹基线
-python3 -m engine.recall.cli index --json
-python3 -m engine.safeguards.cli integrity init --json
+python3 -m lever_secondbrain.recall.cli index --json
+python3 -m lever_secondbrain.safeguards.cli integrity init --json
 
 # 4. 正式无损写入宿主 MCP 配置（保留首次 .bak 备份不覆盖 + 原子替换；磁盘其他 MCP 密钥原样无损）
-python3 -m engine.runtime.init --install-mcp HOST_NAME --apply --json
+python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --apply --json
 
 # 5. 开启并验活每 2 分钟后台自动增量采集闭环（除非用户在阶段 2 明确选择跳过）
-python3 -m engine.runtime.init --install-scheduler --apply --json
-#    （后续随时可干净卸载：python3 -m engine.runtime.init --uninstall-scheduler --apply --json）
+python3 -m lever_secondbrain.runtime.init --install-scheduler --apply --json
+#    （后续随时可干净卸载：python3 -m lever_secondbrain.runtime.init --uninstall-scheduler --apply --json）
 
 # 6. 全绿只读体检（无 .runtime/models.env 同样呈绿色 OK）与 SessionStart 钩子验证
 #    （将 REPO_ROOT 替换为克隆下来的 secondbrain 仓库绝对路径）
-python3 -m engine.runtime.health --recent-reads 10
+python3 -m lever_secondbrain.runtime.health --recent-reads 10
 python3 scripts/hook_session_start.py --root "REPO_ROOT" --format json
 ```
 
@@ -128,10 +128,10 @@ python3 scripts/hook_session_start.py --root "REPO_ROOT" --format json
 
 ```bash
 # 仅在 .runtime/demo-vault/ 运行，绝不写入真实 vault/
-python3 -m engine.runtime.init --demo --json
+python3 -m lever_secondbrain.runtime.init --demo --json
 
 # 随时一键安全清理隔离沙盒
-python3 -m engine.runtime.init --clean-demo --json
+python3 -m lever_secondbrain.runtime.init --clean-demo --json
 ```
 
 ### 阶段 5：Day-2 按需扩展（仅在用户需要时开启）

@@ -173,14 +173,14 @@ verify_repo() {
   (
     cd "${REPO_DIR}" || exit 1
     echo "--- verify: adapter registry ---"
-    "${PYTHON_BIN}" -m engine.capture.cli list --json >/dev/null || exit 1
+    "${PYTHON_BIN}" -m lever_secondbrain.capture.cli list --json >/dev/null || exit 1
     echo "--- verify: jobs status ---"
-    "${PYTHON_BIN}" -m engine.runtime.jobs status >/dev/null || exit 1
+    "${PYTHON_BIN}" -m lever_secondbrain.runtime.jobs status >/dev/null || exit 1
     echo "--- verify: boundary check ---"
-    "${PYTHON_BIN}" engine/tests/check_boundaries.py || exit 1
+    "${PYTHON_BIN}" lever_secondbrain/tests/check_boundaries.py || exit 1
     if [ "${SKIP_TESTS}" -eq 0 ]; then
       echo "--- verify: unit tests ---"
-      "${PYTHON_BIN}" -m unittest discover -s engine/tests || exit 1
+      "${PYTHON_BIN}" -m unittest discover -s lever_secondbrain/tests || exit 1
     else
       echo "--- verify: unit tests skipped (--skip-tests) ---"
     fi

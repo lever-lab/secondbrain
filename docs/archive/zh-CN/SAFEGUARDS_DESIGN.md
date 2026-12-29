@@ -81,7 +81,7 @@
 
 ## 5. 运行态（已实现）
 
-手动 CLI，仅用标准库：`python3 -m engine.safeguards.cli <命令>`。每个命令都接受 `--vault` 与 `--lang zh|en`。
+手动 CLI，仅用标准库：`python3 -m lever_secondbrain.safeguards.cli <命令>`。每个命令都接受 `--vault` 与 `--lang zh|en`。
 
 | 命令 | 作用 |
 | --- | --- |

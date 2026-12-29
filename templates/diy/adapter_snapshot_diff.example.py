@@ -5,7 +5,7 @@ JSON item snapshots) and you want to append immutable point-in-time revisions to
 `01-memory/` only when an item's content hash actually changes.
 
 Copy to `.runtime/adapters/my_snapshot.py` and test with:
-  python3 -m engine.capture.cli check-adapter local:my_snapshot --sample snapshot.json --json
+  python3 -m lever_secondbrain.capture.cli check-adapter local:my_snapshot --sample snapshot.json --json
 
 Expected sample JSON:
   [{"id": "doc-1", "updated_at": "2026-12-28T11:00:00+08:00", "title": "Plan", "body": "Initial text"}]
@@ -18,9 +18,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-from engine.capture.adapters.platforms.common import ParseResult, iter_files, to_local
-from engine.capture.writer import CaptureEntry, load_paths
-from engine.runtime.privacy import has_stop_marker, is_protected_path
+from lever_secondbrain.capture.adapters.platforms.common import ParseResult, iter_files, to_local
+from lever_secondbrain.capture.writer import CaptureEntry, load_paths
+from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path
 
 
 def _content_hash(title: str, body: str) -> str:

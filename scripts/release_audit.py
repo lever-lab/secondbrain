@@ -5,7 +5,7 @@ Automated gates:
   1. privacy_and_boundaries: check_boundaries.py (0 errors, 0 quota warnings) +
      full tracked-tree scan for leaked emails, machine absolute paths, private IPs,
      vendor-specific residue, and stray CJK in English-only templates/.gitignore.
-  2. stdlib_only_ast: AST import audit over engine/ and scripts/ enforcing pure
+  2. stdlib_only_ast: AST import audit over lever_secondbrain/ and scripts/ enforcing pure
      Python 3.9+ stdlib (allowing only explicit try/except ImportError optional
      whitelist: tomli, zstandard, compression).
   3. capability_doc_sync: verifies all built-in adapters and all 5 MCP tools are
@@ -35,16 +35,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from engine.runtime.stdio import ensure_utf8_stdio
-from engine.tests import check_boundaries as CB
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
+from lever_secondbrain.tests import check_boundaries as CB
 
 OPTIONAL_STDLIB_FALLBACK_IMPORTS = frozenset({"tomli", "zstandard", "compression"})
-INTERNAL_TOP_MODULES = frozenset({"engine", "scripts"})
+INTERNAL_TOP_MODULES = frozenset({"lever_secondbrain", "scripts"})
 TIER1_HOSTS = ("workbuddy", "dsh", "codex", "claude_code", "agy", "qwen")
 REQUIRED_OSS_FILES = (
     "LICENSE",
     "SECURITY.md",
     "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
     "pyproject.toml",
     ".github/CODEOWNERS",
     ".github/workflows/ci.yml",
@@ -84,7 +85,7 @@ _PRIVATE_IP_RE = re.compile(
     r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}"
     r")\b"
 )
-# Explicit synthetic test-only placeholder IPs allowed strictly inside engine/tests/.
+# Explicit synthetic test-only placeholder IPs allowed strictly inside lever_secondbrain/tests/.
 _TEST_FIXTURE_IPS = frozenset({"10.8.0.1"})
 _VENDOR_RESIDUE_TOKENS = (
     "opencode" + ".ai",
@@ -249,13 +250,13 @@ def _gate_privacy_and_boundaries(root: Path, files: list[str]) -> dict[str, Any]
         if rel != "scripts/release_audit.py":
             for m in _PRIVATE_IP_RE.finditer(text):
                 ip = m.group(0)
-                if rel.startswith("engine/tests/") and ip in _TEST_FIXTURE_IPS:
+                if rel.startswith("lever_secondbrain/tests/") and ip in _TEST_FIXTURE_IPS:
                     continue
                 errors.append(f"private IP address in {rel}: {ip}")
 
         # Vendor-specific residue in code, templates, and MODEL_CONFIG.md
         if rel != "scripts/release_audit.py" and (
-            rel.startswith(("engine/", "scripts/", "templates/")) or rel == "docs/zh-CN/MODEL_CONFIG.md"
+            rel.startswith(("lever_secondbrain/", "scripts/", "templates/")) or rel == "docs/zh-CN/MODEL_CONFIG.md"
         ):
             # Allow intentional negative-case test assertions in test_wave_o2_bootstrap_and_oss.py only when escaped.
             for token in _VENDOR_RESIDUE_TOKENS:
@@ -320,7 +321,7 @@ def _gate_stdlib_only_ast(root: Path) -> dict[str, Any]:
     stdlib = _stdlib_module_names()
     errors: list[str] = []
     files_checked = 0
-    for top_dir in ("engine", "scripts"):
+    for top_dir in ("lever_secondbrain", "scripts"):
         base = root / top_dir
         if not base.is_dir():
             continue
@@ -353,8 +354,8 @@ def _load_target_registries(root: Path) -> tuple[list[str], list[str], list[str]
     """Load adapter and MCP tool names from the target root without cross-repo leakage."""
     if root.resolve() == REPO_ROOT.resolve():
         try:
-            from engine.capture.registry import ADAPTERS
-            from engine.mcp import server as mcp_server
+            from lever_secondbrain.capture.registry import ADAPTERS
+            from lever_secondbrain.mcp import server as mcp_server
         except Exception as exc:  # noqa: BLE001
             return [], [], [f"failed to import registries from {root}: {exc}"]
         adapters = sorted(ADAPTERS.keys()) if isinstance(ADAPTERS, dict) else []
@@ -364,8 +365,8 @@ def _load_target_registries(root: Path) -> tuple[list[str], list[str], list[str]
 
     probe = (
         "import json, sys; "
-        "from engine.capture.registry import ADAPTERS; "
-        "from engine.mcp import server as mcp_server; "
+        "from lever_secondbrain.capture.registry import ADAPTERS; "
+        "from lever_secondbrain.mcp import server as mcp_server; "
         "raw = getattr(mcp_server, 'TOOL_DEFINITIONS', None); "
         "tools = [t['name'] for t in raw if isinstance(t, dict) and t.get('name')] if isinstance(raw, (list, tuple)) else []; "
         "adapters = sorted(ADAPTERS.keys()) if isinstance(ADAPTERS, dict) else []; "
@@ -413,13 +414,13 @@ def _gate_capability_doc_sync(root: Path) -> dict[str, Any]:
     adapter_names, mcp_tools, load_errors = _load_target_registries(root)
     errors.extend(load_errors)
     if not load_errors and not adapter_names:
-        errors.append("ADAPTERS registry missing or empty in engine.capture.registry")
+        errors.append("ADAPTERS registry missing or empty in lever_secondbrain.capture.registry")
     for adapter_name in adapter_names:
         if adapter_name not in combined_adapter_docs:
             errors.append(f"registered adapter {adapter_name!r} undocumented in README.md / ADAPTER_AND_DIY_GUIDE.md / INTERFACES.md")
 
     if not load_errors and not mcp_tools:
-        errors.append("TOOL_DEFINITIONS registry missing or empty in engine.mcp.server")
+        errors.append("TOOL_DEFINITIONS registry missing or empty in lever_secondbrain.mcp.server")
     for tool_name in mcp_tools:
         if tool_name not in readme_text:
             errors.append(f"MCP tool {tool_name!r} missing from README.md")
@@ -517,7 +518,7 @@ def run_release_audit(*, repo_root: Path | None = None, with_tests: bool = False
 
     if with_tests:
         proc = subprocess.run(
-            [sys.executable, "-m", "unittest", "discover", "-s", "engine/tests"],
+            [sys.executable, "-m", "unittest", "discover", "-s", "lever_secondbrain/tests"],
             cwd=str(root),
             capture_output=True,
             text=True,

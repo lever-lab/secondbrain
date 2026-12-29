@@ -4,7 +4,7 @@ English | [简体中文](zh-CN/MODEL_CONFIG.md)
 
 > See the [Documentation Hub](README.md) for full navigation. Status: **Finalized and generalized (supports any OpenAI-compatible endpoint and generic custom request headers).**
 
-> **Core loop works with zero models**: Capture, FTS5 search, upper-layer indexing, all 5 MCP primitives, the tamper-evident integrity chain, and encrypted cold backups **do not depend on any external model**. When `.runtime/models.env` is absent, `engine.runtime.health` remains green `OK`.
+> **Core loop works with zero models**: Capture, FTS5 search, upper-layer indexing, all 5 MCP primitives, the tamper-evident integrity chain, and encrypted cold backups **do not depend on any external model**. When `.runtime/models.env` is absent, `lever_secondbrain.runtime.health` remains green `OK`.
 
 You only need to configure this file if you want to run `02-spaces/state/` (daily digests and event views), `02-spaces/cognition/` (standalone API-mode weekly cognition extraction), or `02-spaces/safeguards/` (semantic `audit`) automatically.
 
@@ -37,7 +37,7 @@ SB_MODEL_QUALITY_MODEL=    # Optional
 ```
 
 - The engine never hardcodes domains or proprietary settings for any specific commercial vendor. Any aggregating gateway or proxy requiring custom routing or session headers is declared generically via `SB_MODEL_DEFAULT_HEADERS` / `SB_MODEL_QUALITY_HEADERS` (and optional `SB_VIEWS_HEADERS` for the `views` layer).
-- When `python3 -m engine.runtime.models` prints a non-sensitive summary, it displays only `custom_header_keys` (the list of header names) and never prints API keys or header values.
+- When `python3 -m lever_secondbrain.runtime.models` prints a non-sensitive summary, it displays only `custom_header_keys` (the list of header names) and never prints API keys or header values.
 
 ## 3. Generic Provider Presets
 
@@ -89,7 +89,7 @@ Ollama does not validate the API key, but the field must be non-empty—any plac
 
 ## 6. Compatibility with Legacy `SB_VIEWS_*` Variables
 
-The `engine.views` generator remains compatible with legacy `SB_VIEWS_API_BASE`, `SB_VIEWS_API_KEY`, `SB_VIEWS_MODEL`, and optional `SB_VIEWS_HEADERS`, falling back to the unified `default` tier and `.runtime/views.toml` (`api_base`, `model`) when unset.
+The `lever_secondbrain.views` generator remains compatible with legacy `SB_VIEWS_API_BASE`, `SB_VIEWS_API_KEY`, `SB_VIEWS_MODEL`, and optional `SB_VIEWS_HEADERS`, falling back to the unified `default` tier and `.runtime/views.toml` (`api_base`, `model`) when unset.
 
 Mapping used by the loader:
 
@@ -100,15 +100,15 @@ Mapping used by the loader:
 | `SB_VIEWS_MODEL` | `SB_MODEL_DEFAULT_MODEL` |
 | `SB_VIEWS_HEADERS` | `SB_MODEL_DEFAULT_HEADERS` |
 
-- The loader (`engine/runtime/models.py`) automatically reads `.runtime/models.env`; no command needs to `source` the file beforehand. Process environment variables take precedence over file values within the same tier.
+- The loader (`lever_secondbrain/runtime/models.py`) automatically reads `.runtime/models.env`; no command needs to `source` the file beforehand. Process environment variables take precedence over file values within the same tier.
 - Resolution order for each Layer `02` (`02-spaces/`) field: explicit `SB_VIEWS_*` in process environment -> `default` tier (process environment, then `.runtime/models.env`) -> legacy `SB_VIEWS_*` lines retained in `.runtime/models.env` -> `.runtime/views.toml`.
-- Cognition extraction (`engine.knowledge`) and safeguards semantic audit (`engine.safeguards.audit`) use the `quality` tier; any field missing from `quality` (including `headers`) falls back per-field to the `default` tier.
+- Cognition extraction (`lever_secondbrain.knowledge`) and safeguards semantic audit (`lever_secondbrain.safeguards.audit`) use the `quality` tier; any field missing from `quality` (including `headers`) falls back per-field to the `default` tier.
 - `SB_MODEL_DEFAULT_API_BASE` / `SB_MODEL_DEFAULT_API_KEY` (and the corresponding `QUALITY` names) are also supported as aliases.
-- Inspect the resolved configuration without printing keys via `python3 -m engine.runtime.models`, which outputs the endpoint URL, model name, whether a key is present, custom header key names, and the source of each value.
+- Inspect the resolved configuration without printing keys via `python3 -m lever_secondbrain.runtime.models`, which outputs the endpoint URL, model name, whether a key is present, custom header key names, and the source of each value.
 
 ## 7. Dual Execution Modes (Standalone API vs. Host Coding Agent Subscription)
 
 If you prefer to run Personal Cognition extraction through your primary coding agent subscription (Antigravity, Claude Code, Codex, or another agent host), you do not need a separate API key for extraction:
 
-- **Standalone API mode (`executor = "api"`)**: Configure `.runtime/models.env` as shown above and run `python3 -m engine.knowledge.cli extract ...` directly (`scripts/jobs/weekly.sh` uses this mode by default).
+- **Standalone API mode (`executor = "api"`)**: Configure `.runtime/models.env` as shown above and run `python3 -m lever_secondbrain.knowledge.cli extract ...` directly (`scripts/jobs/weekly.sh` uses this mode by default).
 - **Host coding agent subscription mode (`executor = "agent-hosted"`)**: Requires no extraction API key; executes via the deterministic `prepare` -> light-model MAP / strong-model REDUCE -> `apply` contract. See [`INTERFACES.md`](INTERFACES.md) and [`../skills/cognition-extract/SKILL.md`](../skills/cognition-extract/SKILL.md) for details. Both modes share the same `entries_dropped == 0` hard validation, coordinate verification, privacy redaction, and cursor / `jobs_status.json` accounting.

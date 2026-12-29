@@ -14,7 +14,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /workspace/secondbrain
 
-COPY engine/ ./engine/
+COPY lever_secondbrain/ ./lever_secondbrain/
 COPY scripts/ ./scripts/
 COPY templates/ ./templates/
 COPY skills/ ./skills/

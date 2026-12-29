@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, Ideas & Show-and-Tell (GitHub Discussions)
+    url: https://github.com/lever-lab/secondbrain/discussions
+    about: Ask usage questions, share DIY adapters/streams, or discuss roadmap ideas.
+  - name: Security Vulnerabilities (Private Reporting)
+    url: https://github.com/lever-lab/secondbrain/security/advisories/new
+    about: Report security or privacy boundary bugs privately (never open a public issue).
+  - name: Microkernel & Satellite Adapter Policy
+    url: https://github.com/lever-lab/secondbrain/blob/main/CONTRIBUTING.md
+    about: Read our zero-dependency microkernel boundaries and how external secondbrain-adapter-* satellite repos work.

@@ -30,7 +30,7 @@ if [ -f "${LOG_FILE}" ]; then
 fi
 
 YESTERDAY="${SB_END_DATE:-$("${PYTHON_BIN}" -c 'import datetime as dt; print((dt.date.today() - dt.timedelta(days=1)).isoformat())')}"
-OUT="$("${REPO_ROOT}/scripts/run_locked_job.sh" weekly-extract -- "${PYTHON_BIN}" -m engine.knowledge.cli extract --end "${YESTERDAY}" --days 7 2>&1)"
+OUT="$("${REPO_ROOT}/scripts/run_locked_job.sh" weekly-extract -- "${PYTHON_BIN}" -m lever_secondbrain.knowledge.cli extract --end "${YESTERDAY}" --days 7 2>&1)"
 STATUS=$?
 TS="$(date '+%Y-%m-%d %H:%M:%S')"
 {

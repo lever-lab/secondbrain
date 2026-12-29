@@ -1,11 +1,11 @@
 """Tier-3 DIY template: `batch_import` adapter (stdlib only, Python 3.9+).
 
 `batch_import` adapters are for deliberate, explicit historical imports via
-`python3 -m engine.capture.cli run local:<slug> --src <dir>`. Scheduled `tick`
+`python3 -m lever_secondbrain.capture.cli run local:<slug> --src <dir>`. Scheduled `tick`
 jobs intentionally refuse `batch_import` sources to prevent accidental bulk re-imports.
 
 Copy to `.runtime/adapters/my_archive.py` and test with:
-  python3 -m engine.capture.cli check-adapter local:my_archive --sample ./archive_dir --json
+  python3 -m lever_secondbrain.capture.cli check-adapter local:my_archive --sample ./archive_dir --json
 """
 
 from __future__ import annotations
@@ -15,9 +15,9 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from engine.capture.adapters.platforms.common import ParseResult, iter_files
-from engine.capture.writer import CaptureEntry
-from engine.runtime.privacy import has_stop_marker, is_protected_path
+from lever_secondbrain.capture.adapters.platforms.common import ParseResult, iter_files
+from lever_secondbrain.capture.writer import CaptureEntry
+from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path
 
 
 class ExampleBatchImportAdapter:

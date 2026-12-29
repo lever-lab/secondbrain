@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a reproducible bug in the SecondBrain kernel, CLI, MCP server, or built-in adapters.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! Please make sure **no personal vault content, secrets, tokens, or local private paths** are pasted below.
+        For security vulnerabilities, use **Private Vulnerability Reporting** in the Security tab (see `SECURITY.md`).
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the unexpected behavior and what you expected instead.
+      placeholder: "Running secondbrain-init --install-scheduler --dry-run failed when..."
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction steps
+      description: Exact commands and synthetic inputs needed to reproduce.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS & Python version
+      placeholder: "macOS 15 / Ubuntu 24.04 / Windows 11, Python 3.12.x"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted command output / health summary
+      description: Output of `secondbrain-health --json` or error traceback (redacted).
+      render: text

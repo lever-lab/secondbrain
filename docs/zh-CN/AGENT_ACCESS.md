@@ -29,14 +29,14 @@
 架构定稿：
 
 1. **常驻全局规则只做 1 句永不改的抽象路标**：各宿主每轮必读的全局规则文件仅保留 [`templates/plugins/signpost-rule.zh-CN.md`](../../templates/plugins/signpost-rule.zh-CN.md) 中的 1 句抽象指针，绝不硬编码具体私人采集流名称。
-2. **能力随插件包与动态目录自动发现**：具体流清单、上层空间统计、活跃偏好与置顶简报由零依赖插件包（`templates/plugins/agy-secondbrain/`、`templates/plugins/host-mcp-examples.json`）、纯标准库 stdio MCP Server（`engine.mcp.server`）与严格只读 `SessionStart` 钩子（`scripts/hook_session_start.py`）自动注入和暴露。
-3. **取消常驻全局 4 态角标，改用原生 MCP 可见性 + 后台纯元数据审计**：正式停用此前高速联调期在常驻规则/技能中要求输出的文末 4 态文字角标，改由宿主界面的 **原生 MCP 工具调用记录**（零正文噪音）与 **后台无隐私审计日志**（`.runtime/logs/recall_audit.jsonl`，每次 `mcp.*` 或交互式 CLI 仅追加 1 行结构化元数据，绝不记录原始查询词、正文、偏好键值、路径或凭据，经 `python3 -m engine.runtime.health --recent-reads 10` 只读汇总）构成闭环观测。只读沙箱与 `hook_session_start.py` 绝不写盘或因不可写目录报错。
+2. **能力随插件包与动态目录自动发现**：具体流清单、上层空间统计、活跃偏好与置顶简报由零依赖插件包（`templates/plugins/agy-secondbrain/`、`templates/plugins/host-mcp-examples.json`）、纯标准库 stdio MCP Server（`lever_secondbrain.mcp.server`）与严格只读 `SessionStart` 钩子（`scripts/hook_session_start.py`）自动注入和暴露。
+3. **取消常驻全局 4 态角标，改用原生 MCP 可见性 + 后台纯元数据审计**：正式停用此前高速联调期在常驻规则/技能中要求输出的文末 4 态文字角标，改由宿主界面的 **原生 MCP 工具调用记录**（零正文噪音）与 **后台无隐私审计日志**（`.runtime/logs/recall_audit.jsonl`，每次 `mcp.*` 或交互式 CLI 仅追加 1 行结构化元数据，绝不记录原始查询词、正文、偏好键值、路径或凭据，经 `python3 -m lever_secondbrain.runtime.health --recent-reads 10` 只读汇总）构成闭环观测。只读沙箱与 `hook_session_start.py` 绝不写盘或因不可写目录报错。
 
 ## 普通 Agent 与主机 / 管家 Agent 写权边界
 
 定于 2026-12-28。
 
-- **普通用户 Agent**：仅限只读查询与双向门受控快通道写入（`engine.knowledge.cli capture` 与 `engine.state.cli pref set|unset|rollback --source <agent>`，且仅记用户当场明说，严禁写 Agent 推断）。
+- **普通用户 Agent**：仅限只读查询与双向门受控快通道写入（`lever_secondbrain.knowledge.cli capture` 与 `lever_secondbrain.state.cli pref set|unset|rollback --source <agent>`，且仅记用户当场明说，严禁写 Agent 推断）。
 - **主机 / 管家 Agent**：额外可执行双向门日常巡检与可重算派生刷新；所有认知权威变更、原则层慢通道晋升、生产拉取发版及定时任务/采集源变更均为单向门，须本人明确确认后执行。
 - 可复制的宿主常驻规则模板、完整三档写权矩阵与日常维护节奏见 [`USER_MANUAL.md`](USER_MANUAL.md)。
 

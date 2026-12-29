@@ -81,7 +81,7 @@ No scheduled jobs were installed in this phase; commands were executed manually 
 
 ## 5. Runtime (Implemented)
 
-Manual CLI using only the Python standard library: `python3 -m engine.safeguards.cli <command>`. Every command accepts `--vault` and `--lang zh|en`.
+Manual CLI using only the Python standard library: `python3 -m lever_secondbrain.safeguards.cli <command>`. Every command accepts `--vault` and `--lang zh|en`.
 
 | Command | Purpose |
 | --- | --- |

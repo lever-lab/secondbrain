@@ -13,10 +13,10 @@ Hand this document to any coding agent (**Claude Code, Codex, Antigravity, DSH, 
 
 1. **Run all read-only / two-way-door preparation steps automatically without interrupting the user:**
    - Clone or extract the repository and enter the repository root directory.
-   - Environment diagnostics & idempotent vault skeleton initialization (`engine.runtime.init --json`).
-   - Read-only discovery of existing local agent logs (`engine.runtime.init --discover-summary --json`).
-   - Dry-run preview of lossless MCP host config merge for **the agent's own current host** (`engine.runtime.init --install-mcp HOST_NAME --dry-run --json` — stdout/JSON previews automatically redact third-party MCP secrets).
-   - Dry-run preview of the built-in 2-minute background incremental capture scheduler (`engine.runtime.init --install-scheduler --dry-run --json` — launchd on macOS, marked crontab block on Linux, windowless `pythonw.exe` Scheduled Task on Windows).
+   - Environment diagnostics & idempotent vault skeleton initialization (`lever_secondbrain.runtime.init --json`).
+   - Read-only discovery of existing local agent logs (`lever_secondbrain.runtime.init --discover-summary --json`).
+   - Dry-run preview of lossless MCP host config merge for **the agent's own current host** (`lever_secondbrain.runtime.init --install-mcp HOST_NAME --dry-run --json` — stdout/JSON previews automatically redact third-party MCP secrets).
+   - Dry-run preview of the built-in 2-minute background incremental capture scheduler (`lever_secondbrain.runtime.init --install-scheduler --dry-run --json` — launchd on macOS, marked crontab block on Linux, windowless `pythonw.exe` Scheduled Task on Windows).
 2. **Pause ONCE with one compact confirmation checklist before ANY one-way-door or external host write:**
    - Show discovered local log sources, file counts, estimated sizes, and redacted sample previews.
    - If `large_history_hint` is present, offer the optional `--since-days 30` fast first-hydrate option (older history can be backfilled later).
@@ -30,10 +30,10 @@ Hand this document to any coding agent (**Claude Code, Codex, Antigravity, DSH, 
 ## Safety Floor for the Onboarding Agent
 
 1. Never commit anything inside `vault/` or `.runtime/` (both are gitignored).
-2. Never blindly scan the disk or protected personal folders. Use only `engine.runtime.init --discover-summary` / `engine.capture.cli discover`.
-3. Never hand-edit or overwrite a user's existing host MCP config file directly; always use `engine.runtime.init --install-mcp HOST_NAME --dry-run` followed by `--apply` (which preserves every existing MCP server and real disk secrets untouched, redacts third-party secrets in stdout/JSON previews, creates a `.bak` backup without overwriting the initial `.bak`, and writes atomically).
+2. Never blindly scan the disk or protected personal folders. Use only `lever_secondbrain.runtime.init --discover-summary` / `lever_secondbrain.capture.cli discover`.
+3. Never hand-edit or overwrite a user's existing host MCP config file directly; always use `lever_secondbrain.runtime.init --install-mcp HOST_NAME --dry-run` followed by `--apply` (which preserves every existing MCP server and real disk secrets untouched, redacts third-party secrets in stdout/JSON previews, creates a `.bak` backup without overwriting the initial `.bak`, and writes atomically).
 4. Never write personal credentials into tracked files, logs, or chat output.
-5. Never touch real `vault/` when running `--demo` (enforced in code by `engine/runtime/init.py`).
+5. Never touch real `vault/` when running `--demo` (enforced in code by `lever_secondbrain/runtime/init.py`).
 
 ## Deterministic Bootstrap Procedure
 
@@ -64,24 +64,24 @@ Choose `HOST_NAME` as **the agent's own current host** (`claude_code`, `codex`, 
 
 ```bash
 # 1. Initialize vault skeleton idempotently (never overwrites existing user files) & inspect environment
-python3 -m engine.runtime.init --json
+python3 -m lever_secondbrain.runtime.init --json
 # For Chinese localized vault folders, pass --lang zh-CN (writes .runtime/paths.local.toml only if absent)
 
 # 2. Discover existing local logs across all 6 Tier-1 hosts (claude_code, codex, agy, dsh, workbuddy, qwen)
-python3 -m engine.runtime.init --discover-summary --json
+python3 -m lever_secondbrain.runtime.init --discover-summary --json
 # Optional extra root:
-python3 -m engine.runtime.init --discover-summary --scan-root /path/to/custom/root --json
+python3 -m lever_secondbrain.runtime.init --discover-summary --scan-root /path/to/custom/root --json
 
 # 3. Preview lossless, secret-redacted MCP config merge for your current host (defaults to --dry-run; zero disk writes)
-python3 -m engine.runtime.init --install-mcp HOST_NAME --dry-run --json
+python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --dry-run --json
 # Fallback snippet printer:
-python3 -m engine.runtime.init --print-mcp HOST_NAME
+python3 -m lever_secondbrain.runtime.init --print-mcp HOST_NAME
 
 # 4. Preview the built-in 2-minute background incremental capture scheduler (defaults to --dry-run; zero OS writes)
-python3 -m engine.runtime.init --install-scheduler --dry-run --json
+python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run --json
 ```
 
-> **Windows & WorkBuddy note:** `engine.runtime.init` automatically detects WorkBuddy's bundled Python (`%USERPROFILE%\.workbuddy\binaries\python\versions\<ver>\python.exe` or `C:\Program Files\WorkBuddy\...\vendor\python\python.exe`) and escapes paths cleanly in JSON/TOML. Core CLIs also auto-configure UTF-8 stdio (`engine/runtime/stdio.py`) to prevent GBK console encoding crashes.
+> **Windows & WorkBuddy note:** `lever_secondbrain.runtime.init` automatically detects WorkBuddy's bundled Python (`%USERPROFILE%\.workbuddy\binaries\python\versions\<ver>\python.exe` or `C:\Program Files\WorkBuddy\...\vendor\python\python.exe`) and escapes paths cleanly in JSON/TOML. Core CLIs also auto-configure UTF-8 stdio (`lever_secondbrain/runtime/stdio.py`) to prevent GBK console encoding crashes.
 
 ### Phase 2: Single Consolidated User Confirmation
 
@@ -98,25 +98,25 @@ Present a concise half-screen summary covering all 7 items for **one** confirmat
 
 ```bash
 # 1. Write capture_sources.toml (never overwrites existing config unless --force; --machine is optional)
-python3 -m engine.capture.cli discover --write-config --machine "MACHINE_ID"
+python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID"
 
 # 2. Hydrate real logs + incremental FTS5 index (add --since-days 30 if user chose fast first-hydrate)
-python3 -m engine.capture.cli tick --with-index --json
+python3 -m lever_secondbrain.capture.cli tick --with-index --json
 
 # 3. Build upper-space index & seal 01-memory Genesis integrity chain
-python3 -m engine.recall.cli index --json
-python3 -m engine.safeguards.cli integrity init --json
+python3 -m lever_secondbrain.recall.cli index --json
+python3 -m lever_secondbrain.safeguards.cli integrity init --json
 
 # 4. Losslessly apply host MCP config (preserves initial .bak backup + atomic replace; disk secrets untouched)
-python3 -m engine.runtime.init --install-mcp HOST_NAME --apply --json
+python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --apply --json
 
 # 5. Enable & verify the 2-minute background auto-capture scheduler (unless user opted out in Phase 2)
-python3 -m engine.runtime.init --install-scheduler --apply --json
-#    (Uninstall cleanly anytime: python3 -m engine.runtime.init --uninstall-scheduler --apply --json)
+python3 -m lever_secondbrain.runtime.init --install-scheduler --apply --json
+#    (Uninstall cleanly anytime: python3 -m lever_secondbrain.runtime.init --uninstall-scheduler --apply --json)
 
 # 6. Verify full health (remains green OK even without .runtime/models.env) & SessionStart hook
 #    (replace REPO_ROOT with the absolute path to your cloned secondbrain directory)
-python3 -m engine.runtime.health --recent-reads 10
+python3 -m lever_secondbrain.runtime.health --recent-reads 10
 python3 scripts/hook_session_start.py --root "REPO_ROOT" --format json
 ```
 
@@ -129,10 +129,10 @@ If confirmed in Phase 2, wire the remaining auto-read layers as appropriate for 
 
 ```bash
 # Runs exclusively in .runtime/demo-vault/ — never writes real vault/
-python3 -m engine.runtime.init --demo --json
+python3 -m lever_secondbrain.runtime.init --demo --json
 
 # Remove the isolated demo sandbox anytime
-python3 -m engine.runtime.init --clean-demo --json
+python3 -m lever_secondbrain.runtime.init --clean-demo --json
 ```
 
 ### Phase 5: Day-2 Optional Add-Ons (Only When User Requests)

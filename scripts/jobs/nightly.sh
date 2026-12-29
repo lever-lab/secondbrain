@@ -52,31 +52,31 @@ run_step() {
   fi
 }
 
-run_step "capture-scan" "${PYTHON_BIN}" -m engine.knowledge.cli capture-scan --date "${TODAY}"
+run_step "capture-scan" "${PYTHON_BIN}" -m lever_secondbrain.knowledge.cli capture-scan --date "${TODAY}"
 
 if [ "${SB_SKIP_VIEWS:-0}" != "1" ]; then
-  run_step "daily-digest" "${PYTHON_BIN}" -m engine.views.cli build --date "${TODAY}" --json
+  run_step "daily-digest" "${PYTHON_BIN}" -m lever_secondbrain.views.cli build --date "${TODAY}" --json
 fi
 
 # daily-review returns exit 3 when open items require attention (not a process crash).
 run_step "daily-review" "${PYTHON_BIN}" -c '
 import subprocess, sys
-proc = subprocess.run([sys.executable, "-m", "engine.safeguards.cli", "daily-review"])
+proc = subprocess.run([sys.executable, "-m", "lever_secondbrain.safeguards.cli", "daily-review"])
 sys.exit(0 if proc.returncode in (0, 3) else proc.returncode)
 '
 
-run_step "promote-scan" "${PYTHON_BIN}" -m engine.safeguards.cli promote-scan
+run_step "promote-scan" "${PYTHON_BIN}" -m lever_secondbrain.safeguards.cli promote-scan
 
-run_step "fts-index" "${PYTHON_BIN}" -m engine.state.cli index
+run_step "fts-index" "${PYTHON_BIN}" -m lever_secondbrain.state.cli index
 
-run_step "upper-index" "${PYTHON_BIN}" -m engine.recall.cli index
+run_step "upper-index" "${PYTHON_BIN}" -m lever_secondbrain.recall.cli index
 
 if [ -f "${REPO_ROOT}/.runtime/state/memory_integrity.json" ]; then
-  run_step "integrity-check" "${PYTHON_BIN}" -m engine.safeguards.cli integrity checkpoint --json
+  run_step "integrity-check" "${PYTHON_BIN}" -m lever_secondbrain.safeguards.cli integrity checkpoint --json
 fi
 
 if [ "${SB_SKIP_BACKUP:-0}" != "1" ] && [ -f "${REPO_ROOT}/.runtime/backup.toml" ]; then
-  run_step "backup" "${PYTHON_BIN}" -m engine.backup.cli run --json
+  run_step "backup" "${PYTHON_BIN}" -m lever_secondbrain.backup.cli run --json
 fi
 
 exit "${OVERALL}"

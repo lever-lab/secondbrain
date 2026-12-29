@@ -1,7 +1,7 @@
 """Tier-3 DIY template: append-only `stream` adapter (stdlib only, Python 3.9+).
 
 Copy to `.runtime/adapters/my_stream.py` and test with:
-  python3 -m engine.capture.cli check-adapter local:my_stream --sample sample.jsonl --json
+  python3 -m lever_secondbrain.capture.cli check-adapter local:my_stream --sample sample.jsonl --json
 
 Expected sample JSONL rows:
   {"id": "evt-1", "timestamp": "2026-12-28T10:00:00+08:00", "role": "user", "session": "s1", "text": "Hello"}
@@ -12,15 +12,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from engine.capture.adapters.platforms.common import (
+from lever_secondbrain.capture.adapters.platforms.common import (
     ParseResult,
     iter_files,
     make_entry,
     read_jsonl_from_offset,
     to_local,
 )
-from engine.capture.noise import is_injected_user_noise
-from engine.runtime.privacy import has_stop_marker, is_protected_path
+from lever_secondbrain.capture.noise import is_injected_user_noise
+from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path
 
 
 class ExampleStreamAdapter:

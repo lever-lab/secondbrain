@@ -3,7 +3,7 @@
 # SecondBrain 格式规范与按格式 DIY 适配器指南
 
 > **核心承诺**：无需修改核心引擎代码，即可把任意个人数据源安全接入 SecondBrain。
-> 无论数据来自内置宿主适配器、命令行单条追加、跨语言 JSONL 管道还是本地 Python 外挂插件，进入 `01-memory/` 时**一律收敛到同一份 `sb-mem-v2` 纯 Markdown 契约与唯一写入插座（`engine.capture.writer`）**。
+> 无论数据来自内置宿主适配器、命令行单条追加、跨语言 JSONL 管道还是本地 Python 外挂插件，进入 `01-memory/` 时**一律收敛到同一份 `sb-mem-v2` 纯 Markdown 契约与唯一写入插座（`lever_secondbrain.capture.writer`）**。
 
 ---
 
@@ -40,7 +40,7 @@
 
 ## 2. 声明式自定义流（`vault/01-memory/streams.toml`）
 
-`engine/paths.toml` 内置 4 个核心流：
+`lever_secondbrain/paths.toml` 内置 4 个核心流：
 
 | 流键名 | 默认目录（中文库） | 默认角色 | 适用内容 |
 | --- | --- | --- | --- |
@@ -77,14 +77,14 @@ default_role = "import"
 
 ## 4. 三档渐进式按格式 DIY 接口
 
-三档接口全部统一收敛到 `engine.capture.writer`（`append_entry` / `append_entries`）+ `validator.validate_file`：
+三档接口全部统一收敛到 `lever_secondbrain.capture.writer`（`append_entry` / `append_entries`）+ `validator.validate_file`：
 
 ### 第 1 档 · 零代码 CLI 与内置通用适配器
 适合 Shell 脚本、手工单条落盘、一次性 Markdown 归档或简单 JSONL 导入：
 
 ```bash
 # 单条主动写入（支持位置文本、--file 或 stdin）
-python3 -m engine.capture.cli append \
+python3 -m lever_secondbrain.capture.cli append \
   --stream writing \
   --source personal-cli \
   --time 2026-12-28T09:30:00 \
@@ -94,7 +94,7 @@ python3 -m engine.capture.cli append \
   --json
 
 # 仅校验预览，不写盘
-echo "随手记录一条想法" | python3 -m engine.capture.cli append --stream note --dry-run --json
+echo "随手记录一条想法" | python3 -m lever_secondbrain.capture.cli append --stream note --dry-run --json
 ```
 
 - 省略 `--role` 时自动按 `streams.toml` / 内置流的 `default_role` 推断，仍为空则回落为 `note`。
@@ -123,10 +123,10 @@ echo "随手记录一条想法" | python3 -m engine.capture.cli append --stream 
 - **CLI 批量幂等导入**（样例见 [`../../templates/diy/jsonl_entry.example.jsonl`](../../templates/diy/jsonl_entry.example.jsonl)）：
   ```bash
   # 从文件导入
-  python3 -m engine.capture.cli ingest-jsonl --file templates/diy/jsonl_entry.example.jsonl --json
+  python3 -m lever_secondbrain.capture.cli ingest-jsonl --file templates/diy/jsonl_entry.example.jsonl --json
 
   # 从 stdin 管道导入，并指定默认流/角色/来源
-  my-exporter | python3 -m engine.capture.cli ingest-jsonl --stream health --default-role record --source wearable --json
+  my-exporter | python3 -m lever_secondbrain.capture.cli ingest-jsonl --stream health --default-role record --source wearable --json
   ```
 - 含 `ai-stop` / `禁止读取` 标记的行会被跳过并计入 `skipped_stop_marker` 与警告，不阻塞同批其余合法条目。
 - 多机边缘端也可复用主库 `POST /v1/ingest` 远端投递（详见 [`INTERFACES.md`](INTERFACES.md)）。
@@ -142,10 +142,10 @@ echo "随手记录一条想法" | python3 -m engine.capture.cli append --stream 
    - 工厂函数 `def create_adapter(): return MyAdapter()`；或
    - 定义了 `parse_path()` 或 `iter_entries()` 的零参类。
 3. 声明合法 `source_kind`（`stream` | `snapshot_diff` | `batch_import` | `summary_pointer`）。
-   - 若仅实现极简 `CaptureAdapter.iter_entries(path)` 协议（`engine/capture/adapters/base.py`），`engine.capture.registry` 会自动用轻量适配器包装器对接 `run` / `tick` / `check-adapter` 全链路。
+   - 若仅实现极简 `CaptureAdapter.iter_entries(path)` 协议（`lever_secondbrain/capture/adapters/base.py`），`lever_secondbrain.capture.registry` 会自动用轻量适配器包装器对接 `run` / `tick` / `check-adapter` 全链路。
 4. 在 CLI 或配置中使用 `local:<slug>` 调用：
    ```bash
-   python3 -m engine.capture.cli run local:my_health --src ./exports --json
+   python3 -m lever_secondbrain.capture.cli run local:my_health --src ./exports --json
    ```
    或在 `.runtime/capture_sources.toml` 中登记：
    ```toml
@@ -178,14 +178,14 @@ echo "随手记录一条想法" | python3 -m engine.capture.cli append --stream 
 任何新写的适配器或 `local:<slug>` 外挂接入真实主库前，务必先跑隔离沙盒自检：
 
 ```bash
-python3 -m engine.capture.cli check-adapter local:my_health --sample ./sample_data --json
+python3 -m lever_secondbrain.capture.cli check-adapter local:my_health --sample ./sample_data --json
 ```
 
 `check-adapter` 会在独立临时目录拷贝空 `templates/vault/` 骨架（绝不触碰真实 `vault/`），自动完成 4 项契约验证：
 
 1. **`format_and_validation`**：样例零错误解析并写入，产出文件 100% 通过 `validator.validate_memory_dir()`。
 2. **`idempotency`**：对同一份样例二次复跑严格幂等（`written == 0` 且条目总数不变）。
-3. **`privacy_and_stop_marker`**：确认适配器输出不含结构化 `ai-stop` 泄露，且在沙盒内构造 `ai-stop` 与受保护目录（`受保护资料/`）探针验证 `engine.query.reader` 与 FTS5 均 0 泄露。
+3. **`privacy_and_stop_marker`**：确认适配器输出不含结构化 `ai-stop` 泄露，且在沙盒内构造 `ai-stop` 与受保护目录（`受保护资料/`）探针验证 `lever_secondbrain.query.reader` 与 FTS5 均 0 泄露。
 4. **`metadata_and_timestamps`**：逐条校验产出均含带时区 ISO-8601 `ts`、合法 `role`、单行干净元数据注释，并经 `reader.get_by_coordinate()` 精确回读一致。
 
 退出码：`0` 表示 `PASS`，`1` 表示 `FAIL`。
@@ -196,16 +196,16 @@ python3 -m engine.capture.cli check-adapter local:my_health --sample ./sample_da
 
 无论人类手写还是让外部 AI Agent 代写适配器，以下 4 条底线不可妥协：
 
-1. **严禁绕过 `engine.capture.writer` 单一写入插座**：绝不手工或直接写/改 `01-memory/` 下的 Markdown 文件；一律经 `writer.append_entry` / `append_entries`（或 CLI `append` / `ingest-jsonl` / `run`）落盘。
+1. **严禁绕过 `lever_secondbrain.capture.writer` 单一写入插座**：绝不手工或直接写/改 `01-memory/` 下的 Markdown 文件；一律经 `writer.append_entry` / `append_entries`（或 CLI `append` / `ingest-jsonl` / `run`）落盘。
 2. **必须产出稳定幂等的 `entry_id`**：重复运行同一输入绝不能制造重复条目。
-3. **必须接入 `engine.runtime.privacy` 隐私护栏**：严格遵守 `is_protected_path()` 与 `has_stop_marker()`，绝不吞入受保护目录或 `ai-stop` 内容，绝不打印或落盘密钥/PII。
-4. **`stream` 类适配器必须接入 `engine.capture.noise`**：使用 `is_injected_user_noise()` 过滤宿主注入噪音外壳，同时严防误杀人类正常讨论。
+3. **必须接入 `lever_secondbrain.runtime.privacy` 隐私护栏**：严格遵守 `is_protected_path()` 与 `has_stop_marker()`，绝不吞入受保护目录或 `ai-stop` 内容，绝不打印或落盘密钥/PII。
+4. **`stream` 类适配器必须接入 `lever_secondbrain.capture.noise`**：使用 `is_injected_user_noise()` 过滤宿主注入噪音外壳，同时严防误杀人类正常讨论。
 
 ---
 
 ## 8. 外部卫星仓命名规范与 `AGPL-3.0` 协议边界
 
-- **二八分层 + 母舰卫星制**：头部主力宿主适配器保留在官方主仓；长尾外围或冷门工具适配器不收进主仓代码，推荐发布在独立外部卫星仓（统一命名 `secondbrain-adapter-<tool>`），通过 `engine.capture.cli check-adapter` 契约自检后可提交目录链接。
+- **二八分层 + 母舰卫星制**：头部主力宿主适配器保留在官方主仓；长尾外围或冷门工具适配器不收进主仓代码，推荐发布在独立外部卫星仓（统一命名 `secondbrain-adapter-<tool>`），通过 `lever_secondbrain.capture.cli check-adapter` 契约自检后可提交目录链接。
 - **给 DIY 开发者的 `AGPL-3.0` 边界大白话说明**：
   1. 个人本地自用、魔改且不对外分发或提供网络服务，**零任何开源义务**。
   2. `sb-mem-v2` 纯文本格式、CLI（`append` / `ingest-jsonl`）与 MCP 协议本身完全开放，通过这些独立进程与协议边界对接的外部工具属于独立程序，不受源码传染限制。

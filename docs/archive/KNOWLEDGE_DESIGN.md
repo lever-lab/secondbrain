@@ -43,7 +43,7 @@ Writing to Layer `03` (including the thought incubator) is completely reversible
 - Every durable entry must still cite `01-memory/` sources; Layer 02 daily summaries act strictly as compact context input.
 
 ### 3.2 Instant Capture
-- When the user casually asks to save a thought (e.g., "jot this down", "save this thought", "note this down", or equivalent Chinese phrasing), the agent skill immediately runs `python3 -m engine.knowledge.cli capture "<thought>"` from the repository root. The thought is written to `01-memory/` quick notes as usual and immediately added to the thought incubator; `--coordinate <coord>` instead links an existing `01-memory/` entry without rewriting Layer 01.
+- When the user casually asks to save a thought (e.g., "jot this down", "save this thought", "note this down", or equivalent Chinese phrasing), the agent skill immediately runs `python3 -m lever_secondbrain.knowledge.cli capture "<thought>"` from the repository root. The thought is written to `01-memory/` quick notes as usual and immediately added to the thought incubator; `--coordinate <coord>` instead links an existing `01-memory/` entry without rewriting Layer 01.
 - The deterministic safety-net command `capture-scan [--date YYYY-MM-DD | --days N] [--end YYYY-MM-DD] [--dry-run]` scans only `user` entries for those trigger phrases (case-insensitive in English, and rejecting unrelated compound words in Chinese), skips quoted meta-discussion, pasted instructions/config text, and sensitive thoughts, and links matching entries into the incubator with their original coordinates. It is idempotent: coordinates already present in incubator entries, topic-page sources, or the extraction feedback file (removed or promoted) are skipped.
 - Subsequent weekly extractions apply the same quality bar to merge, promote, or prune incubator entries.
 
@@ -97,12 +97,12 @@ This keeps the trajectory of cognitive upgrades visible.
 ## 7. Privacy & Redaction Floor
 
 - Layer `03` **must never contain personally identifiable information**.
-- Sensitive professional domains (such as clinical or client-facing practice) are **strictly redacted**: keep only generalizable knowledge, patterns, and judgments, never identifying details.
+- Sensitive professional domains (such as regulated or client-facing practice) are **strictly redacted**: keep only generalizable knowledge, patterns, and judgments, never identifying details.
 - This is a one-way-door floor that overrides completeness of any individual insight.
 
 ## 8. Runtime (Implemented)
 
-Manual CLI using only the Python standard library: `python3 -m engine.knowledge.cli <command>`.
+Manual CLI using only the Python standard library: `python3 -m lever_secondbrain.knowledge.cli <command>`.
 
 | Command | Purpose |
 | --- | --- |
@@ -123,10 +123,10 @@ Manual CLI using only the Python standard library: `python3 -m engine.knowledge.
 
 ### 8.1 Phase 8B Relative-Authority Governance, Code-Locked AI Write Boundary & Anti-False-Positive Exclusions (Active Runtime)
 
-- **In-place dynamic relative state (`engine/knowledge/governance.py`)**: Formal cognition pages stay at their original `formal/` paths without breaking links, evolving across `VALID_AUTHORITIES = ("auto", "confirmed", "verified", "needs_review", "superseded")`. Legacy pages without metadata fields normalize on read to `authority="auto"`, `pinned=False`, `confirmations=[]`, `feedback=[]`, providing zero-migration backward compatibility.
+- **In-place dynamic relative state (`lever_secondbrain/knowledge/governance.py`)**: Formal cognition pages stay at their original `formal/` paths without breaking links, evolving across `VALID_AUTHORITIES = ("auto", "confirmed", "verified", "needs_review", "superseded")`. Legacy pages without metadata fields normalize on read to `authority="auto"`, `pinned=False`, `confirmations=[]`, `feedback=[]`, providing zero-migration backward compatibility.
 - **Code-enforced AI write lock**: `apply_extraction()` forces `authority="auto"` on `formal_add` and `promote` (ignoring any forged `authority`/`pinned` fields); an AI `revise` targeting a `confirmed` / `verified` page is hard-blocked without touching the page, redacted and idempotently appended to `review-queue.md`, returning `deferred_review` and `skipped` (`protected_confirmed_page_queued`); revisions targeting `superseded` pages are skipped directly (`superseded_page`).
 - **Negative exclusions ("block old evidence only, revive on new evidence")**: Active `reject_noise` blocks in `extraction-feedback.md` intercept only candidates whose entire source set falls within excluded coordinates (`excluded_old_evidence`); if a candidate carries new evidence with a source date strictly later than `excluded_at`, it is allowed to revive (recording `revived_from_exclusion` on partial overlap). `unexclude` reversibly withdraws an exclusion in one command while preserving history.
-- **Authority-partitioned reads & cross-module `pin`**: `consolidate` outputs a four-section topic index (Pinned Essentials / Confirmed & Verified / Auto-Extracted / Collapsed Retired Section) and skips `superseded` pages during duplicate/conflict detection; cognition pages and external assets (`engine.assets.cli pin|unpin`) share explicit pinning projected into `.runtime/state/pinned-brief.md`.
+- **Authority-partitioned reads & cross-module `pin`**: `consolidate` outputs a four-section topic index (Pinned Essentials / Confirmed & Verified / Auto-Extracted / Collapsed Retired Section) and skips `superseded` pages during duplicate/conflict detection; cognition pages and external assets (`lever_secondbrain.assets.cli pin|unpin`) share explicit pinning projected into `.runtime/state/pinned-brief.md`.
 
 Implementation details:
 
@@ -139,5 +139,5 @@ Implementation details:
 
 ## 9. Out of Scope for This Design Batch
 
-- No `engine/` runtime code, scheduled jobs, or template changes were included in this design batch.
+- No `lever_secondbrain/` runtime code, scheduled jobs, or template changes were included in this design batch.
 - No entries were added to [`../REFERENCES.md`](../REFERENCES.md): this design originated from internal project discussions rather than adopting a specific external practice.

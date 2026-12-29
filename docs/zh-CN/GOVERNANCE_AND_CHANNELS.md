@@ -3,9 +3,9 @@
 # 治理、快慢双通道与原则卫生机制
 
 > **状态：现行规范（含认知相对权威态与 MCP 快通道边界；总导航见 [文档中心](README.md)）。**
-> `engine.state.cli pref`（`set|get|list|unset|rollback|brief`）、§9.2 确定性夜间晋升候选扫描器（`engine.safeguards.cli promote-scan`）、§9.3 认知原地相对权威与代码层 AI 写权硬锁（`engine/knowledge/governance.py`）、纯英文空白原则骨架（`templates/vault/00-principles/`）及 `check_boundaries.py` 模板守门均已实现并验收。
+> `lever_secondbrain.state.cli pref`（`set|get|list|unset|rollback|brief`）、§9.2 确定性夜间晋升候选扫描器（`lever_secondbrain.safeguards.cli promote-scan`）、§9.3 认知原地相对权威与代码层 AI 写权硬锁（`lever_secondbrain/knowledge/governance.py`）、纯英文空白原则骨架（`templates/vault/00-principles/`）及 `check_boundaries.py` 模板守门均已实现并验收。
 
-下文目录名采用 `engine/paths.toml` 的英文默认名。私人库可通过不入 Git 的 `.runtime/paths.local.toml` 映射为本地化名称（例如 `02-spaces/state/live-preferences.md` 对应 `02-上层空间/事实与状态/实时偏好与当前配置.md`，`02-spaces/safeguards/principle-promotion-queue.md` 对应 `02-上层空间/防呆与复盘/原则与偏好候选队列.md`）。
+下文目录名采用 `lever_secondbrain/paths.toml` 的英文默认名。私人库可通过不入 Git 的 `.runtime/paths.local.toml` 映射为本地化名称（例如 `02-spaces/state/live-preferences.md` 对应 `02-上层空间/事实与状态/实时偏好与当前配置.md`，`02-spaces/safeguards/principle-promotion-queue.md` 对应 `02-上层空间/防呆与复盘/原则与偏好候选队列.md`）。
 
 ## 1. 问题与解法
 
@@ -30,13 +30,13 @@
 
 - **位置**：`02-上层空间/事实与状态/实时偏好与当前配置.md`（并自动编译只读极简投影 `.runtime/state/live-brief.md`）。
 - **模型**：按稳定 key 存储；新值覆盖当前表，旧值追加到底部只追加变更记录（`h1`、`h2`……）。
-- **受控命令**：`python3 -m engine.state.cli pref set <key> "<value>" --source <agent>`（同时提供 `get`、`list`、`unset`、`rollback`、`brief`）。
+- **受控命令**：`python3 -m lever_secondbrain.state.cli pref set <key> "<value>" --source <agent>`（同时提供 `get`、`list`、`unset`、`rollback`、`brief`）。
 - **准入**：仅在本人**当场明确说出**偏好或配置变更时写入；严禁 Agent 把自行推断写入偏好表。
 
 ### 2.2 快通道：即时灵感与待验假设
 
-- **命令**：`python3 -m engine.knowledge.cli capture "<thought>"`（或 `--coordinate <coord>`）。
-- 同步落盘至 `01-记忆层/随手记/` 并挂入 `02-上层空间/个人认知/待验假设池.md`，可立即通过 `engine.state.cli query` 检索；敏感内容留在 `01-记忆层/`，不进个人认知。
+- **命令**：`python3 -m lever_secondbrain.knowledge.cli capture "<thought>"`（或 `--coordinate <coord>`）。
+- 同步落盘至 `01-记忆层/随手记/` 并挂入 `02-上层空间/个人认知/待验假设池.md`，可立即通过 `lever_secondbrain.state.cli query` 检索；敏感内容留在 `01-记忆层/`，不进个人认知。
 
 ### 2.3 慢通道
 
@@ -56,7 +56,7 @@
 既防 AI 越权乱改（防失控），也防原则躺成过时教条（防僵化）：
 
 1. **三条合法演化入口（全部只产提案，绝不自动落盘）**：
-   - **自下而上（快 → 慢）**：`02/state` 中长期稳定、跨工具生效的偏好 → `engine.safeguards.cli promote-scan` 追加至 `原则与偏好候选队列.md`；
+   - **自下而上（快 → 慢）**：`02/state` 中长期稳定、跨工具生效的偏好 → `lever_secondbrain.safeguards.cli promote-scan` 追加至 `原则与偏好候选队列.md`；
    - **反面踩坑（防呆 → 原则）**：`02/safeguards` 中反复出现且**无法被脚本/单测确定性卡死**的通则 → 提议补入对应 `细分原则/`；
    - **认知证伪 / 架构巨变（认知或事实 → 宪法重审）**：当实证结果推翻旧前提或底层架构发生根本变化 → 提交带证据的条款修订或退役提案。
 2. **低频只读「原则体检」（防僵化定时器）**：
@@ -84,7 +84,7 @@
 | --- | --- | --- | --- |
 | **语种与定位** | **代码、文件名与默认框架模板纯英文**；**全仓 1:1 英中双语文档**（`docs/` + `docs/zh-CN/`） | 用户个人原则与可选本地化 `细分原则/`（**唯一跨工具真源**） | 面向单个客户端的薄壳路由与平台特有交互 |
 | **包含内容** | ① 中英双版治理规范（8 阶概念边界、快慢双通道、退役机制）；<br>② 纯英文 `templates/vault/00-principles/00-personal-principles.md` 结构化注释引导骨架（**零预填个人价值观**）；<br>③ 纯英文 `00-agent-rules.md` 开箱即用通用安全与读写护栏；<br>④ 纯英文 `sub-principles/INDEX.md` 边界与退役模板 | 用户自定原则、扩展版 Agent 规则与私有领域规范 | 平台专属触发与工具路由，按路径指向 `vault/00-原则层/`，**绝不复制原则正文** |
-| **自动化守门** | `engine/tests/check_boundaries.py` 自动拦截非 ASCII 跟踪路径、`templates/vault/` 内任何中文字符、个人标记与敏感领域路径 | 仅由用户慢通道签发，纳入加密冷备 | 随客户端独立升级或更换，绝不丢失个人原则 |
+| **自动化守门** | `lever_secondbrain/tests/check_boundaries.py` 自动拦截非 ASCII 跟踪路径、`templates/vault/` 内任何中文字符、个人标记与敏感领域路径 | 仅由用户慢通道签发，纳入加密冷备 | 随客户端独立升级或更换，绝不丢失个人原则 |
 
 ## 7. 角色权限矩阵与内容四分界
 
@@ -110,11 +110,11 @@
 - **固定读取顺序**（写死在 `skills/secondbrain/SKILL.md` 与 `docs/zh-CN/USER_MANUAL.md`）：
   1. `00-原则层/`（`00-个人总原则.md`、`00-Agent总规则.md`、`细分原则/INDEX.md`）作为硬底线；
   2. `.runtime/state/live-brief.md`（或 `实时偏好与当前配置.md`）作为非底线最新覆盖，并结合 `.runtime/state/pinned-brief.md`（置顶认知/资产与待复核计数）；
-  3. 统一读面（MCP `sb_brief`/`sb_recall`/`sb_preflight`/`sb_trace` 或 `engine.recall.cli`）、热记忆卡、每日事记与 `engine.state.cli query`，需要原话细节时按坐标下钻 `01-记忆层/`。
+  3. 统一读面（MCP `sb_brief`/`sb_recall`/`sb_preflight`/`sb_trace` 或 `lever_secondbrain.recall.cli`）、热记忆卡、每日事记与 `lever_secondbrain.state.cli query`，需要原话细节时按坐标下钻 `01-记忆层/`。
 
 ## 9. 已落地的 CLI 与扫描器契约
 
-### 9.1 `engine.state.cli pref`
+### 9.1 `lever_secondbrain.state.cli pref`
 
 | 命令 | 行为 |
 | --- | --- |
@@ -125,14 +125,14 @@
 | `pref rollback <key> --source <agent> [--to <history-id>] [--dry-run]` | 恢复上一个值或指定 `history-id` 的值并记为新历史行。 |
 | `pref brief [--vault PATH]` | 编译活跃偏好至只读极简单文件 `.runtime/state/live-brief.md`。 |
 
-### 9.2 确定性夜间晋升候选扫描器（`engine.safeguards.cli promote-scan`）
+### 9.2 确定性夜间晋升候选扫描器（`lever_secondbrain.safeguards.cli promote-scan`）
 
 - 按游标增量扫描近期 `01-记忆层/` 与实时偏好变更历史；对照 `00-原则层/`（只读）与既有队列查重；向 `02-上层空间/防呆与复盘/原则与偏好候选队列.md` 追加 `0..N` 条带证据候选（状态 `pending|approved|rejected|archived`）。
 - 已接入 `scripts/jobs/nightly.sh`，支持 `--dry-run`，绝不修改 `00-原则层/`。
 
 ### 9.3 正式认知原地相对权威与代码层写权硬锁
 
-- **原地 5 态演进（`engine/knowledge/governance.py`）**：正式认知页在 `正式认知/` 原路径内经 `auto`、`confirmed`、`verified`、`needs_review`、`superseded` 演进（历史无字段页自动归一化为 `auto`）。
+- **原地 5 态演进（`lever_secondbrain/knowledge/governance.py`）**：正式认知页在 `正式认知/` 原路径内经 `auto`、`confirmed`、`verified`、`needs_review`、`superseded` 演进（历史无字段页自动归一化为 `auto`）。
 - **代码层 AI 写权硬锁**：AI 提炼 `formal_add`/`promote` 强制写 `authority="auto"`；AI `revise` 命中 `confirmed`/`verified` 页时绝不修改原页，脱敏并幂等去重入队 `待复核建议.md`（`review-queue.md`）；删除仅允许 `authority == "auto"` 白名单。
 - **负面排除「仅拦旧证、新证可复活」**：`feedback --kind reject_noise` 仅拦旧证重复提炼，新日期新证到来时允许复活；`unexclude` 支持一键可逆撤回；跨模块 `pin`/`unpin` 联动刷新 `.runtime/state/pinned-brief.md`。
-- **MCP 写权边界（`engine.mcp.server`）**：`sb_capture` 工具代码层仅放行双向门快通道（`kind="thought"|"pref"`），硬拒绝所有单向门认知权威变更与原则层写入。
+- **MCP 写权边界（`lever_secondbrain.mcp.server`）**：`sb_capture` 工具代码层仅放行双向门快通道（`kind="thought"|"pref"`），硬拒绝所有单向门认知权威变更与原则层写入。

@@ -3,7 +3,7 @@
 #
 # Usage: scripts/run_locked_job.sh <task-name> -- <command> [args...]
 #
-# Delegates to engine.runtime.jobs, which takes a non-blocking exclusive flock
+# Delegates to lever_secondbrain.runtime.jobs, which takes a non-blocking exclusive flock
 # on .runtime/locks/<task>.lock, records status in .runtime/state/jobs_status.json,
 # and detects stale lock metadata left by a crashed holder. Overlapping firings
 # skip cleanly with status skipped_locked and exit 0.
@@ -24,4 +24,4 @@ if [ ! -x "$PYTHON_BIN" ]; then
   PYTHON_BIN="python3"
 fi
 
-exec "$PYTHON_BIN" -m engine.runtime.jobs run "$TASK" -- "$@"
+exec "$PYTHON_BIN" -m lever_secondbrain.runtime.jobs run "$TASK" -- "$@"

@@ -1,0 +1,22 @@
+title = "SecondBrain gitleaks configuration (allowlist synthetic test fixtures only)"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic test-only fixture tokens used to verify redaction and log stripping in unit tests"
+condition = "AND"
+paths = [
+  '''^lever_secondbrain/tests/test_remote_mcp\.py$''',
+  '''^lever_secondbrain/tests/test_wave_o2_bootstrap_and_oss\.py$''',
+  '''^lever_secondbrain/tests/test_security_concurrency_hardening\.py$''',
+  '''^lever_secondbrain/tests/test_observability_and_readonly_health\.py$''',
+]
+regexes = [
+  '''PRIVATE_(?:QUERY|TOPIC|TARGET|COORD|LEGACY)_STR_[0-9]+''',
+  '''PRIVATE_BAD_400_[0-9]+''',
+  '''SYNTHETIC_[A-Z0-9_#]+''',
+  '''api_key=abcdef123456''',
+  '''UNIQUE_SENSITIVE_PHRASE_XYZ987''',
+  '''PRIVATE_THOUGHT_TOKEN_ABC654''',
+]

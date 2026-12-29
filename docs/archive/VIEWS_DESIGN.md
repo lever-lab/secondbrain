@@ -4,7 +4,7 @@ English | [简体中文](zh-CN/VIEWS_DESIGN.md)
 
 # Events & Views Layer Design (`02-events-views/` · Historical Archive)
 
-Status: **Historical stage design reference (directory layout and active scheduling are governed by [`../ARCHITECTURE_REDESIGN_DRAFT.md`](../ARCHITECTURE_REDESIGN_DRAFT.md) and [`../ROADMAP.md`](../ROADMAP.md)).** The active runtime lives under `02-spaces/state/` (`engine.views` + `engine.state`), with FTS5 incrementally refreshed by `scripts/capture_tick.sh` and scheduled via `scripts/jobs/nightly.sh`.
+Status: **Historical stage design reference (directory layout and active scheduling are governed by [`../ARCHITECTURE_REDESIGN_DRAFT.md`](../ARCHITECTURE_REDESIGN_DRAFT.md) and [`../ROADMAP.md`](../ROADMAP.md)).** The active runtime lives under `02-spaces/state/` (`lever_secondbrain.views` + `lever_secondbrain.state`), with FTS5 incrementally refreshed by `scripts/capture_tick.sh` and scheduled via `scripts/jobs/nightly.sh`.
 
 This document defines the full design of SecondBrain v2 Phase 2 (`02-events-views/`). Sitting between the immutable verbatim evidence store (`01-memory/`) and long-term topic distillation (`03-cognition-knowledge/`), it served as the primary entry point for high-frequency daily queries.
 
@@ -55,7 +55,7 @@ Agents connected to SecondBrain follow natural-language auto-triggering (see [`.
 | Reconstructing a full discussion scene | Query Layer `01` by `session` | Pull paired `user` + `assistant` (plus `record` on demand) |
 
 Synchronized deliverables in this batch:
-- `engine.query.cli` subcommands `date`, `search`, `session`, and `sessions` support `--role` filtering (`user`, `assistant`, `record`, `note`, `all`, or comma-separated combinations).
+- `lever_secondbrain.query.cli` subcommands `date`, `search`, `session`, and `sessions` support `--role` filtering (`user`, `assistant`, `record`, `note`, `all`, or comma-separated combinations).
 - The routing and role-filtering instructions above are written into `skills/secondbrain/SKILL.md` and `skills/secondbrain-memory/SKILL.md`.
 
 ## 5. Update Cadence & Cost Control
@@ -65,9 +65,9 @@ Synchronized deliverables in this batch:
 
 ## 6. Fact & State Runtime: Retrieval, Unified Query, and Incremental Hindsight
 
-The converged runtime module is `engine.state` under `02-spaces/state/`, which never modifies `01-memory/`.
+The converged runtime module is `lever_secondbrain.state` under `02-spaces/state/`, which never modifies `01-memory/`.
 
-- **Local FTS5/BM25 retrieval**: `python3 -m engine.state.cli index|search` maintains `.runtime/state/fts5.sqlite`, supporting character-spaced CJK indexing, mtime/size incremental updates, and date/role/source filters.
-- **Unified query entry point**: `python3 -m engine.state.cli query QUERY [--mode auto|fts|hindsight|hybrid] [--limit N]` (default `auto`). `auto` mode probes local Hindsight with a 1-second timeout (a physical latency budget for interactive queries), routes verbatim quotes, filenames, IDs, and dates to FTS5, and routes semantic or timeline questions to Hindsight; when Hindsight is unreachable or errors, it falls back seamlessly to FTS5 and sets `fallback_used` and `fallback_reason` in the output. JSON output includes `mode_requested`, `engine_used`, fallback details, and `results`. Hindsight hits map back to the original `source`, `date`, `chunk`, and `coordinate` via `document_id` and chunk metadata; `hybrid` queries both engines and deduplicates/merges by coordinate.
+- **Local FTS5/BM25 retrieval**: `python3 -m lever_secondbrain.state.cli index|search` maintains `.runtime/state/fts5.sqlite`, supporting character-spaced CJK indexing, mtime/size incremental updates, and date/role/source filters.
+- **Unified query entry point**: `python3 -m lever_secondbrain.state.cli query QUERY [--mode auto|fts|hindsight|hybrid] [--limit N]` (default `auto`). `auto` mode probes local Hindsight with a 1-second timeout (a physical latency budget for interactive queries), routes verbatim quotes, filenames, IDs, and dates to FTS5, and routes semantic or timeline questions to Hindsight; when Hindsight is unreachable or errors, it falls back seamlessly to FTS5 and sets `fallback_used` and `fallback_reason` in the output. JSON output includes `mode_requested`, `engine_used`, fallback details, and `results`. Hindsight hits map back to the original `source`, `date`, `chunk`, and `coordinate` via `document_id` and chunk metadata; `hybrid` queries both engines and deduplicates/merges by coordinate.
 - **Incremental Hindsight sync**: `sync-hindsight` persists per-chunk SHA-256 cursors and top-level `chunk_chars` in `.runtime/state/hindsight_cursor.json`. Appends and localized edits send only added or hash-changed chunks, keeping `document_id` as the chunk index with `update_mode=replace`; when a file shrinks, trailing documents are removed via local Hindsight `DELETE /v1/default/banks/{bank}/documents/{document_id}`, with unsupported or failed deletions recorded in `pending_cleanup` for retry on the next run. Legacy size/mtime cursors migrate conservatively (unchanged fully synced files backfill hashes locally without resending; unchanged partially synced files resume from the synced prefix; changed legacy files resend from chunk 0 under the old prefix logic and then switch to hash cursors). When `--chunk-chars` is omitted, the recorded value is reused; for legacy cursors, inference succeeds only if a single candidate matches `chunks_total` across all unchanged files, otherwise `chunk_chars_mismatch` is reported and live sending is refused (`--dry-run` only reports). An explicit `--chunk-chars` is always respected, reports `chunk_chars_changed` when it differs from the cursor, and writes back the actual value after a successful sync.
-- **Skill routing**: Both skills invoke `python3 -m engine.state.cli query` for general retrieval and recall, while retaining `engine.query.cli` for exact date, session, coordinate, and role-filtered lookups.
+- **Skill routing**: Both skills invoke `python3 -m lever_secondbrain.state.cli query` for general retrieval and recall, while retaining `lever_secondbrain.query.cli` for exact date, session, coordinate, and role-filtered lookups.

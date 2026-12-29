@@ -1,0 +1,21 @@
+# Minimal Caddy v2 reverse proxy for SecondBrain Mode B2b (TLS 443 entrypoint).
+# Replace hub.example.invalid with your own domain and adjust the upstream target
+# (127.0.0.1:18765 for frp/SSH tunnel, or your hub's WireGuard IP:8765).
+
+hub.example.invalid {
+    encode zstd gzip
+
+    @allowed {
+        path /mcp /health /v1/*
+    }
+
+    handle @allowed {
+        reverse_proxy 127.0.0.1:18765 {
+            flush_interval -1
+        }
+    }
+
+    handle {
+        respond 404
+    }
+}

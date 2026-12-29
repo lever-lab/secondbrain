@@ -1,0 +1,19 @@
+# Copy to .runtime/hub.toml on each machine (gitignored) and edit.
+# Priority: CLI flags > environment variables > .runtime/hub.toml > defaults.
+# Environment overrides: SECONDBRAIN_HUB_URL, SECONDBRAIN_READ_TOKEN,
+# SECONDBRAIN_INGEST_TOKEN, SECONDBRAIN_MACHINE_ID.
+# Never commit a real token.
+
+[hub]
+# Base URL of the primary hub read/ingest API, reached only over an encrypted
+# channel (HTTPS reverse proxy, WireGuard, or SSH tunnel to 127.0.0.1).
+hub_url = "https://hub.example.invalid"
+
+# Read-only token for queries (engine.query.cli --remote).
+read_token = "<read-token>"
+
+# Separate write token for POST /v1/ingest. Keep it off read-only clients.
+ingest_token = "<ingest-token>"
+
+# Stable identifier of this machine, recorded on every captured entry.
+machine_id = "edge-example"

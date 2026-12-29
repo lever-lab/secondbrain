@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Example launchd agent for the 2-minute capture tick.
+  Replace every __PLACEHOLDER__ with a local absolute path before copying to
+  ~/Library/LaunchAgents/. Keep real personal paths out of this tracked template.
+  If launchd cannot open log files on an external volume, point the log paths to
+  a directory on the internal disk (for example ~/Library/Logs/<name>/).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.secondbrain-v2-capture</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO_ROOT__/scripts/capture_tick.sh</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__REPO_ROOT__</string>
+
+  <key>StartInterval</key>
+  <integer>120</integer>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/launchd.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/launchd.err.log</string>
+</dict>
+</plist>

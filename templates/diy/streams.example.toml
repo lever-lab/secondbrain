@@ -1,0 +1,21 @@
+# Example local DIY streams declaration.
+# Copy to: vault/01-memory/streams.toml
+#
+# Built-in core streams (dialogue, note, writing, reference) are already registered
+# in engine/paths.toml. Declare personal DIY streams below without touching core code.
+
+[streams]
+# Shorthand: stream key -> folder under vault/01-memory/
+bookmarks = "bookmarks"
+
+[streams.health]
+dir = "health"
+default_role = "record"
+
+[streams.reading]
+dir = "reading"
+default_role = "import"
+
+[streams.media_index]
+dir = "media-index"
+default_role = "record"

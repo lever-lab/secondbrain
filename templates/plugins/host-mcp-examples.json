@@ -1,0 +1,198 @@
+{
+  "_comment": "Replace <SECONDBRAIN_REPO> with the absolute path to your local live SecondBrain checkout. Pure Python 3.9+ stdlib only.",
+  "dsh": {
+    "mcpServers": {
+      "secondbrain": {
+        "command": "python3",
+        "args": [
+          "-m",
+          "engine.mcp.server",
+          "--root",
+          "<SECONDBRAIN_REPO>",
+          "--caller",
+          "dsh"
+        ],
+        "cwd": "<SECONDBRAIN_REPO>",
+        "env": {
+          "SB_REPO_ROOT": "<SECONDBRAIN_REPO>",
+          "SB_CALLER": "dsh"
+        }
+      }
+    }
+  },
+  "codex": {
+    "mcp_servers": {
+      "secondbrain": {
+        "command": "python3",
+        "args": [
+          "-m",
+          "engine.mcp.server",
+          "--root",
+          "<SECONDBRAIN_REPO>",
+          "--caller",
+          "codex"
+        ],
+        "cwd": "<SECONDBRAIN_REPO>",
+        "env": {
+          "SB_REPO_ROOT": "<SECONDBRAIN_REPO>",
+          "SB_CALLER": "codex"
+        }
+      }
+    }
+  },
+  "claude_code": {
+    "mcpServers": {
+      "secondbrain": {
+        "command": "python3",
+        "args": [
+          "-m",
+          "engine.mcp.server",
+          "--root",
+          "<SECONDBRAIN_REPO>",
+          "--caller",
+          "claude-code"
+        ],
+        "cwd": "<SECONDBRAIN_REPO>",
+        "env": {
+          "SB_REPO_ROOT": "<SECONDBRAIN_REPO>",
+          "SB_CALLER": "claude-code"
+        }
+      }
+    }
+  },
+  "cursor": {
+    "mcpServers": {
+      "secondbrain": {
+        "command": "python3",
+        "args": [
+          "-m",
+          "engine.mcp.server",
+          "--root",
+          "<SECONDBRAIN_REPO>",
+          "--caller",
+          "cursor"
+        ],
+        "cwd": "<SECONDBRAIN_REPO>",
+        "env": {
+          "SB_REPO_ROOT": "<SECONDBRAIN_REPO>",
+          "SB_CALLER": "cursor"
+        }
+      }
+    }
+  },
+  "workbuddy": {
+    "_note": "On Windows, WorkBuddy bundles Python 3.13 with SQLite FTS5 at %USERPROFILE%\\.workbuddy\\binaries\\python\\versions\\<ver>\\python.exe; set command to that python.exe or system python/python3.",
+    "mcpServers": {
+      "secondbrain": {
+        "type": "stdio",
+        "command": "python3",
+        "args": [
+          "-m",
+          "engine.mcp.server",
+          "--root",
+          "<SECONDBRAIN_REPO>",
+          "--caller",
+          "workbuddy"
+        ],
+        "cwd": "<SECONDBRAIN_REPO>",
+        "env": {
+          "SB_REPO_ROOT": "<SECONDBRAIN_REPO>",
+          "SB_CALLER": "workbuddy"
+        },
+        "disabled": false
+      }
+    }
+  },
+  "qwen": {
+    "_note": "Qwen Code (~/.qwen/settings.json): merges under mcpServers without touching existing servers.",
+    "mcpServers": {
+      "secondbrain": {
+        "command": "python3",
+        "args": [
+          "-m",
+          "engine.mcp.server",
+          "--root",
+          "<SECONDBRAIN_REPO>",
+          "--caller",
+          "qwen"
+        ],
+        "cwd": "<SECONDBRAIN_REPO>",
+        "env": {
+          "SB_REPO_ROOT": "<SECONDBRAIN_REPO>",
+          "SB_CALLER": "qwen"
+        }
+      }
+    }
+  },
+  "mcp_over_ssh": {
+    "_note": "Mode B1 (LAN / private WireGuard / Headscale / SSH bastion): stdio MCP-over-SSH directly into the single primary hub. On Windows WorkBuddy, set command to C:\\Windows\\System32\\OpenSSH\\ssh.exe (or ssh) with type='stdio' and disabled=false, and configure <hub-ssh-alias> in ~/.ssh/config with key-only auth and BatchMode=yes.",
+    "mcpServers": {
+      "secondbrain": {
+        "type": "stdio",
+        "command": "ssh",
+        "args": [
+          "-T",
+          "-o",
+          "BatchMode=yes",
+          "-o",
+          "ServerAliveInterval=30",
+          "<hub-ssh-alias>",
+          "python3 -m engine.mcp.server --root <HUB_SECONDBRAIN_REPO> --caller edge-ssh"
+        ],
+        "disabled": false
+      }
+    }
+  },
+  "mcp_remote_https": {
+    "_note": "Mode B2b (strict HTTPS-only outbound 443 via self-hosted TLS reverse proxy): runs engine.mcp.server --remote locally on the edge machine with zero local vault required. Omit SECONDBRAIN_INGEST_TOKEN on read-only edge machines (or configure .runtime/hub.toml instead of inline env).",
+    "mcpServers": {
+      "secondbrain": {
+        "type": "stdio",
+        "command": "python3",
+        "args": [
+          "-m",
+          "engine.mcp.server",
+          "--remote",
+          "--hub-url",
+          "https://hub.example.invalid",
+          "--caller",
+          "workbuddy"
+        ],
+        "cwd": "<SECONDBRAIN_REPO>",
+        "env": {
+          "SECONDBRAIN_HUB_URL": "https://hub.example.invalid",
+          "SECONDBRAIN_READ_TOKEN": "<read-token>",
+          "SB_CALLER": "workbuddy"
+        },
+        "disabled": false
+      }
+    }
+  },
+  "mcp_streamable_http_readonly": {
+    "_note": "Mode B2b (zero-Python, zero-clone, zero-VPN native Remote MCP via stateless Streamable HTTP POST /mcp): read-only edge configuration using read_token only.",
+    "mcpServers": {
+      "secondbrain": {
+        "type": "streamable-http",
+        "url": "https://hub.example.invalid/mcp",
+        "headers": {
+          "Authorization": "Bearer <read-token>",
+          "X-SecondBrain-Caller": "edge-readonly"
+        }
+      }
+    }
+  },
+  "mcp_streamable_http_readwrite": {
+    "_note": "Mode B2b native Remote MCP with optional two-way-door fast-channel sb_capture enabled: requires the hub started with --enable-ingest and a distinct X-SecondBrain-Ingest-Token.",
+    "mcpServers": {
+      "secondbrain": {
+        "type": "streamable-http",
+        "url": "https://hub.example.invalid/mcp",
+        "headers": {
+          "Authorization": "Bearer <read-token>",
+          "X-SecondBrain-Ingest-Token": "<ingest-token>",
+          "X-SecondBrain-Caller": "edge-rw"
+        }
+      }
+    }
+  }
+}

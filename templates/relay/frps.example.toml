@@ -1,0 +1,19 @@
+# Minimal frps (v0.52+) server config for a self-hosted relay VPS (Mode B2b).
+# Keep proxyBindAddr on 127.0.0.1 so only the local TLS reverse proxy (Caddy/Nginx)
+# can reach the tunneled hub API port; never expose the raw proxy port publicly.
+
+bindAddr = "0.0.0.0"
+bindPort = 7000
+
+# Bind forwarded hub proxy sockets strictly on relay loopback.
+proxyBindAddr = "127.0.0.1"
+
+auth.method = "token"
+auth.token = "<frp-shared-token>"
+
+transport.tls.force = true
+
+# Restrict forwarded ports to the dedicated SecondBrain loopback upstream port.
+allowPorts = [
+  { single = 18765 }
+]

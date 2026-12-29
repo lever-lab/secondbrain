@@ -1,0 +1,43 @@
+# SecondBrain
+
+> Local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty microkernel — pure Python 3.9+ standard library (zero third-party runtime dependencies, zero required LLM API keys) with a 3-channel MCP server (local `stdio`, `--remote` HTTPS proxy, and stateless Streamable HTTP `POST /mcp`).
+
+## Core Invariants
+
+- **Three-plane vault geometry (`vault/`, gitignored):** read-only `00-principles/` control plane, append-only `01-memory/` (`sb-mem-v2` Markdown + exact `rel_path#entry_id` coordinates + prefix SHA-256 tamper-evident chain), and recomputable `02-spaces/` (`state/`, `cognition/`, `safeguards/`, plus optional `assets/`/`knowledge/`/`leverage/`).
+- **Code-enforced write separation:** AI cognition writes are locked to `authority: auto` and can never overwrite human `confirmed`/`verified` pages; `ai-stop` markers and protected zones are hard-blocked across all readers and indexes.
+- **Deterministic core x agent semantic expansion:** dual SQLite FTS5 indexes with CJK 2-gram fallback and human-voice (`user`/`note`) anti-dilution, paired with calling-agent synonym expansion via `sb_recall(queries=[...])`.
+
+## Five Semantic MCP Primitives
+
+- `sb_brief` (read-only): compact startup orientation (live preferences, pinned brief, dynamic capability manifest, optional domain/topic slice).
+- `sb_recall` (read-only): partitioned multi-layer retrieval across `00-principles/`, `02-spaces/`, and `01-memory/` with multi-query merge (`queries=[...]`), role/date/stream filters, and adjacent context windows.
+- `sb_preflight` (read-only): pre-action guardrail check across safeguards checklist, review ledger, and personal principles.
+- `sb_trace` (read-only): verbatim traceback by `session`, `range`, `date`, `get` (`rel_path#entry_id`), or `timeline`.
+- `sb_capture` (controlled fast-channel write only): records two-way-door `thought` or `pref` entries; rejects one-way-door mutations.
+
+## One-Sentence AI Onboarding & Deterministic CLI
+
+- Repo: `https://github.com/lever-lab/secondbrain.git` (no-git zip: `https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip`)
+- Bootstrap skeleton & diagnostics: `python3 -m engine.runtime.init --json`
+- Read-only local log discovery: `python3 -m engine.runtime.init --discover-summary --json`
+- Isolated sandbox demo (zero writes to `vault/`): `python3 -m engine.runtime.init --demo --json`
+- Lossless redacted MCP config merge: `python3 -m engine.runtime.init --install-mcp <host> --dry-run` -> `--apply`
+- Built-in 2-minute background capture scheduler: `python3 -m engine.runtime.init --install-scheduler --dry-run` -> `--apply`
+
+## Core Documentation (English Primary)
+
+- [README](https://github.com/lever-lab/secondbrain/blob/main/README.md): Project overview, retrieval design, comparison table, adapter matrix, and 10k/100k zero-LLM benchmarks
+- [AI-Assisted Onboarding Guide](https://github.com/lever-lab/secondbrain/blob/main/docs/AGENT_ONBOARDING.md): Deterministic single-confirmation bootstrap protocol for coding agents
+- [User Manual & Advanced Playbook](https://github.com/lever-lab/secondbrain/blob/main/docs/USER_MANUAL.md): Four-layer auto-read, 5 MCP primitives, 3-tier write matrix, and 8 Day-2 playbooks
+- [Architecture Specification](https://github.com/lever-lab/secondbrain/blob/main/docs/ARCHITECTURE_REDESIGN_DRAFT.md): Two-layer + control-plane geometry, 8-tier concept boundaries, and hard invariants
+- [Core Interface Map](https://github.com/lever-lab/secondbrain/blob/main/docs/INTERFACES.md): Machine-readable CLI, MCP, HTTP, and periodic job contracts
+- [Adapter & DIY Guide](https://github.com/lever-lab/secondbrain/blob/main/docs/ADAPTER_AND_DIY_GUIDE.md): `sb-mem-v2` format, `streams.toml`, 3-tier zero-core-edit DIY interfaces, and `check-adapter`
+- [Deployment & Relay Guide](https://github.com/lever-lab/secondbrain/blob/main/docs/DEPLOYMENT.md): Single-machine, SSH, TLS 443 `POST /mcp` relay, work-PC isolation, and host migration
+- [Public Engineering Roadmap](https://github.com/lever-lab/secondbrain/blob/main/docs/ROADMAP.md): Three golden loops, `v0.1.0` baseline, explicit non-goals, and `v0.2+` directions
+- [Documentation Hub](https://github.com/lever-lab/secondbrain/blob/main/docs/README.md): Scenario routing table and full index of all module specs & ADRs
+- [Security & Privacy Model](https://github.com/lever-lab/secondbrain/blob/main/SECURITY.md): Threat model, local loopback guardrails, custom PII rules, and vulnerability reporting
+- [Contributing & Governance](https://github.com/lever-lab/secondbrain/blob/main/CONTRIBUTING.md): Microkernel x open satellite ecosystem policy and PR acceptance gates
+- [Changelog](https://github.com/lever-lab/secondbrain/blob/main/CHANGELOG.md): Release history
+
+All repository documentation ships with 1:1 Simplified Chinese (`zh-CN`) companion editions (`README.zh-CN.md` and `docs/zh-CN/`).

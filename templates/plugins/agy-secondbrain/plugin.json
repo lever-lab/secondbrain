@@ -1,0 +1,11 @@
+{
+  "name": "secondbrain",
+  "version": "0.1.0",
+  "description": "Zero-dependency SecondBrain plugin bundle: on-demand skills, pure-stdlib stdio MCP server, and strictly read-only SessionStart orientation hook.",
+  "skills": [
+    "<SECONDBRAIN_REPO>/skills/secondbrain",
+    "<SECONDBRAIN_REPO>/skills/secondbrain-memory"
+  ],
+  "mcpServers": "./mcp_config.json",
+  "hooks": "./hooks.json"
+}

@@ -1,0 +1,17 @@
+# SecondBrain Ownership & Governance Boundaries
+# Sovereign Microkernel (Open Source, Not Open Feature Contribution — Author-Owned Core):
+*                                     @lever-lab/maintainers
+/engine/runtime/                      @lever-lab/maintainers
+/engine/capture/                      @lever-lab/maintainers
+/engine/recall/                       @lever-lab/maintainers
+/engine/mcp/                          @lever-lab/maintainers
+/engine/query/                        @lever-lab/maintainers
+/engine/state/                        @lever-lab/maintainers
+/engine/safeguards/                   @lever-lab/maintainers
+/engine/backup/                       @lever-lab/maintainers
+/LICENSE                              @lever-lab/maintainers
+/SECURITY.md                          @lever-lab/maintainers
+/CONTRIBUTING.md                      @lever-lab/maintainers
+
+# Note: Long-tail peripheral adapters live in external satellite repos (secondbrain-adapter-*)
+# rather than inside this core repository.

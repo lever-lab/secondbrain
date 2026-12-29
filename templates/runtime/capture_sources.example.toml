@@ -1,0 +1,40 @@
+# Copy to .runtime/capture_sources.toml (gitignored) and edit.
+# Used by: python3 -m engine.capture.cli tick [--config PATH] [--json] [--no-cursor]
+# Relative src paths resolve against the repository root; ~ is expanded.
+# Never commit real personal paths or secrets.
+
+# Optional machine identifier recorded on captured entries.
+machine_id = "example-machine"
+
+[[source]]
+adapter = "codex"
+src = "~/.codex/sessions"
+sink = "local"          # optional: local (default), outbox, or remote
+source = "codex"        # optional source label override
+# stale_after_hours = 72  # optional per-source inactivity warning threshold
+
+# [[source]]
+# adapter = "dsh"
+# src = "~/dsh/sessions"
+# sink = "local"
+
+# Legacy sb-day-1/sb-row daily archives (for example archived bot dialogues).
+# Ids match the one-time migrate_v1 conversion, so migrated rows are not duplicated.
+# Optional filters via .runtime/capture_tick.env: SB_SBDAY1_SOURCE_PREFIX, SB_SBDAY1_ROLES.
+# [[source]]
+# adapter = "sb_day1"
+# src = "~/legacy-archive/dialogues"
+# sink = "local"
+
+# Apple Notes read-only snapshot-diff sync (macOS Notes.app via osascript, or JSON fixture).
+# Password-protected notes, Recently Deleted, protected folders, and ai-stop notes are always skipped.
+# [[source]]
+# adapter = "apple_notes"
+# src = "apple-notes://local"
+# sink = "local"
+# source = "apple-notes"
+# interval_seconds = 600
+# exclude_folders = ["Work Archive", "Scratch"]
+# include_folders = []
+# since_days = 30
+# osascript_timeout = 60

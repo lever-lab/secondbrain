@@ -1,0 +1,26 @@
+# Pure-stdlib offline-capable cleanroom verification image for SecondBrain.
+# Zero pip installs; runs the full 6-host + empty-demo + Remote/Streamable HTTP E2E matrix.
+#
+# Build & run from the repository root:
+#   docker build -f templates/ci/Dockerfile.cleanroom -t secondbrain-cleanroom .
+#   docker run --rm --network none secondbrain-cleanroom
+
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONUTF8=1 \
+    HOME=/tmp/cleanroom-home
+
+WORKDIR /workspace/secondbrain
+
+COPY engine/ ./engine/
+COPY scripts/ ./scripts/
+COPY templates/ ./templates/
+COPY skills/ ./skills/
+COPY docs/ ./docs/
+COPY README.md README.zh-CN.md AGENTS.md LICENSE SECURITY.md CONTRIBUTING.md pyproject.toml ./
+
+RUN mkdir -p /tmp/cleanroom-home
+
+CMD ["python3", "scripts/cleanroom_e2e.py", "--json"]

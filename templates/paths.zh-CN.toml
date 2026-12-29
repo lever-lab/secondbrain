@@ -1,0 +1,39 @@
+# Chinese private vault layout. Copy to .runtime/paths.local.toml (gitignored)
+# to keep an existing Chinese vault working with the English-default engine.
+# Paths are relative to the repository root.
+
+[text]
+vault = "vault"
+templates = "templates/vault"
+principles_layer = "vault/00-原则层"
+principles = "vault/00-原则层/00-个人总原则.md"
+agent_rules = "vault/00-原则层/00-Agent总规则.md"
+principle_books = "vault/00-原则层/细分原则"
+memory = "vault/01-记忆层"
+spaces = "vault/02-上层空间"
+state = "vault/02-上层空间/事实与状态"
+cognition = "vault/02-上层空间/个人认知"
+knowledge = "vault/02-上层空间/领域知识"
+safeguards = "vault/02-上层空间/防呆与复盘"
+leverage = "vault/02-上层空间/杠杆与产出"
+assets = "vault/02-上层空间/资产与资料"
+views = "vault/02-上层空间/事实与状态"
+changelog = "vault/演进日志.md"
+
+[runtime]
+root = ".runtime"
+cursors = ".runtime/cursors"
+logs = ".runtime/logs"
+cache = ".runtime/cache"
+state = ".runtime/state"
+
+# Four core text & index streams (consolidated; former [substores] merged here).
+# Declare optional objective streams (e.g. health/device/schedule) in vault/01-记忆层/streams.toml.
+[streams]
+dialogue = "对话"
+note = "随手记"
+writing = "文章与日记"
+reference = "资料与索引"
+
+[attachments]
+dir = "附件"

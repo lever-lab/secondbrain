@@ -1,0 +1,43 @@
+# Path contract. Scripts read paths from here; never hardcode machine paths.
+# All paths are relative to the repository root.
+# A local gitignored .runtime/paths.local.toml overrides any key below
+# (see templates/paths.zh-CN.toml for a Chinese private vault layout).
+
+[text]
+vault = "vault"
+templates = "templates/vault"
+principles_layer = "vault/00-principles"
+principles = "vault/00-principles/00-personal-principles.md"
+agent_rules = "vault/00-principles/00-agent-rules.md"
+principle_books = "vault/00-principles/sub-principles"
+memory = "vault/01-memory"
+spaces = "vault/02-spaces"
+state = "vault/02-spaces/state"
+cognition = "vault/02-spaces/cognition"
+knowledge = "vault/02-spaces/knowledge"
+safeguards = "vault/02-spaces/safeguards"
+leverage = "vault/02-spaces/leverage"
+assets = "vault/02-spaces/assets"
+# Legacy key kept as an alias for the state space.
+views = "vault/02-spaces/state"
+changelog = "vault/evolution-log.md"
+
+[runtime]
+root = ".runtime"
+cursors = ".runtime/cursors"
+logs = ".runtime/logs"
+cache = ".runtime/cache"
+state = ".runtime/state"
+
+# Four core text & index streams (relative to memory).
+# Consolidates the former [streams] and [substores] sections into one source of truth.
+# On-demand objective streams (health, device, schedule, finance, etc.) are declared
+# in local vault/01-memory/streams.toml.
+[streams]
+dialogue = "dialogue"
+note = "notes"
+writing = "writings"
+reference = "references"
+
+[attachments]
+dir = "attachments"

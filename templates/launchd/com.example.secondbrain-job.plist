@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template for a locked, idempotent SecondBrain background job.
+  Do NOT install from this repository directly. Replace every __PLACEHOLDER__
+  with a local absolute path/value, copy it to ~/Library/LaunchAgents/ on the
+  target machine, and load it there. scripts/run_locked_job.sh delegates to
+  engine.runtime.jobs, which takes an exclusive flock so overlapping launchd
+  firings skip cleanly instead of re-entering, detects stale lock metadata, and
+  records status in .runtime/state/jobs_status.json.
+  __TASK_NAME__ must be a simple identifier; __SCRIPT__ must be an existing
+  local script under the repository (for example scripts/capture_tick.sh).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.secondbrain-job-__TASK_NAME__</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO_ROOT__/scripts/run_locked_job.sh</string>
+    <string>__TASK_NAME__</string>
+    <string>--</string>
+    <string>/bin/bash</string>
+    <string>__REPO_ROOT__/__SCRIPT__</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__REPO_ROOT__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SB_JOB_TASK</key>
+    <string>__TASK_NAME__</string>
+  </dict>
+
+  <key>StartInterval</key>
+  <integer>3600</integer>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/launchd-__TASK_NAME__.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/launchd-__TASK_NAME__.err.log</string>
+</dict>
+</plist>

@@ -1,0 +1,31 @@
+# Copy to `.runtime/backup.toml` (gitignored, chmod 600) and fill machine-local paths.
+# Automated daily backups read ONLY `recipient_file` (public key); private keys stay
+# offline / internal-disk only and are passed explicitly during `verify` restore drills.
+
+[backup]
+age_bin = "/path/to/age"
+# Optional: omit or leave empty to auto-detect zstd / fall back to gzip
+zstd_bin = "/path/to/zstd"
+compression = "auto"  # auto | zstd | gzip | none
+recipient_file = "/path/to/secondbrain-backup/recipient.txt"
+local_dir = "/path/to/Backups/secondbrain-v2-encrypted"
+snapshot_prefix = "secondbrain-v2"
+# Optional mount guard (aborts if an external volume is disconnected)
+require_mount = "/path/to/external-volume"
+# Optional temp parent for staging & restore verification (avoid small root disks)
+tmp_parent = "/path/to/Temp"
+excludes = [".obsidian", ".DS_Store", "*.tmp", "*.swp"]
+
+[retention]
+daily = 7
+weekly = 4
+monthly = 6
+
+[remote]
+enabled = false
+# Example rrsync-restricted NAS target (RFC 5737 placeholder IP)
+target = "backup-user@192.0.2.10"
+remote_dir = "./encrypted-v2"
+ssh_args = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-i", "~/.ssh/id_backup_nas", "-o", "IdentitiesOnly=yes"]
+verify_remote = true
+delete_remote = true

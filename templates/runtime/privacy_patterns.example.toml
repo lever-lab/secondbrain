@@ -1,0 +1,27 @@
+# Optional user-defined PII redaction rules for SecondBrain (local only).
+# Copy this file to `.runtime/privacy_patterns.local.toml` (gitignored) to add
+# domain-specific sensitive identifiers (for example legal case numbers, HR IDs,
+# financial account IDs, or healthcare record IDs) without modifying tracked code.
+#
+# Rules defined here automatically apply to:
+# - `engine.runtime.privacy.redact()` and `sensitive_kinds()` (outflow redaction)
+# - `engine.assets` admission checks (when `block_asset_admission = true`, default)
+# - `markdown_archive` batch imports (when `block_markdown_archive = true`, default)
+#
+# Never commit `.runtime/privacy_patterns.local.toml` or real personal identifiers.
+
+# Example 1: Domain case or record identifier
+# [[pattern]]
+# kind = "custom_case_id"
+# regex = "(?:case[_-]?id|docket)\\s*[:#]?\\s*[A-Za-z0-9-]{3,}"
+# ignore_case = true
+# block_asset_admission = true
+# block_markdown_archive = true
+
+# Example 2: Internal account or client reference
+# [[pattern]]
+# kind = "client_ref"
+# regex = "(?:client[_-]?ref|acct[_-]?no)\\s*[:#]?\\s*[A-Za-z0-9-]{4,}"
+# ignore_case = true
+# block_asset_admission = true
+# block_markdown_archive = true

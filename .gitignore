@@ -1,0 +1,29 @@
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+._*
+.env
+.env*
+*.pem
+*.key
+*.log
+*.jsonl
+!templates/diy/*.jsonl
+*.age
+tmp/
+temp/
+Temp/
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+
+# Personal vault layer: local only, never committed to the open-source repository
+/vault/
+
+# Runtime state: local cursors, locks, indexes, and logs, never tracked in Git
+/.runtime/
+
+# Local Obsidian UI state, not part of the repository
+.obsidian/

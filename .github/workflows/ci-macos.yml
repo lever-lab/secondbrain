@@ -1,0 +1,39 @@
+name: CI (macOS Manual)
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-macos:
+    name: macOS 15 / Python 3.12
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Verify Python & SQLite FTS5
+        run: python -c "import sqlite3, sys; c = sqlite3.connect(':memory:'); c.execute('CREATE VIRTUAL TABLE t USING fts5(x)'); print(sys.version, 'FTS5 OK')"
+
+      - name: Run full unit test suite
+        run: python -m unittest discover -s engine/tests
+
+      - name: Run boundary & quota check
+        run: python engine/tests/check_boundaries.py
+
+      - name: Run dynamic release audit
+        run: python scripts/release_audit.py --json
+
+      - name: Run cleanroom end-to-end matrix
+        run: python scripts/cleanroom_e2e.py --json

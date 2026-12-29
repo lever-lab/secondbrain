@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 <SECONDBRAIN_REPO>/scripts/hook_session_start.py --root <SECONDBRAIN_REPO> --format json"
+          }
+        ]
+      }
+    ]
+  }
+}

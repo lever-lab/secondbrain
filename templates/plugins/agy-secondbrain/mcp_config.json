@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "secondbrain": {
+      "command": "python3",
+      "args": [
+        "-m",
+        "engine.mcp.server",
+        "--root",
+        "<SECONDBRAIN_REPO>",
+        "--caller",
+        "agy"
+      ],
+      "cwd": "<SECONDBRAIN_REPO>",
+      "env": {
+        "SB_REPO_ROOT": "<SECONDBRAIN_REPO>",
+        "SB_CALLER": "agy"
+      }
+    }
+  }
+}

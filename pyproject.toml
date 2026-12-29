@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "secondbrain-core"
+version = "0.1.0"
+description = "Local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty kernel with 3-channel MCP server (Python 3.9+ stdlib only)"
+readme = "README.md"
+license = { text = "AGPL-3.0-only" }
+requires-python = ">=3.9"
+dependencies = []
+keywords = ["second-brain", "mcp", "mcp-server", "personal-knowledge-management", "markdown", "local-first", "ai-memory", "privacy", "self-hosted", "zero-dependencies"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: GNU Affero General Public License v3",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Utilities",
+]
+
+[project.urls]
+Homepage = "https://github.com/lever-lab/secondbrain"
+Repository = "https://github.com/lever-lab/secondbrain.git"
+Documentation = "https://github.com/lever-lab/secondbrain/blob/main/docs/README.md"
+Changelog = "https://github.com/lever-lab/secondbrain/blob/main/CHANGELOG.md"
+Issues = "https://github.com/lever-lab/secondbrain/issues"
+
+[project.scripts]
+secondbrain-init = "engine.runtime.init:main"
+secondbrain-mcp = "engine.mcp.server:main"
+secondbrain-health = "engine.runtime.health:main"
+secondbrain-capture = "engine.capture.cli:main"
+secondbrain-recall = "engine.recall.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["engine*"]
+exclude = ["engine.tests*"]
+
+[tool.setuptools.package-data]
+engine = ["paths.toml"]

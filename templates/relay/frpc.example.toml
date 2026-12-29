@@ -1,0 +1,17 @@
+# Minimal frpc (v0.52+) client config running on the single primary hub machine (Mode B2b).
+# Forwards the hub's loopback engine.query.server (127.0.0.1:8765) to relay loopback 127.0.0.1:18765.
+
+serverAddr = "relay.example.invalid"
+serverPort = 7000
+
+auth.method = "token"
+auth.token = "<frp-shared-token>"
+
+transport.tls.enable = true
+
+[[proxies]]
+name = "secondbrain-hub-api"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8765
+remotePort = 18765

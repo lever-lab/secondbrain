@@ -1,0 +1,3 @@
+{"timestamp": "2026-12-28T08:15:00+08:00", "kind": "note", "source": "cli-pipe", "role": "note", "entry_id": "diy-jsonl-001", "content": "Morning check-in: keep core memory append-only and verify every adapter with check-adapter."}
+{"timestamp": "2026-12-28T12:30:00+08:00", "kind": "reading", "source": "clipper", "role": "import", "entry_id": "diy-jsonl-002", "origin": "https://example.com/articles/plain-text-longevity", "content": "Plain Markdown files outlive proprietary apps and vector databases."}
+{"timestamp": "2026-12-28T18:45:00+08:00", "kind": "health", "source": "wearable-export", "role": "record", "entry_id": "diy-jsonl-003", "session": "daily-summary", "content": "Steps: 8420 | Sleep: 7h 35m | Resting HR: 58 bpm"}

@@ -1,0 +1,67 @@
+# Example routing and filtering rules for the `markdown_archive` batch importer.
+# Copy to a local gitignored path (for example `.runtime/markdown_archive_rules.toml`)
+# and pass via:
+#   python3 -m engine.capture.cli run markdown_archive --src <ARCHIVE_DIR> \
+#       --rules .runtime/markdown_archive_rules.toml --media-mount archive_audio --dry-run
+#
+# Note: keep TOML arrays single-line so Python 3.9/3.10 stdlib fallback parses cleanly.
+# Never commit real personal paths, names, or secrets.
+
+# Optional default source slug (overridden by CLI --source).
+source = "markdown-archive"
+
+# Optional media:// mount name for companion audio pointers (overridden by CLI --media-mount).
+# media_mount = "archive_audio"
+
+# Default target stream and role when no [[route]] matches (category="clip_or_ref" defaults
+# to stream="reference" and role="import").
+default_stream = "writing"
+default_role = "note"
+
+# Prefer an earlier date found in the title/filename over a later bulk-migration created_at.
+prefer_title_date = true
+
+# Skip files without any reliable date instead of fabricating today's date.
+skip_undated = true
+
+# Deduplicate exact normalized-whitespace bodies (keeping audio-backed or earlier entries).
+dedupe_exact = true
+
+# PII/secret categories blocked before ingestion.
+# Leave unset to keep the strict built-in default (blocks phone, id_number, bank_card,
+# secret, plus any custom patterns defined in `.runtime/privacy_patterns.local.toml`;
+# `secret` is always enforced and cannot be disabled).
+# pii_block_kinds = ["phone", "id_number", "bank_card", "secret"]
+
+# Optional path-based exclusions (normalized POSIX paths matched against archive root and notes root).
+skip_paths = ["Scratch/todo-temp.md"]
+skip_prefixes = ["Archive/Trash", "Drafts/Scratch"]
+skip_globs = ["**/scratch-*.md", "**/*.tmp.md"]
+
+# Ordered routing rules (first match wins).
+# Each [[route]] requires at least one of: match_exact, match_prefix, match_glob, match_category.
+# Set action = "skip" to exclude, or set stream (and optional role) to route.
+
+[[route]]
+match_prefix = ["Journal", "Essays"]
+stream = "writing"
+role = "note"
+
+[[route]]
+match_prefix = ["QuickNotes"]
+stream = "note"
+role = "note"
+
+[[route]]
+match_prefix = ["ReadingClips", "Bookmarks"]
+stream = "reference"
+role = "import"
+
+[[route]]
+match_category = ["clip_or_ref"]
+stream = "reference"
+role = "import"
+
+[[route]]
+match_glob = ["**/work-temp-*.md"]
+action = "skip"

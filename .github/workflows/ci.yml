@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python-version: "3.9"
+            install-age: false
+            label: Linux / Python 3.9
+          - os: ubuntu-latest
+            python-version: "3.12"
+            install-age: true
+            label: Linux / Python 3.12 (with age)
+          - os: windows-latest
+            python-version: "3.12"
+            install-age: false
+            label: Windows / Python 3.12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install age on Ubuntu (0-skip encrypted backup tests)
+        if: matrix.install-age
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+
+      - name: Verify Python & SQLite FTS5
+        run: python -c "import sqlite3, sys; c = sqlite3.connect(':memory:'); c.execute('CREATE VIRTUAL TABLE t USING fts5(x)'); print(sys.version, 'FTS5 OK')"
+
+      - name: Run full unit test suite
+        run: python -m unittest discover -s engine/tests
+
+      - name: Run boundary & quota check
+        run: python engine/tests/check_boundaries.py
+
+      - name: Run dynamic release audit
+        run: python scripts/release_audit.py --json
+
+      - name: Run cleanroom end-to-end matrix
+        run: python scripts/cleanroom_e2e.py --json
+
+  cleanroom-docker:
+    name: Linux / Offline Cleanroom Docker (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build offline cleanroom image
+        run: docker build -f templates/ci/Dockerfile.cleanroom -t secondbrain-cleanroom .
+
+      - name: Run cleanroom E2E matrix with network disabled
+        run: docker run --rm --network none secondbrain-cleanroom

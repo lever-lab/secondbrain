@@ -1,0 +1,32 @@
+# Copy to .runtime/assets_mounts.toml (gitignored) and customize for this machine.
+# Used by: python3 -m engine.assets.cli ...
+#
+# The vault stores only the lightweight Markdown asset registry with logical
+# asset://<mount>/<rel_path> pointers, never raw large artifacts or machine paths.
+#
+# Mount modes:
+#   managed  - Owned external asset library. `register --file` copies deliverables
+#              into <root>/<category>/<YYYY-MM-DD>__<safe_name> (never deletes the
+#              source file). `retire` safely moves retired managed files into
+#              <root>/_trash/YYYY-MM/<id>__<filename> for later manual review.
+#   readonly - In-place pointer to an existing external directory or Git repository.
+#              Use `register --uri asset://<mount>/<rel_path>` with zero duplication.
+#              `retire` only updates registry status and NEVER moves or deletes files.
+
+[mounts.library]
+type = "local_dir"
+mode = "managed"
+root = "~/SecondBrainAssets"
+description = "Unified external library for standalone AI-produced reports, dashboards, and guides"
+
+# [mounts.project_docs]
+# type = "local_dir"
+# mode = "readonly"
+# root = "~/Projects/example-repo/docs"
+# description = "In-place read-only mount for architecture docs owned by a Git repository"
+
+# [mounts.templates_repo]
+# type = "local_dir"
+# mode = "readonly"
+# root = "~/Projects/example-templates"
+# description = "In-place read-only mount for reusable templates and SOPs"

@@ -1,6 +1,0 @@
-[console_scripts]
-secondbrain-capture = lever_secondbrain.capture.cli:main
-secondbrain-health = lever_secondbrain.runtime.health:main
-secondbrain-init = lever_secondbrain.runtime.init:main
-secondbrain-mcp = lever_secondbrain.mcp.server:main
-secondbrain-recall = lever_secondbrain.recall.cli:main

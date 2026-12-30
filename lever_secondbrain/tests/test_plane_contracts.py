@@ -518,6 +518,33 @@ ephemeral = ["vault/01-memory", "vault/01-memory/dialogue"]
         _, coords = P.load_suppressed_entries(self.root)
         self.assertEqual(coords, frozenset(targets))
 
+    def test_suppressed_state_hash(self) -> None:
+        # Empty on disk and empty explicit tuple -> None
+        self.assertIsNone(P.suppressed_state_hash(self.root))
+        self.assertIsNone(P.suppressed_state_hash(suppressed=(frozenset(), frozenset())))
+
+        # Deterministic 12-char lowercase hex hash regardless of insertion order
+        h1 = P.suppressed_state_hash(suppressed=(frozenset({"b", "a"}), frozenset({"f.md#2", "f.md#1"})))
+        h2 = P.suppressed_state_hash(suppressed=(frozenset({"a", "b"}), frozenset({"f.md#1", "f.md#2"})))
+        self.assertIsNotNone(h1)
+        assert h1 is not None
+        self.assertEqual(len(h1), 12)
+        self.assertRegex(h1, r"^[0-9a-f]{12}$")
+        self.assertEqual(h1, h2)
+
+        # Distinguishes same token in ids vs coords
+        h_id = P.suppressed_state_hash(suppressed=(frozenset({"tok"}), frozenset()))
+        h_coord = P.suppressed_state_hash(suppressed=(frozenset(), frozenset({"tok"})))
+        self.assertNotEqual(h_id, h_coord)
+
+        # Reads from repo_root when suppressed is omitted
+        P.suppress_entry("dialogue/2026-12-30__agy.md#hash-1", "hash check", repo_root=self.root)
+        h_disk = P.suppressed_state_hash(self.root)
+        h_expected = P.suppressed_state_hash(
+            suppressed=(frozenset(), frozenset({"dialogue/2026-12-30__agy.md#hash-1"}))
+        )
+        self.assertEqual(h_disk, h_expected)
+
     def test_seal_and_gc_config_loaders_and_hub_preserved(self) -> None:
         # Absent hardening.toml -> SealConfig(mode="off", configured=False)
         absent_seal = CFG.load_seal_config(self.root)

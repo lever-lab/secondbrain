@@ -1707,7 +1707,7 @@ def unseal_and_transform(
     act_chmod = chmod_fn or os.chmod
     ig_initialized = IG.state_path(root).exists()
 
-    def _prepare_payload() -> tuple[bytes, bytes, str, str, bytes, str, bool]:
+    def _prepare_payload() -> tuple[bytes, Callable[[Optional[Path]], tuple[bytes, str]], str, bytes, str, bool]:
         if ig_initialized:
             iv = IG.verify_integrity(root, vault=vault, advance=False)
             if not iv.get("ok"):
@@ -1766,14 +1766,6 @@ def unseal_and_transform(
         marker_comment = f"<!-- sb-{action}ed | ts: {now_iso} -->"
 
         if action == "extract":
-            assert export_dir is not None and export_path_preview is not None
-            vdir = vault.resolve() if vault is not None else paths["vault"].resolve()
-            export_rel = (
-                export_path_preview.resolve(strict=False).relative_to(vdir).as_posix()
-                if _is_under(export_path_preview.resolve(strict=False), vdir)
-                else export_path_preview.name
-            )
-            tombstone_line = f"[extracted to {export_rel} | ts: {now_iso} | reason: {safe_reason}]"
             export_doc_lines = [
                 "---",
                 "schema: sb-curated-export-v1",
@@ -1793,22 +1785,38 @@ def unseal_and_transform(
                 export_doc_str += "\n"
             export_bytes = export_doc_str.encode("utf-8")
         else:
-            tombstone_line = f"[redacted | ts: {now_iso} | reason: {safe_reason}]"
             export_bytes = b""
 
-        new_block_bytes: list[bytes] = [block_raw_lines[0]]
-        if meta_line_raw is not None:
-            new_block_bytes.append(meta_line_raw)
-        new_block_bytes.append(marker_comment.encode("utf-8") + entry_eol)
-        new_block_bytes.append(tombstone_line.encode("utf-8") + entry_eol)
-        if end_idx < len(raw_lines):
-            new_block_bytes.append(entry_eol)
+        vdir = vault.resolve() if vault is not None else paths["vault"].resolve()
 
-        updated_bytes = b"".join(raw_lines[:start_idx]) + b"".join(new_block_bytes) + b"".join(raw_lines[end_idx:])
-        return orig_bytes, updated_bytes, tombstone_line, orig_state, export_bytes, orig_level, hard_active
+        def _build_updated_bytes(actual_export_path: Path | None) -> tuple[bytes, str]:
+            if action == "extract":
+                assert actual_export_path is not None
+                resolved_exp = actual_export_path.resolve(strict=False)
+                export_rel = (
+                    resolved_exp.relative_to(vdir).as_posix()
+                    if _is_under(resolved_exp, vdir)
+                    else actual_export_path.name
+                )
+                tombstone_line = f"[extracted to {export_rel} | ts: {now_iso} | reason: {safe_reason}]"
+            else:
+                tombstone_line = f"[redacted | ts: {now_iso} | reason: {safe_reason}]"
+
+            new_block_bytes: list[bytes] = [block_raw_lines[0]]
+            if meta_line_raw is not None:
+                new_block_bytes.append(meta_line_raw)
+            new_block_bytes.append(marker_comment.encode("utf-8") + entry_eol)
+            new_block_bytes.append(tombstone_line.encode("utf-8") + entry_eol)
+            if end_idx < len(raw_lines):
+                new_block_bytes.append(entry_eol)
+
+            updated_bytes = b"".join(raw_lines[:start_idx]) + b"".join(new_block_bytes) + b"".join(raw_lines[end_idx:])
+            return updated_bytes, tombstone_line
+
+        return orig_bytes, _build_updated_bytes, orig_state, export_bytes, orig_level, hard_active
 
     if dry_run:
-        _orig_b, _upd_b, _tomb, orig_state, _exp_b, _orig_lvl, hard_active = _prepare_payload()
+        _orig_b, _build_upd, orig_state, _exp_b, _orig_lvl, hard_active = _prepare_payload()
         priv_ok = privileged_fn() if privileged_fn is not None else is_privileged(platform_name=plat)
         return {
             "ok": True,
@@ -1835,9 +1843,10 @@ def unseal_and_transform(
     capture_lock_path = lock_dir / f"capture-{lock_key}.lock"
 
     with file_lock(capture_lock_path):
-        orig_bytes, updated_bytes, tombstone_line, orig_state, export_bytes, orig_level, _hard = _prepare_payload()
+        orig_bytes, build_updated_bytes, orig_state, export_bytes, orig_level, _hard = _prepare_payload()
 
         created_export_path: Path | None = None
+        tombstone_line = ""
         source_replaced = False
         reseal_report: dict[str, Any] | None = None
         primary_exc: BaseException | None = None
@@ -1871,6 +1880,7 @@ def unseal_and_transform(
                     vault=vault,
                 )
 
+            updated_bytes, tombstone_line = build_updated_bytes(created_export_path)
             _atomic_write_bytes(resolved_target, updated_bytes)
             source_replaced = True
 

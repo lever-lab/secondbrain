@@ -1135,6 +1135,8 @@ class SealCrossPlatformTests(unittest.TestCase):
         self.assertIn(b"Untouched line\xe2\x80\xa8with unicode sep.\r\n\r\n", after_bytes)
         self.assertIn(b"## [08:10] assistant \xc2\xb7 id:eid-keep-3\r\nTrailing untouched.\r\n", after_bytes)
         self.assertIn(b"<!-- sb-extracted | ts:", after_bytes)
+        self.assertIn(b"[extracted to 02-spaces/curated-exports/2026-12-24__crlf__eid-target-2__2.md |", after_bytes)
+        self.assertIn("2026-12-24__crlf__eid-target-2__2.md", ext["tombstone"])
 
         # Repeated extraction / redaction on tombstoned entry MUST fail
         with self.assertRaises(S.SealError) as rep_ctx:

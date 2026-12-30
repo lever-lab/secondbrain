@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -518,6 +519,18 @@ def load_suppressed_entries(repo_root: Path | None = None) -> tuple[frozenset[st
     except (OSError, UnicodeDecodeError) as exc:
         raise PlaneError(f"cannot read suppression registry {path}: {exc}") from exc
     return _parse_suppressed_lines(text.splitlines())
+
+
+def suppressed_state_hash(
+    repo_root: Path | None = None,
+    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
+) -> str | None:
+    """Return a canonical 12-hex digest of active suppressions, or None when empty."""
+    ids, coords = suppressed if suppressed is not None else load_suppressed_entries(repo_root)
+    if not ids and not coords:
+        return None
+    payload = "\n".join(sorted(ids)) + "\n---\n" + "\n".join(sorted(coords))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
 
 
 def is_entry_suppressed(

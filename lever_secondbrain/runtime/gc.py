@@ -596,6 +596,23 @@ def append_log_with_rotation(
         except (OSError, ValueError):
             pass
 
+    try:
+        cur_size = int(target.stat().st_size) if target.is_file() else 0
+    except OSError:
+        cur_size = 0
+
+    if not lock_path.exists() and cur_size < max_bytes:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+        fd = os.open(str(target), flags, 0o644)
+        try:
+            view = memoryview(payload)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+        finally:
+            os.close(fd)
+        return True
+
     fh = lock_path.open("a+", encoding="utf-8")
     locked = False
     try:

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-import hashlib
 import re
 import sqlite3
 import time
@@ -21,7 +20,7 @@ from lever_secondbrain.knowledge import governance as KG
 from lever_secondbrain.query import reader as QR
 from lever_secondbrain.runtime import audit as AUDIT
 from lever_secondbrain.runtime.paths import memory_dir, repo_root_of, state_dir
-from lever_secondbrain.runtime.planes import is_entry_suppressed, load_suppressed_entries
+from lever_secondbrain.runtime.planes import is_entry_suppressed, load_suppressed_entries, suppressed_state_hash
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 from lever_secondbrain.state import fts as F
 from lever_secondbrain.state import prefs as P
@@ -888,14 +887,6 @@ def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | No
     return None, None, None
 
 
-def _suppression_fingerprint(suppressed: tuple[frozenset[str], frozenset[str]]) -> str | None:
-    ids, coords = suppressed
-    if not ids and not coords:
-        return None
-    payload = "\n".join(sorted(ids) + sorted(coords)).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()[:12]
-
-
 def _parse_digest_suppressed_hash(raw_digest: str) -> str | None:
     for line in (raw_digest or "").splitlines()[:5]:
         s = line.strip()
@@ -1239,13 +1230,13 @@ def trace(
                 )
 
             suppressed = load_suppressed_entries(root)
-            current_supp_hash = _suppression_fingerprint(suppressed)
+            current_supp_hash = suppressed_state_hash(root, suppressed)
             fallback_reason: str | None = None
             if raw_digest is None:
                 fallback_reason = "daily_digest_missing"
-            elif current_supp_hash is not None:
+            else:
                 digest_supp_hash = _parse_digest_suppressed_hash(raw_digest)
-                if digest_supp_hash != current_supp_hash:
+                if (digest_supp_hash or None) != current_supp_hash:
                     raw_digest = None
                     fallback_reason = "suppressed_entries_active"
 

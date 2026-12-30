@@ -880,6 +880,33 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
         self.assertEqual(append_errors, [])
         self.assertTrue(audit_path.is_file() or (logs_dir / "recall_audit.jsonl.1").is_file())
 
+    def test_append_log_with_rotation_no_lockfile_below_threshold(self) -> None:
+        logs_dir = self.root / ".runtime" / "logs"
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[gc]\nlog_max_bytes = 200\nlog_rotations = 3\n",
+            encoding="utf-8",
+        )
+        audit_path = A.audit_log_path(self.root)
+        lock_path = GC.log_lock_path(audit_path)
+        if audit_path.exists():
+            audit_path.unlink()
+        if lock_path.exists():
+            lock_path.unlink()
+
+        self.assertTrue(GC.append_log_with_rotation(audit_path, b'{"event":"small1"}\n', repo_root=self.root))
+        self.assertFalse(lock_path.exists())
+        self.assertTrue(audit_path.is_file())
+
+        # Cross >= max_bytes so the next append rotates under the shared lock.
+        self.assertTrue(
+            GC.append_log_with_rotation(audit_path, b'{"pad":"' + (b"x" * 200) + b'"}\n', repo_root=self.root)
+        )
+        self.assertFalse(lock_path.exists())
+        self.assertTrue(GC.append_log_with_rotation(audit_path, b'{"event":"after"}\n', repo_root=self.root))
+        self.assertTrue(lock_path.exists())
+        self.assertTrue((logs_dir / "recall_audit.jsonl.1").is_file())
+        self.assertIn("after", audit_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -421,6 +421,7 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
         self.assertNotIn(bad_spaced, daily_txt)
         self.assertNotIn(res_supp.coordinate, daily_txt)
         first_line = daily_txt.splitlines()[0]
+        self.assertEqual(rep["suppressed_hash"], RP.suppressed_state_hash(self.root))
         self.assertIn(f"suppressed_hash: {rep['suppressed_hash']}", first_line)
 
         # Suppressing another entry changes suppressed_hash in subsequent digest header

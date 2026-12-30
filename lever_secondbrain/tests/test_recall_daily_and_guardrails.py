@@ -31,6 +31,7 @@ from lever_secondbrain.runtime import audit as AUDIT
 from lever_secondbrain.runtime import planes as PL
 from lever_secondbrain.state import fts as F
 from lever_secondbrain.state import unified_query as UQ
+from lever_secondbrain.views import builder as VB
 
 REPO = Path(__file__).resolve().parents[2]
 READ_TOKEN = "synthetic-w1t1-read-token"
@@ -825,20 +826,41 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual([e["entry_id"] for e in stale_rep["entries"]], ["d29-keep"])
         self.assertNotIn("WITHDRAWN_DIGEST_SECRET_999", json.dumps(stale_rep))
 
-        # 3. Rebuilt digest carrying matching suppressed_hash is accepted again
-        supp_fp = RS._suppression_fingerprint(PL.load_suppressed_entries(self.root))
-        assert supp_fp is not None
-        _write(
-            digest_path,
-            (
-                f"<!-- sb-views-1 derived | date: {day} | cutoff: {day} 23:55 "
-                f"| suppressed_hash: {supp_fp} -->\n"
-                f"# Daily digest {day}\n\nRebuilt clean digest.\n"
-            ),
-        )
+        # 3. End-to-end: suppress -> build_views -> trace(daily) succeeds -> unsuppress -> live_fallback
+        def _fake_llm(_sys: str, _usr: str) -> str:
+            return json.dumps(
+                {
+                    "daily": f"# Daily digest {day}\n\nRebuilt clean digest referencing `{res[0].coordinate}`.\n",
+                    "event_index": "# Event index\n\n| Event | Status | First raised | Last updated | One-line current state | Blocker / next step | Source coordinates |\n| --- | --- | --- | --- | --- | --- | --- |\n",
+                    "hot_memory": "# Hot memory\n\n- Clean state.\n",
+                    "timeline_events": [],
+                }
+            )
+
+        build_rep = VB.build_views(day, repo_root=self.root, lang="en", llm=_fake_llm)
+        self.assertTrue(build_rep["ok"])
+        self.assertEqual(build_rep["suppressed_hash"], PL.suppressed_state_hash(self.root))
         rebuilt_rep = RS.trace(self.root, "daily", date=day)
-        self.assertEqual(rebuilt_rep["status"], "complete")
-        self.assertIn("Rebuilt clean digest.", rebuilt_rep["digest"])
+        self.assertEqual(rebuilt_rep["status"], "partial_with_delta")
+        self.assertEqual(rebuilt_rep["cutoff"], f"{day} 10:00")
+        self.assertEqual(rebuilt_rep["delta_count"], 0)
+        self.assertIn("Rebuilt clean digest", rebuilt_rep["digest"])
+
+        # Unsuppressing invalidates the previously built suppressed_hash digest until rebuilt
+        (self.root / ".runtime" / "capture_suppressed_ids.txt").write_text("", encoding="utf-8")
+        unsup_rep = RS.trace(self.root, "daily", date=day)
+        self.assertEqual(unsup_rep["status"], "live_fallback")
+        self.assertEqual(unsup_rep["fallback"], "suppressed_entries_active")
+        self.assertIsNone(unsup_rep["digest"])
+        self.assertEqual([e["entry_id"] for e in unsup_rep["entries"]], ["d29-keep", "d29-withdraw"])
+
+        # Rebuilding with 0 suppressions restores normal digest serving
+        build_rep2 = VB.build_views(day, repo_root=self.root, lang="en", llm=_fake_llm)
+        self.assertIsNone(build_rep2["suppressed_hash"])
+        rebuilt_rep2 = RS.trace(self.root, "daily", date=day)
+        self.assertEqual(rebuilt_rep2["status"], "partial_with_delta")
+        self.assertEqual(rebuilt_rep2["cutoff"], f"{day} 11:00")
+        self.assertIn("Rebuilt clean digest", rebuilt_rep2["digest"])
 
 
 if __name__ == "__main__":

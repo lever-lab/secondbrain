@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import datetime as dt
 import errno
-import hashlib
 import json
 import os
 import re
@@ -32,7 +31,14 @@ from lever_secondbrain.query.reader import list_by_date
 from lever_secondbrain.runtime.filelock import file_lock
 from lever_secondbrain.runtime.paths import memory_dir as runtime_memory_dir
 from lever_secondbrain.runtime.paths import repo_root_of
-from lever_secondbrain.runtime.planes import PlanePolicy, classify_path, is_entry_suppressed, load_suppressed_entries, resolve_planes
+from lever_secondbrain.runtime.planes import (
+    PlanePolicy,
+    classify_path,
+    is_entry_suppressed,
+    load_suppressed_entries,
+    resolve_planes,
+    suppressed_state_hash as _planes_suppressed_state_hash,
+)
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 from lever_secondbrain.runtime.toml_compat import load_toml_file
 from lever_secondbrain.views.timeline import (
@@ -272,7 +278,7 @@ def cutoff_of(entries: list[dict]) -> str:
     return max((e["time"] for e in entries), default="")
 
 
-_COORD_BACKTICK_SPLIT_RE = re.compile(r"(`[^`\r\n]+?\.md#[^`\s\r\n]+`)")
+_COORD_BACKTICK_SPLIT_RE = re.compile(r"(`[^\s`]+\.md#[^\s`]+`)")
 
 
 def _redact_preserving_coords(text: str, root: Path) -> str:
@@ -717,10 +723,8 @@ def views_lock_path(repo_root: Path) -> Path:
     return repo_root / ".runtime" / "locks" / "views.lock"
 
 
-def suppressed_state_hash(repo_root: Path) -> str:
-    ids, coords = load_suppressed_entries(repo_root)
-    payload = "\n".join(sorted(ids)) + "\n---\n" + "\n".join(sorted(coords))
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+def suppressed_state_hash(repo_root: Path | None = None) -> str | None:
+    return _planes_suppressed_state_hash(repo_root)
 
 
 def _inspect_view_target(
@@ -893,7 +897,7 @@ def _atomic_write(
         _commit_view_target(path, text, snap, policy=policy)
 
 
-def _header(lang: str, date: str, cutoff: str, *, suppressed_hash: str = "") -> str:
+def _header(lang: str, date: str, cutoff: str, *, suppressed_hash: str | None = None) -> str:
     stamp = dt.datetime.now().astimezone().isoformat(timespec="minutes")
     supp_part = f" | suppressed_hash: {suppressed_hash}" if suppressed_hash else ""
     if lang == "zh":

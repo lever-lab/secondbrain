@@ -85,6 +85,34 @@ python3 -m lever_secondbrain.runtime.init --install-scheduler --apply
 </details>
 
 <details>
+<summary><strong>从 <code>v0.1.0</code> 升级到 <code>v0.1.1</code>？需要手动刷新配置</strong></summary>
+
+由于 `v0.1.1` 将顶层 Python 包名从 `engine` 更名为 `lever_secondbrain`，此前安装过 `v0.1.0` 的用户，其既有宿主 MCP 配置和后台采集任务仍指向旧的 `engine.*` 模块，升级后需手动刷新一次：
+
+1. **仅 macOS 用户——先卸载并删除旧的 `v0.1.0` 后台采集任务**（`v0.1.1` 的安全校验会拒绝覆盖引用旧 `engine.capture.cli` 的 plist 文件）：
+
+```bash
+launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/io.secondbrain.capture.plist 2>/dev/null \
+  || launchctl unload -w ~/Library/LaunchAgents/io.secondbrain.capture.plist 2>/dev/null || true
+rm -f ~/Library/LaunchAgents/io.secondbrain.capture.plist
+```
+
+*（Linux 的 `# BEGIN/END secondbrain-capture` crontab 区块与 Windows 计划任务可由第 2 步直接原地更新，无需手动删除。）*
+
+2. **全平台——重新运行 `secondbrain-init` 刷新 MCP 与后台采集任务**（若通过 git 克隆运行、未执行 `pip install lever-secondbrain`，请将下面命令中的 `secondbrain-init` 替换为 `python3 -m lever_secondbrain.runtime.init`）：
+
+```bash
+# 将 HOST_NAME 替换为：claude_code / codex / agy / dsh / workbuddy / qwen / cursor 之一
+secondbrain-init --install-mcp HOST_NAME --dry-run
+secondbrain-init --install-mcp HOST_NAME --apply
+
+secondbrain-init --install-scheduler --dry-run
+secondbrain-init --install-scheduler --apply
+```
+
+</details>
+
+<details>
 <summary><strong>Day-2 场景化进阶能力地图（按需解锁，首日零负担）</strong></summary>
 
 1. **不止于聊天记录 · 个人数字资产四大底座**：多尺度时间轴（`--with-metrics`）、`asset://` 资产治理、`media://` 零拷贝桥接（Immich/Zotero/Eagle）与 3 档免改内核 DIY（[速览 §4.1](docs/zh-CN/USER_MANUAL.md#41-不止于聊天记录个人数字资产四大底座) · [`ADAPTER_AND_DIY_GUIDE.md`](docs/zh-CN/ADAPTER_AND_DIY_GUIDE.md)）。

@@ -88,6 +88,34 @@ python3 -m lever_secondbrain.runtime.init --install-scheduler --apply
 </details>
 
 <details>
+<summary><strong>Upgrading from <code>v0.1.0</code> to <code>v0.1.1</code>? Manual Refresh Required</strong></summary>
+
+Because `v0.1.1` renamed the Python package from `engine` to `lever_secondbrain`, previously installed `v0.1.0` host MCP entries and background capture schedulers still point to `engine.*` and will fail to start until refreshed:
+
+1. **macOS users only — unload and delete the old `v0.1.0` background capture task first** (`v0.1.1` intentionally refuses to overwrite unrecognized legacy plists):
+
+```bash
+launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/io.secondbrain.capture.plist 2>/dev/null \
+  || launchctl unload -w ~/Library/LaunchAgents/io.secondbrain.capture.plist 2>/dev/null || true
+rm -f ~/Library/LaunchAgents/io.secondbrain.capture.plist
+```
+
+*(Linux `# BEGIN/END secondbrain-capture` crontab blocks and Windows scheduled tasks are updated in place by Step 2.)*
+
+2. **All platforms — re-run `secondbrain-init`** (if running from a git clone without `pip install lever-secondbrain`, replace `secondbrain-init` with `python3 -m lever_secondbrain.runtime.init`):
+
+```bash
+# Replace HOST_NAME with: claude_code, codex, agy, dsh, workbuddy, qwen, or cursor
+secondbrain-init --install-mcp HOST_NAME --dry-run
+secondbrain-init --install-mcp HOST_NAME --apply
+
+secondbrain-init --install-scheduler --dry-run
+secondbrain-init --install-scheduler --apply
+```
+
+</details>
+
+<details>
 <summary><strong>Day-2 Advanced Capabilities Map (Unlock Only When Needed)</strong></summary>
 
 1. **Beyond AI chats — personal digital asset pillars:** Co-axial timeline (`--with-metrics`), `asset://` deliverables lifecycle, `media://` zero-copy mounts (Immich/Zotero/Eagle), and 3-tier DIY adapters ([Playbook §4.1](docs/USER_MANUAL.md#41-beyond-chat-logs-four-pillars-of-personal-digital-assets) · [`ADAPTER_AND_DIY_GUIDE.md`](docs/ADAPTER_AND_DIY_GUIDE.md)).

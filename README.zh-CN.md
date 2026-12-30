@@ -295,6 +295,11 @@ python3 scripts/bench.py --entries 100000
   - *协议适用边界说明*：个人本地自用或自行修改且不对外分发或提供网络服务，**不产生任何源码披露义务**；`sb-mem-v2` 纯文本格式、CLI（`append` / `ingest-jsonl`）与 MCP 协议均为开放的进程/协议边界，跨这些边界对接的独立外部工具属于独立程序。
 - **安全与隐私模型**：详见 [`SECURITY.md`](SECURITY.md)（含正则脱敏边界坦诚声明、自定义 `.runtime/privacy_patterns.local.toml` 扩展规则与办公电脑隔离指南）。
 - **微内核 × 开放生态治理**：详见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。为保证核心微内核长期精简、架构自洽且零依赖，内核演进由维护者统一把控；**非常欢迎 Bug 修复、安全报告、文档/测试完善、设计 RFC Issue 以及外围生态扩展**。各类长尾数据源适配器（健康设备、笔记软件、特色宿主等）欢迎以独立 `secondbrain-adapter-<tool>` 卫星仓形式自由二开，经 `check-adapter` 验真后可提交链接纳入社区生态名录。
+- **社区交流与反馈入口**：
+  - **日常问答、想法讨论与晒 DIY 扩展/适配器**：[GitHub Discussions](https://github.com/lever-lab/secondbrain/discussions)
+  - **Bug 反馈、新适配器需求与设计 RFC**：[GitHub Issues](https://github.com/lever-lab/secondbrain/issues/new/choose)
+  - **提交代码/文档/测试与生态链接**：[GitHub Pull Requests](https://github.com/lever-lab/secondbrain/pulls)（规范见 [`CONTRIBUTING.md`](CONTRIBUTING.md)）
+  - **安全与隐私漏洞（仅限私密报告）**：[GitHub 私密漏洞报告](https://github.com/lever-lab/secondbrain/security/advisories/new)（切勿提公开 Issue）
 - **跨平台支持与 CI 校验说明**：软件原生支持 **macOS / Linux / Windows**（纯 Python 3.9+ 标准库）。macOS 为项目主力原生开发环境，全量测试与基准均在 macOS 原生持续实测通过；公开仓 push 自动 CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）当前运行 **Linux（Python 3.9 / 3.12 含 `age`）、Windows（Python 3.12）与离线 Docker Cleanroom**，macOS 云端工作流独立保留于 [`.github/workflows/ci-macos.yml`](.github/workflows/ci-macos.yml)（`workflow_dispatch` 手动触发），待新建组织 macOS runner 配额稳定后合回自动触发。
 - **明确 Non-Goals**：不追逐依赖 LLM-as-judge 的学术榜单刷分；核心不强绑本地向量数据库常驻服务；不做重型云端 SaaS 或多人团队多租户；不将 OS 专属不可变文件标志强塞进默认上手路径。
 

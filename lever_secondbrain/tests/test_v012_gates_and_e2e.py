@@ -228,65 +228,125 @@ class GroupAInstallAndRootPrecedenceTests(unittest.TestCase):
         venv_bin.mkdir()
         path_bin.mkdir()
 
-        if os.name == "nt":
-            py_target = venv_bin / "secondbrain_entry.py"
-            py_target.write_text(
-                "import sys\n"
-                f"sys.path.insert(0, {json.dumps(str(site_packages))})\n"
-                "from lever_secondbrain.cli import main\n"
-                "if __name__ == '__main__':\n"
-                "    sys.exit(main())\n",
-                encoding="utf-8",
-            )
-            launcher = path_bin / "secondbrain.cmd"
-            launcher.write_text(f'@echo off\r\n"{sys.executable}" "{py_target}" %*\r\n', encoding="utf-8")
-            sb_cmd = str(launcher)
-        else:
-            target = venv_bin / "secondbrain"
-            target.write_text(
-                f"#!{sys.executable}\n"
-                "import sys\n"
-                f"sys.path.insert(0, {json.dumps(str(site_packages))})\n"
-                "from lever_secondbrain.cli import main\n"
-                "if __name__ == '__main__':\n"
-                "    sys.exit(main())\n",
-                encoding="utf-8",
-            )
-            target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-            sym = path_bin / "secondbrain"
-            os.symlink(target, sym)
-            sb_cmd = "secondbrain"
+        scripts: dict[str, str] = load_toml_file(REPO / "pyproject.toml")["project"]["scripts"]
+        expected_names = {
+            "secondbrain",
+            "secondbrain-init",
+            "secondbrain-mcp",
+            "secondbrain-health",
+            "secondbrain-capture",
+            "secondbrain-recall",
+        }
+        self.assertEqual(set(scripts.keys()), expected_names)
+
+        for name, entry_spec in scripts.items():
+            mod_name, fn_name = entry_spec.split(":", 1)
+            if os.name == "nt":
+                py_target = venv_bin / f"{name}_entry.py"
+                py_target.write_text(
+                    "import sys\n"
+                    f"sys.path.insert(0, {json.dumps(str(site_packages))})\n"
+                    f"from {mod_name} import {fn_name} as _entry\n"
+                    "if __name__ == '__main__':\n"
+                    "    sys.exit(_entry())\n",
+                    encoding="utf-8",
+                )
+                launcher = path_bin / f"{name}.cmd"
+                launcher.write_text(f'@echo off\r\n"{sys.executable}" "{py_target}" %*\r\n', encoding="utf-8")
+            else:
+                target = venv_bin / name
+                target.write_text(
+                    f"#!{sys.executable}\n"
+                    "import sys\n"
+                    f"sys.path.insert(0, {json.dumps(str(site_packages))})\n"
+                    f"from {mod_name} import {fn_name} as _entry\n"
+                    "if __name__ == '__main__':\n"
+                    "    sys.exit(_entry())\n",
+                    encoding="utf-8",
+                )
+                target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                os.symlink(target, path_bin / name)
 
         ws = self.base / "pipx_ws"
         ws.mkdir()
         home_dir = self.base / "pipx_home"
         home_dir.mkdir()
-        env = self._clean_env(home=home_dir)
+        env = self._clean_env(extra={"PYTHONDONTWRITEBYTECODE": "1"}, home=home_dir)
         env["PATH"] = str(path_bin) + os.pathsep + env.get("PATH", "")
 
-        for subcmd in (
-            [sb_cmd, "init", "--json"],
-            [sb_cmd, "capture", "append", "pipx symlink note", "--json"],
-            [sb_cmd, "state", "pref", "set", "pipx.test", "ok", "--source", "pipx-e2e"],
-            [sb_cmd, "recall", "index", "--json"],
-            [sb_cmd, "safeguards", "integrity", "init", "--json"],
-            [sb_cmd, "hook", "--format", "json"],
-            [sb_cmd, "health", "--json"],
-        ):
-            proc = subprocess.run(
-                subcmd,
+        for name in expected_names:
+            resolved = shutil.which(name, path=env["PATH"])
+            self.assertIsNotNone(resolved, f"{name} not found on isolated PATH")
+            self.assertEqual(Path(resolved).parent.resolve(), path_bin.resolve())
+
+        def _run_path(prog: str, args: list[str], *, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
+            exe_cmd = str(path_bin / f"{prog}.cmd") if os.name == "nt" else prog
+            return subprocess.run(
+                [exe_cmd, *args],
                 cwd=str(ws),
                 env=env,
+                input=stdin_text,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 check=False,
             )
-            self.assertEqual(proc.returncode, 0, f"{subcmd} failed:\n{proc.stdout}\n{proc.stderr}")
-            if "hook" in subcmd:
-                ctx = json.loads(proc.stdout)["additionalContext"]
-                self.assertIn("[Manifest]", ctx)
-                self.assertIn("pipx.test", ctx)
+
+        for prog, args in (
+            ("secondbrain-init", ["--json"]),
+            ("secondbrain-capture", ["append", "pipx shortcut note", "--json"]),
+            ("secondbrain", ["capture", "append", "pipx symlink note", "--json"]),
+            ("secondbrain", ["state", "pref", "set", "pipx.test", "ok", "--source", "pipx-e2e"]),
+            ("secondbrain", ["note", "--source", "pipx-note", "pipx quick note"]),
+            ("secondbrain-recall", ["index", "--json"]),
+            ("secondbrain-recall", ["brief", "--json"]),
+            ("secondbrain", ["query-server", "--help"]),
+            ("secondbrain", ["sync", "--help"]),
+            ("secondbrain", ["migrate-v1", "--help"]),
+            ("secondbrain", ["watch-once", "--help"]),
+        ):
+            proc = _run_path(prog, args)
+            self.assertEqual(proc.returncode, 0, f"{[prog, *args]} failed:\n{proc.stdout}\n{proc.stderr}")
+
+        dlg_in = json.dumps({
+            "timestamp": "2026-12-30T10:00:00",
+            "content": "pipx dialogue smoke",
+            "source": "pipx-dlg",
+            "role": "user",
+        }) + "\n"
+        dlg_proc = _run_path("secondbrain", ["dialogue"], stdin_text=dlg_in)
+        self.assertEqual(dlg_proc.returncode, 0, f"dialogue failed:\n{dlg_proc.stdout}\n{dlg_proc.stderr}")
+        self.assertIn("written=1", dlg_proc.stdout)
+
+        for prog, args in (
+            ("secondbrain", ["state", "index"]),
+            ("secondbrain", ["safeguards", "integrity", "init", "--json"]),
+            ("secondbrain-health", ["--json"]),
+            ("secondbrain", ["health", "--json"]),
+        ):
+            proc = _run_path(prog, args)
+            self.assertEqual(proc.returncode, 0, f"{[prog, *args]} failed:\n{proc.stdout}\n{proc.stderr}")
+            if "health" in prog or (args and args[0] == "health"):
+                self.assertEqual(json.loads(proc.stdout)["status"], "ok")
+
+        hook_proc = _run_path("secondbrain", ["hook", "--format", "json"])
+        self.assertEqual(hook_proc.returncode, 0, f"hook failed:\n{hook_proc.stdout}\n{hook_proc.stderr}")
+        ctx = json.loads(hook_proc.stdout)["additionalContext"]
+        self.assertIn("[Manifest]", ctx)
+        self.assertIn("pipx.test", ctx)
+
+        mcp_reqs = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "pipx-test", "version": "1.0"}}}),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "sb_capture", "arguments": {"kind": "thought", "text": "pipx dry thought", "dry_run": True}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sb_brief", "arguments": {}}}),
+        ]) + "\n"
+        mcp_proc = _run_path("secondbrain-mcp", [], stdin_text=mcp_reqs)
+        self.assertEqual(mcp_proc.returncode, 0, f"secondbrain-mcp failed:\n{mcp_proc.stdout}\n{mcp_proc.stderr}")
+        mcp_resps = [json.loads(ln) for ln in mcp_proc.stdout.splitlines() if ln.strip()]
+        self.assertEqual(len(mcp_resps), 3)
+        self.assertFalse(mcp_resps[1]["result"].get("isError", False))
+        self.assertIn("[Manifest]", mcp_resps[2]["result"]["content"][0]["text"])
 
     def test_a6_zero_history_discover_and_demo_lifecycle(self) -> None:
         ws = self.base / "zero_history_ws"

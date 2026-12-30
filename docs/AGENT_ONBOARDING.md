@@ -105,13 +105,20 @@ Present a concise half-screen summary covering all 7 items for **one** confirmat
 
 ```bash
 # 1. Discover & write capture_sources.toml when sources exist (never overwrites existing config unless --force);
-#    then hydrate real logs + FTS5 index when discovered_count > 0 or .runtime/capture_sources.toml exists
+#    then hydrate real logs + FTS5 index when discovered_count > 0 or the resolved config_path exists
 #    (add --since-days 30 to `tick` if user chose fast first-hydrate)
+DISCOVER_JSON="$(
+  python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID" --json
+)"
 DISCOVERED_COUNT="$(
-  python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID" --json \
+  printf '%s' "$DISCOVER_JSON" \
     | python3 -c 'import json, sys; print(int(json.load(sys.stdin).get("discovered_count", 0)))'
 )"
-if [ "$DISCOVERED_COUNT" -gt 0 ] || [ -f .runtime/capture_sources.toml ]; then
+CONFIG_PATH="$(
+  printf '%s' "$DISCOVER_JSON" \
+    | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("config_path") or "")'
+)"
+if [ "$DISCOVERED_COUNT" -gt 0 ] || { [ -n "$CONFIG_PATH" ] && [ -f "$CONFIG_PATH" ]; }; then
   python3 -m lever_secondbrain.capture.cli tick --with-index --json
 fi
 
@@ -122,10 +129,10 @@ python3 -m lever_secondbrain.safeguards.cli integrity init --json
 # 3. Losslessly apply host MCP config (preserves initial .bak backup + atomic replace; disk secrets untouched)
 python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --apply --json
 
-# 4. If discovered_count > 0 (or .runtime/capture_sources.toml exists) and user did not opt out:
+# 4. If discovered_count > 0 (or the resolved config_path exists) and user did not opt out:
 #    enable & verify the 2-minute background auto-capture scheduler
 #    (Uninstall cleanly anytime: python3 -m lever_secondbrain.runtime.init --uninstall-scheduler --apply --json)
-if [ "$DISCOVERED_COUNT" -gt 0 ] || [ -f .runtime/capture_sources.toml ]; then
+if [ "$DISCOVERED_COUNT" -gt 0 ] || { [ -n "$CONFIG_PATH" ] && [ -f "$CONFIG_PATH" ]; }; then
   python3 -m lever_secondbrain.runtime.init --install-scheduler --apply --json
 fi
 

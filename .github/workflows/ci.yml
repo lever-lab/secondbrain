@@ -271,6 +271,13 @@ jobs:
               ed_env2_health = json.loads(run_ws([exe(bin_ed, "secondbrain"), "health", "--json"], repo_copy, env=env_sb2))
               assert ed_env2_health.get("status") == "ok" and pathlib.Path(ed_env2_health["root"]).resolve() == ws_ed_env2, ed_env2_health
 
+              run_ws([str(vpy_ed), "-m", "unittest", "lever_secondbrain.tests.test_toml_compat_and_paths"], tmp)
+              ed_root_out = run_ws(
+                  [str(vpy_ed), "-c", "import pathlib; from lever_secondbrain.runtime.paths import repo_root_of; print(repo_root_of(None))"],
+                  tmp,
+              ).strip()
+              assert pathlib.Path(ed_root_out).resolve() == repo_copy, (ed_root_out, repo_copy)
+
               assert before_ed_repo == snap(repo_copy), "editable source repo_copy was mutated during editable E2E!"
               assert before_ed_sp == snap(sp_ed), "site-packages was mutated during editable E2E!"
 
@@ -280,37 +287,77 @@ jobs:
               ws_iso = tmp / "ws_iso"
               ws_iso.mkdir()
               iso_env = base_env()
+              iso_scripts = (
+                  "secondbrain",
+                  "secondbrain-init",
+                  "secondbrain-mcp",
+                  "secondbrain-health",
+                  "secondbrain-capture",
+                  "secondbrain-recall",
+              )
               if os.name == "nt":
-                  src_exe = bin_whl / "secondbrain.exe"
-                  assert src_exe.is_file(), f"missing wheel script: {src_exe}"
-                  shutil.copy2(src_exe, iso_bin / "secondbrain.exe")
+                  for sc in iso_scripts:
+                      src_exe = bin_whl / f"{sc}.exe"
+                      assert src_exe.is_file(), f"missing wheel script: {src_exe}"
+                      shutil.copy2(src_exe, iso_bin / f"{sc}.exe")
                   sys32 = str(pathlib.Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32")
                   iso_env["PATH"] = f"{iso_bin}{os.pathsep}{sys32}"
-                  resolved_sb = shutil.which("secondbrain", path=iso_env["PATH"])
-                  assert resolved_sb is not None and pathlib.Path(resolved_sb).parent == iso_bin, resolved_sb
-                  def run_iso(args):
-                      return run_ws(["cmd", "/c", "secondbrain"] + args, ws_iso, env=iso_env)
+                  for sc in iso_scripts:
+                      resolved_sc = shutil.which(sc, path=iso_env["PATH"])
+                      assert resolved_sc is not None and pathlib.Path(resolved_sc).parent == iso_bin, (sc, resolved_sc)
+                  def run_iso(prog, args, stdin_text=None):
+                      resolved = shutil.which(prog, path=iso_env["PATH"])
+                      assert resolved is not None and pathlib.Path(resolved).parent == iso_bin, (prog, resolved)
+                      return run_ws([resolved] + args, ws_iso, env=iso_env, stdin_text=stdin_text)
               else:
-                  src_bin = bin_whl / "secondbrain"
-                  assert src_bin.is_file(), f"missing wheel script: {src_bin}"
-                  (iso_bin / "secondbrain").symlink_to(src_bin)
+                  for sc in iso_scripts:
+                      src_bin = bin_whl / sc
+                      assert src_bin.is_file(), f"missing wheel script: {src_bin}"
+                      (iso_bin / sc).symlink_to(src_bin)
                   iso_env["PATH"] = f"{iso_bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
-                  resolved_sb = shutil.which("secondbrain", path=iso_env["PATH"])
-                  assert resolved_sb is not None and pathlib.Path(resolved_sb).parent == iso_bin, resolved_sb
-                  def run_iso(args):
-                      return run_ws(["secondbrain"] + args, ws_iso, env=iso_env)
+                  for sc in iso_scripts:
+                      resolved_sc = shutil.which(sc, path=iso_env["PATH"])
+                      assert resolved_sc is not None and pathlib.Path(resolved_sc).parent == iso_bin, (sc, resolved_sc)
+                  def run_iso(prog, args, stdin_text=None):
+                      return run_ws([prog] + args, ws_iso, env=iso_env, stdin_text=stdin_text)
 
-              iso_ver = run_iso(["--version"]).strip()
+              iso_ver = run_iso("secondbrain", ["--version"]).strip()
               assert iso_ver.startswith("secondbrain "), iso_ver
-              assert run_iso(["hook"]).strip() == ""
-              iso_init = json.loads(run_iso(["init", "--json"]))
+              assert run_iso("secondbrain", ["hook"]).strip() == ""
+              iso_init = json.loads(run_iso("secondbrain-init", ["--json"]))
               assert pathlib.Path(iso_init["root"]).resolve() == ws_iso, iso_init
-              iso_hook_plain = run_iso(["hook"]).strip()
+              run_iso("secondbrain-capture", ["append", "--stream", "note", "--source", "ci-iso", "Isolated PATH canary"])
+              run_iso("secondbrain", ["note", "--source", "ci-iso-note", "Isolated quick note"])
+              iso_dlg_in = json.dumps({"timestamp": "2026-12-30T10:00:00", "content": "Isolated dialogue smoke", "source": "ci-iso-dlg", "role": "user"}) + "\n"
+              iso_dlg_out = run_iso("secondbrain", ["dialogue"], stdin_text=iso_dlg_in)
+              assert "written=1" in iso_dlg_out and "errors=0" in iso_dlg_out, iso_dlg_out
+              run_iso("secondbrain", ["sync", "--help"])
+              run_iso("secondbrain", ["query-server", "--help"])
+              run_iso("secondbrain", ["migrate-v1", "--help"])
+              run_iso("secondbrain", ["watch-once", "--help"])
+              run_iso("secondbrain", ["state", "index"])
+              run_iso("secondbrain-recall", ["index", "--json"])
+              iso_brief = json.loads(run_iso("secondbrain-recall", ["brief", "--json"]))
+              assert isinstance(iso_brief.get("manifest_one_liner"), str) and iso_brief["manifest_one_liner"], iso_brief
+              iso_hook_plain = run_iso("secondbrain", ["hook"]).strip()
               assert "[Manifest]" in iso_hook_plain, iso_hook_plain
-              iso_hook_json = json.loads(run_iso(["hook", "--format", "json"]))
+              iso_hook_json = json.loads(run_iso("secondbrain", ["hook", "--format", "json"]))
               assert isinstance(iso_hook_json.get("additionalContext"), str) and "[Manifest]" in iso_hook_json["additionalContext"], iso_hook_json
-              iso_health = json.loads(run_iso(["health", "--json"]))
+              run_iso("secondbrain", ["safeguards", "integrity", "init", "--json"])
+              iso_health = json.loads(run_iso("secondbrain", ["health", "--json"]))
               assert iso_health.get("status") == "ok" and pathlib.Path(iso_health["root"]).resolve() == ws_iso, iso_health
+              iso_health2 = json.loads(run_iso("secondbrain-health", ["--json"]))
+              assert iso_health2.get("status") == "ok" and pathlib.Path(iso_health2["root"]).resolve() == ws_iso, iso_health2
+              iso_mcp_in = "\n".join([
+                  json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+                  json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "sb_capture", "arguments": {"kind": "thought", "text": "Iso MCP dry thought", "dry_run": True}}}),
+                  json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sb_brief", "arguments": {}}}),
+              ]) + "\n"
+              iso_mcp_out = run_iso("secondbrain-mcp", [], stdin_text=iso_mcp_in)
+              iso_frames = [json.loads(ln) for ln in iso_mcp_out.splitlines() if ln.strip()]
+              assert len(iso_frames) == 3, iso_frames
+              assert not iso_frames[1]["result"].get("isError"), iso_frames[1]
+              assert "[Manifest]" in iso_frames[2]["result"]["content"][0]["text"], iso_frames[2]
               assert before_whl == snap(sp_whl), "site-packages was mutated during isolated PATH E2E!"
 
               print("PACKAGING_A2_A5_E2E_OK:", ver_out, f"templates={len(whl_tpls)}/{len(expected_tpls)}")

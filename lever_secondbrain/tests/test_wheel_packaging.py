@@ -23,14 +23,12 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def _snapshot_tree(root: Path) -> dict[str, tuple[int, str]]:
-    """Return {rel_posix_path: (size, sha256)} ignoring __pycache__ and .pyc."""
+    """Return {rel_posix_path: (size, sha256)} across the full file tree."""
     snap: dict[str, tuple[int, str]] = {}
     for p in sorted(root.rglob("*")):
         if not p.is_file():
             continue
         rel = p.relative_to(root).as_posix()
-        if "__pycache__" in p.parts or rel.endswith(".pyc"):
-            continue
         snap[rel] = (p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest())
     return snap
 
@@ -277,6 +275,7 @@ class WheelPackagingAndRegistryTests(unittest.TestCase):
                 for k, v in os.environ.items()
                 if k not in ("SECONDBRAIN_ROOT", "SB_REPO_ROOT", "PYTHONPATH")
             }
+            clean_env["PYTHONDONTWRITEBYTECODE"] = "1"
             clean_env["PATH"] = str(bin_dir) + os.pathsep + clean_env.get("PATH", "")
             clean_env["HOME"] = str(base / "isolated_home")
             (base / "isolated_home").mkdir()
@@ -301,24 +300,51 @@ class WheelPackagingAndRegistryTests(unittest.TestCase):
                 [_exe("secondbrain-init"), "--lang", "en", "--json"],
                 [_exe("secondbrain-capture"), "list", "--json"],
                 [_exe("secondbrain-capture"), "append", "wheel smoke note", "--json"],
+                [_exe("secondbrain"), "note", "--source", "wheel-note", "wheel quick note"],
                 [_exe("secondbrain-recall"), "manifest", "--json"],
                 [_exe("secondbrain-recall"), "index", "--json"],
-                [_exe("secondbrain-health"), "--json"],
+                [_exe("secondbrain-recall"), "brief", "--json"],
                 [_exe("secondbrain"), "state", "status", "--skip-hindsight"],
                 [_exe("secondbrain"), "views", "build", "--date", "2026-12-30", "--dry-run", "--json"],
                 [_exe("secondbrain"), "knowledge", "status"],
-                [_exe("secondbrain"), "safeguards", "integrity", "init", "--json"],
-                [_exe("secondbrain"), "integrity", "verify", "--json"],
                 [_exe("secondbrain"), "backup", "status", "--json"],
                 [_exe("secondbrain"), "assets", "list", "--json"],
                 [_exe("secondbrain"), "media", "list", "--json"],
                 [_exe("secondbrain"), "query", "sessions", "--local"],
+                [_exe("secondbrain"), "query-server", "--help"],
+                [_exe("secondbrain"), "sync", "--help"],
+                [_exe("secondbrain"), "migrate-v1", "--help"],
+                [_exe("secondbrain"), "watch-once", "--help"],
                 [_exe("secondbrain"), "models"],
                 [_exe("secondbrain"), "jobs", "status"],
             ]
             for cmd in steps:
                 proc = _run(cmd)
                 self.assertEqual(proc.returncode, 0, f"Command {cmd} failed:\nstdout={proc.stdout}\nstderr={proc.stderr}")
+
+            # Exercise dialogue ingestion via stdin, safeguards integrity, health, and hook
+            dlg_payload = json.dumps({
+                "timestamp": "2026-12-30T10:00:00",
+                "content": "wheel dialogue smoke entry",
+                "source": "wheel-dlg",
+                "role": "user",
+            }) + "\n"
+            dlg_proc = _run([_exe("secondbrain"), "dialogue"], stdin_text=dlg_payload)
+            self.assertEqual(dlg_proc.returncode, 0, f"dialogue failed:\n{dlg_proc.stdout}\n{dlg_proc.stderr}")
+            self.assertIn("written=1", dlg_proc.stdout)
+
+            for cmd in (
+                [_exe("secondbrain"), "safeguards", "integrity", "init", "--json"],
+                [_exe("secondbrain"), "integrity", "verify", "--json"],
+                [_exe("secondbrain-health"), "--json"],
+            ):
+                proc = _run(cmd)
+                self.assertEqual(proc.returncode, 0, f"Command {cmd} failed:\nstdout={proc.stdout}\nstderr={proc.stderr}")
+
+            hook_proc = _run([_exe("secondbrain"), "hook", "--format", "json"])
+            self.assertEqual(hook_proc.returncode, 0, hook_proc.stderr)
+            hook_ctx = json.loads(hook_proc.stdout)["additionalContext"]
+            self.assertIn("[Manifest]", hook_ctx)
 
             # Exercise secondbrain-mcp over stdio (initialize + sb_capture dry_run=True + sb_brief)
             mcp_reqs = "\n".join([

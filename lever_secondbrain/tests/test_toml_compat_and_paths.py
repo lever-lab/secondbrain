@@ -379,6 +379,44 @@ class UnifiedRootResolutionTests(unittest.TestCase):
                  mock.patch.object(paths_mod, "_is_initialized_workspace", side_effect=lambda p: p == sub_ws.resolve()):
                 self.assertEqual(paths_mod.repo_root_of(None), sub_ws.resolve())
 
+    def test_non_editable_dist_outside_checkout_does_not_trigger_editable_install(self) -> None:
+        import importlib.metadata as importlib_metadata
+
+        empty_cwd = self.base / "empty_external_cwd"
+        site_packages = self.base / "external_site_packages"
+        dist_info = site_packages / "lever_secondbrain-0.1.2.dist-info"
+        empty_cwd.mkdir(parents=True)
+        dist_info.mkdir(parents=True)
+
+        class _FakeDist:
+            def __init__(self, direct_url_text: str | None) -> None:
+                self.metadata = {"Name": "lever-secondbrain"}
+                self._path = dist_info
+                self._direct_url_text = direct_url_text
+
+            def read_text(self, filename: str) -> str | None:
+                if filename == "direct_url.json":
+                    return self._direct_url_text
+                return None
+
+        clean_env = {k: v for k, v in os.environ.items() if k not in ("SECONDBRAIN_ROOT", "SB_REPO_ROOT")}
+        cases = [
+            ("missing_direct_url", None),
+            ("wheel_archive_info", json.dumps({"url": "https://example.invalid/lever_secondbrain-0.1.2-py3-none-any.whl", "archive_info": {}})),
+            ("dir_info_editable_false", json.dumps({"url": "file:///tmp/src", "dir_info": {"editable": False}})),
+        ]
+        for label, direct_url_text in cases:
+            with self.subTest(case=label):
+                fake_dist = _FakeDist(direct_url_text)
+                with mock.patch.dict(os.environ, clean_env, clear=True), \
+                     mock.patch.object(paths_mod, "_is_installed_wheel", return_value=False), \
+                     mock.patch.object(importlib_metadata, "distributions", return_value=[fake_dist]), \
+                     mock.patch.object(sys, "path", [str(site_packages)]), \
+                     mock.patch.object(Path, "cwd", return_value=empty_cwd), \
+                     mock.patch.object(sys, "argv", ["/tmp/venv/bin/secondbrain", "init"]):
+                    self.assertFalse(paths_mod._is_editable_install())
+                    self.assertEqual(paths_mod.repo_root_of(None), REPO.resolve())
+
     def test_adopted_modules_delegate_to_repo_root_of(self) -> None:
         ws = self.base / "ws"
         (ws / ".runtime").mkdir(parents=True)

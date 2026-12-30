@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lever-secondbrain"
-version = "0.1.2"
+version = "0.2.0"
 description = "Local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty kernel with 3-channel MCP server (Python 3.9+ stdlib only)"
 readme = "README.md"
 license = "AGPL-3.0-only"

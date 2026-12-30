@@ -609,7 +609,13 @@ def _dump_toml_table(data: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
+def _atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    preserve_stat: os.stat_result | None = None,
+    inherit_parent_owner: bool = False,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
@@ -617,6 +623,49 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()
+            if os.name == "posix":
+                raw_fd = fh.fileno()
+                euid = os.geteuid() if hasattr(os, "geteuid") else None
+                if preserve_stat is not None:
+                    target_mode = stat.S_IMODE(preserve_stat.st_mode)
+                    if euid == 0:
+                        if preserve_stat.st_uid == 0 and (target_mode & 0o044) == 0:
+                            target_mode |= 0o044
+                        if hasattr(os, "fchown"):
+                            try:
+                                os.fchown(raw_fd, preserve_stat.st_uid, preserve_stat.st_gid)
+                            except OSError:
+                                pass
+                    if hasattr(os, "fchmod"):
+                        try:
+                            os.fchmod(raw_fd, target_mode)
+                        except OSError:
+                            pass
+                elif inherit_parent_owner and euid == 0:
+                    try:
+                        parent_st = os.stat(path.parent)
+                    except OSError:
+                        parent_st = None
+                    if parent_st is not None and parent_st.st_uid != 0 and hasattr(os, "fchown"):
+                        try:
+                            os.fchown(raw_fd, parent_st.st_uid, parent_st.st_gid)
+                        except OSError:
+                            if hasattr(os, "fchmod"):
+                                try:
+                                    os.fchmod(raw_fd, 0o644)
+                                except OSError:
+                                    pass
+                        else:
+                            if hasattr(os, "fchmod"):
+                                try:
+                                    os.fchmod(raw_fd, 0o600)
+                                except OSError:
+                                    pass
+                    elif hasattr(os, "fchmod"):
+                        try:
+                            os.fchmod(raw_fd, 0o644)
+                        except OSError:
+                            pass
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
     except BaseException:
@@ -627,8 +676,19 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
         raise
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    _atomic_write_bytes(path, text.encode("utf-8"))
+def _atomic_write_text(
+    path: Path,
+    text: str,
+    *,
+    preserve_stat: os.stat_result | None = None,
+    inherit_parent_owner: bool = False,
+) -> None:
+    _atomic_write_bytes(
+        path,
+        text.encode("utf-8"),
+        preserve_stat=preserve_stat,
+        inherit_parent_owner=inherit_parent_owner,
+    )
 
 
 def _persist_seal_config(root: Path, *, mode: str, grace_days: int) -> Path:
@@ -665,6 +725,22 @@ def _persist_seal_config(root: Path, *, mode: str, grace_days: int) -> Path:
         seal_section = dict(data.get("seal") or {}) if "seal" in data else {}
         seal_section["mode"] = mode
         seal_section["grace_days"] = int(grace_days)
+
+        # Skip rewriting when [seal] already matches (preserves user comments & avoids root churn).
+        if st is not None and original_data.get("seal") == seal_section:
+            if (
+                os.name == "posix"
+                and hasattr(os, "geteuid")
+                and os.geteuid() == 0
+                and st.st_uid == 0
+                and (stat.S_IMODE(st.st_mode) & 0o044) == 0
+            ):
+                try:
+                    os.chmod(hpath, stat.S_IMODE(st.st_mode) | 0o044)
+                except OSError:
+                    pass
+            return hpath
+
         data["seal"] = seal_section
 
         serialized = _dump_toml_table(data)
@@ -678,7 +754,12 @@ def _persist_seal_config(root: Path, *, mode: str, grace_days: int) -> Path:
         if orig_non_seal != new_non_seal or reparsed.get("seal") != seal_section:
             raise SealError(f"refusing to overwrite {hpath.name}: TOML round-trip verification failed")
 
-        _atomic_write_text(hpath, serialized)
+        _atomic_write_text(
+            hpath,
+            serialized,
+            preserve_stat=st,
+            inherit_parent_owner=True,
+        )
     return hpath
 
 

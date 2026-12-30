@@ -21,6 +21,7 @@ from lever_secondbrain.capture.noise import is_injected_user_noise
 from lever_secondbrain.query import reader
 from lever_secondbrain.runtime.filelock import lock_file, unlock_file
 from lever_secondbrain.runtime.paths import memory_dir, repo_root_of
+from lever_secondbrain.runtime.planes import is_entry_suppressed, load_suppressed_entries
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 
 STATE_REL = Path(".runtime") / "state" / "fts5.sqlite"
@@ -306,6 +307,7 @@ def _populate_index(
     mdir: Path,
     *,
     reset: bool,
+    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
 ) -> dict[str, int]:
     now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     known = {} if reset else {row["path"]: row for row in conn.execute("SELECT path, mtime, size FROM files")}
@@ -324,12 +326,14 @@ def _populate_index(
             files_skipped += 1
             continue
         try:
-            hits = reader._parse_file(md, mdir)
+            hits = reader._parse_file(md, mdir, suppressed=suppressed)
         except OSError:
             hits = []
         conn.execute("DELETE FROM entries WHERE path = ?", (rel,))
         rows = []
         for hit in hits:
+            if suppressed is not None and is_entry_suppressed(hit.entry_id, hit.coordinate, suppressed):
+                continue
             body = _strip_meta(hit.content)
             if not body:
                 continue
@@ -382,6 +386,7 @@ def index_memory(
     if not mdir.is_dir():
         raise StateError("01-memory directory not found: " + str(mdir))
 
+    suppressed = load_suppressed_entries(root)
     lock_file = db.parent / ".fts5.lock"
     with _fts_write_lock(lock_file):
         _sweep_stale_rebuild_files(db.parent)
@@ -395,7 +400,7 @@ def index_memory(
                 # Build in DELETE mode and checkpoint before atomic replace so no
                 # orphan -wal/-shm sidecars can corrupt the swapped database.
                 conn = _connect(tmp_db, ensure_schema=True, journal_mode="DELETE")
-                stats = _populate_index(conn, mdir, reset=True)
+                stats = _populate_index(conn, mdir, reset=True, suppressed=suppressed)
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 conn.execute("PRAGMA journal_mode=DELETE")
                 conn.close()
@@ -411,7 +416,7 @@ def index_memory(
         else:
             conn = _connect(db, ensure_schema=True, journal_mode="WAL")
             try:
-                stats = _populate_index(conn, mdir, reset=False)
+                stats = _populate_index(conn, mdir, reset=False, suppressed=suppressed)
             finally:
                 conn.close()
 
@@ -456,6 +461,7 @@ def _adjacent_context(
     root: Path,
     redact_output: bool,
     file_cache: dict[str, list[reader.MemoryHit]],
+    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
 ) -> dict[str, list[dict]]:
     if window <= 0:
         return {"before": [], "after": []}
@@ -472,7 +478,7 @@ def _adjacent_context(
                 if is_protected_path(target, mdir) or not target.is_file():
                     file_cache[rel_path] = []
                 else:
-                    parsed = reader._parse_file(target, mdir)
+                    parsed = reader._parse_file(target, mdir, suppressed=suppressed)
                     file_cache[rel_path] = [
                         h
                         for h in parsed
@@ -480,6 +486,7 @@ def _adjacent_context(
                             has_stop_marker(h.content)
                             or has_stop_marker(_strip_meta(h.content))
                             or (h.role == "user" and is_injected_user_noise(_strip_meta(h.content)))
+                            or (suppressed is not None and is_entry_suppressed(h.entry_id, h.coordinate, suppressed))
                         )
                     ]
             except (OSError, ValueError):
@@ -637,11 +644,16 @@ def search(
             conn.close()
 
     mdir = memory_dir(root, vault)
+    suppressed = load_suppressed_entries(root)
     fm_stop_cache: dict[str, bool] = {}
 
     def _row_allowed(row: sqlite3.Row) -> bool:
         path_val = str(row["path"] or "")
         body_val = str(row["content"] or "")
+        eid_val = str(row["entry_id"] or "")
+        coord_val = str(row["coordinate"] or "")
+        if is_entry_suppressed(eid_val, coord_val, suppressed):
+            return False
         if path_val and is_protected_path(Path(path_val), mdir):
             return False
         if path_val and _file_frontmatter_has_stop_marker(path_val, mdir, fm_stop_cache):
@@ -721,6 +733,7 @@ def search(
                 root=root,
                 redact_output=redact_output,
                 file_cache=file_cache,
+                suppressed=suppressed,
             )
         hits.append(item)
 

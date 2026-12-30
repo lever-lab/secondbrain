@@ -7,9 +7,11 @@ All fixtures are synthetic and fully anonymized.
 from __future__ import annotations
 
 import ast
+import builtins
 import datetime as dt
 import importlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -282,6 +284,132 @@ class HealthContractMonitoringTests(unittest.TestCase):
         self.assertIs(rep["gc"]["available"], False)
         self.assertIn("mock gc io failure", rep["gc"]["error"])
         self.assertTrue(any("gc status check error: mock gc io failure" in w for w in rep["warnings"]))
+
+    def test_gc_oserror_on_import_reports_unavailable_and_attention(self) -> None:
+        import lever_secondbrain.runtime as runtime_pkg
+
+        had_attr = hasattr(runtime_pkg, "gc")
+        orig_attr = getattr(runtime_pkg, "gc", None)
+        orig_import = builtins.__import__
+        if had_attr:
+            delattr(runtime_pkg, "gc")
+
+        def failing_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "lever_secondbrain.runtime" and fromlist and "gc" in fromlist:
+                raise OSError("permission denied reading gc.py")
+            if name == "lever_secondbrain.runtime.gc":
+                raise OSError("permission denied reading gc.py")
+            return orig_import(name, globals, locals, fromlist, level)
+
+        try:
+            with mock.patch.dict(sys.modules), mock.patch("builtins.__import__", side_effect=failing_import):
+                sys.modules.pop("lever_secondbrain.runtime.gc", None)
+                rep = H.collect_health(self.root)
+        finally:
+            if had_attr:
+                setattr(runtime_pkg, "gc", orig_attr)
+
+        self.assertEqual(rep["status"], "attention")
+        self.assertIs(rep["gc"]["available"], False)
+        self.assertIn("permission denied reading gc.py", rep["gc"]["error"])
+        self.assertTrue(any("gc status check error: permission denied reading gc.py" in w for w in rep["warnings"]))
+
+    def test_gc_import_error_inside_collect_gc_status_reports_unavailable(self) -> None:
+        with mock.patch(
+            "lever_secondbrain.runtime.gc.collect_gc_status",
+            side_effect=ImportError("missing transitive dep"),
+        ):
+            rep = H.collect_health(self.root)
+
+        self.assertEqual(rep["status"], "attention")
+        self.assertIs(rep["gc"]["available"], False)
+        self.assertIn("missing transitive dep", rep["gc"]["error"])
+        self.assertTrue(any("gc health unavailable: missing transitive dep" in w for w in rep["warnings"]))
+
+    def test_unconfigured_seal_exception_preserves_error_without_warning(self) -> None:
+        with mock.patch(
+            "lever_secondbrain.runtime.seal.seal_status",
+            side_effect=OSError("mock seal io error"),
+        ):
+            rep_unconfigured = H.collect_health(self.root)
+
+        self.assertEqual(rep_unconfigured["status"], "ok")
+        self.assertIs(rep_unconfigured["seal"]["configured"], False)
+        self.assertEqual(rep_unconfigured["seal"]["configured_mode"], "off")
+        self.assertEqual(rep_unconfigured["seal"]["error"], "mock seal io error")
+        self.assertFalse(any("seal" in w.lower() for w in rep_unconfigured["warnings"]))
+
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[seal]\nmode = \"soft\"\ngrace_days = 7\n",
+            encoding="utf-8",
+        )
+        with mock.patch(
+            "lever_secondbrain.runtime.seal.seal_status",
+            side_effect=OSError("mock seal io error"),
+        ):
+            rep_configured = H.collect_health(self.root)
+
+        self.assertEqual(rep_configured["status"], "attention")
+        self.assertIs(rep_configured["seal"]["configured"], True)
+        self.assertEqual(rep_configured["seal"]["configured_mode"], "soft")
+        self.assertEqual(rep_configured["seal"]["error"], "mock seal io error")
+        self.assertTrue(any("seal status check error: mock seal io error" in w for w in rep_configured["warnings"]))
+
+    def test_readonly_0555_repo_and_vault_collect_health_all_new_sections(self) -> None:
+        from lever_secondbrain.runtime import audit as A
+        from lever_secondbrain.state import fts as F
+
+        pfile = self.root / "vault" / "00-principles" / "00-personal-principles.md"
+        pfile.parent.mkdir(parents=True, exist_ok=True)
+        pfile.write_text("# Principles\n", encoding="utf-8")
+
+        mfile = self.root / "vault" / "01-memory" / "dialogue" / "2026-12-30__agy.md"
+        mfile.parent.mkdir(parents=True, exist_ok=True)
+        mfile.write_text(
+            "---\nkind: dialogue\n---\n\n## [10:00] user · id:ro-1\nreadonly check\n",
+            encoding="utf-8",
+        )
+        F.index_memory(repo_root=self.root)
+        logs_dir = self.root / ".runtime" / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        (logs_dir / "jobs.log").write_text("ok\n", encoding="utf-8")
+
+        before_paths = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
+        all_dirs: list[Path] = []
+        all_files: list[Path] = []
+        for dirpath, _, filenames in os.walk(self.root):
+            all_dirs.append(Path(dirpath))
+            for fn in filenames:
+                all_files.append(Path(dirpath) / fn)
+
+        for fp in all_files:
+            os.chmod(fp, 0o444)
+        for dp in sorted(all_dirs, key=lambda p: len(p.parts), reverse=True):
+            os.chmod(dp, 0o555)
+        try:
+            rep = H.collect_health(self.root)
+        finally:
+            for dp in sorted(all_dirs, key=lambda p: len(p.parts)):
+                try:
+                    os.chmod(dp, 0o755)
+                except OSError:
+                    pass
+            for fp in all_files:
+                try:
+                    os.chmod(fp, 0o644)
+                except OSError:
+                    pass
+
+        after_paths = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
+        self.assertEqual(after_paths, before_paths)
+        self.assertFalse(A.audit_log_path(self.root).exists())
+        self.assertEqual(rep["status"], "ok")
+        self.assertIn("vault/00-principles", rep["planes"]["immutable"])
+        self.assertIn("vault/01-memory", rep["planes"]["immutable"])
+        self.assertFalse(rep["seal"]["configured"])
+        self.assertGreaterEqual(rep["seal"]["immutable_files"], 2)
+        self.assertTrue(rep["gc"]["available"])
+        self.assertGreater(rep["gc"]["runtime_bytes"], 0)
 
     def test_stale_primary_alias_triggers_degraded(self) -> None:
         self._write_jobs({

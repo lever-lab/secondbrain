@@ -223,11 +223,23 @@ def _collect_seal_health(root: Path, vault: Path | None) -> tuple[dict[str, Any]
     try:
         raw = SL.seal_status(root, vault=vault)
     except (SL.SealError, PL.PlaneViolationError, ValueError, OSError) as exc:
+        configured = False
+        configured_mode = "off"
+        grace_days = 0
+        try:
+            from lever_secondbrain.runtime import config as runtime_config
+
+            scfg = runtime_config.load_seal_config(root)
+            configured = bool(scfg.configured)
+            configured_mode = str(scfg.mode or "off")
+            grace_days = int(scfg.grace_days)
+        except (ValueError, OSError):
+            pass
         return {
-            "configured": False,
-            "configured_mode": "off",
+            "configured": configured,
+            "configured_mode": configured_mode,
             "effective_level": "off",
-            "grace_days": 0,
+            "grace_days": grace_days,
             "immutable_files": 0,
             "sealed_readonly": 0,
             "sealed_append": 0,
@@ -266,13 +278,13 @@ def _collect_gc_health(root: Path, vault: Path | None) -> tuple[dict[str, Any], 
     }
     try:
         from lever_secondbrain.runtime import gc as GC
+
+        raw = GC.collect_gc_status(root, vault=vault)
     except ImportError as exc:
         err_gc = dict(default_gc)
         err_gc["error"] = str(exc)
         return err_gc, f"gc health unavailable: {exc}"
-    try:
-        raw = GC.collect_gc_status(root, vault=vault)
-    except (ValueError, OSError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         err_gc = dict(default_gc)
         err_gc["error"] = str(exc)
         return err_gc, f"gc status check error: {exc}"
@@ -454,16 +466,17 @@ def collect_health(
             warnings.append(f"01-memory integrity error: {integrity_info['error']}")
     if planes_err:
         warnings.append(planes_err)
-    if seal_err:
-        warnings.append(seal_err)
-    elif seal_info["configured"] and seal_info["configured_mode"] != "off":
-        if seal_info["unsupported_fs"]:
-            reason = seal_info["unsupported_reason"] or "filesystem does not support OS sealing"
-            warnings.append(f"OS seal unsupported on filesystem: {reason}")
-        if int(seal_info.get("unsealed_outside_grace") or 0) > 0:
-            warnings.append(
-                f"OS seal: {seal_info['unsealed_outside_grace']} immutable file(s) unsealed outside grace window"
-            )
+    if seal_info.get("configured") and seal_info.get("configured_mode") != "off":
+        if seal_err:
+            warnings.append(seal_err)
+        else:
+            if seal_info["unsupported_fs"]:
+                reason = seal_info["unsupported_reason"] or "filesystem does not support OS sealing"
+                warnings.append(f"OS seal unsupported on filesystem: {reason}")
+            if int(seal_info.get("unsealed_outside_grace") or 0) > 0:
+                warnings.append(
+                    f"OS seal: {seal_info['unsealed_outside_grace']} immutable file(s) unsealed outside grace window"
+                )
     if gc_err:
         warnings.append(gc_err)
     else:

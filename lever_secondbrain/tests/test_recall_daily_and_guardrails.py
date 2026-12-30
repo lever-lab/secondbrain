@@ -330,12 +330,12 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
                     timestamp=base_dt + dt.timedelta(minutes=idx),
                     source="agy",
                     role="user" if idx % 2 == 0 else "assistant",
-                    content=f"Date bounded entry #{idx:02d}",
+                    content=f"Date bounded entry #{idx:03d}",
                     kind="dialogue",
-                    entry_id=f"dt-{idx:02d}",
-                    session=f"sess-date-{idx // 25}",
+                    entry_id=f"dt-{idx:03d}",
+                    session=f"sess-date-{idx // 100}",
                 )
-                for idx in range(70)
+                for idx in range(505)
             ],
             repo_root=self.root,
         )
@@ -349,12 +349,13 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         rep = RS.trace(self.root, "date", date=day)
         self.assertEqual(rep["mode"], "date")
         self.assertFalse(rep["grouped"])
-        self.assertEqual(rep["count"], RS.DEFAULT_DATE_TRACE_LIMIT)
-        self.assertEqual(rep["total_matched"], 70)
+        self.assertEqual(rep["count"], 50)
+        self.assertEqual(len(rep["entries"]), 50)
+        self.assertEqual(rep["total_matched"], 505)
         self.assertEqual(rep["limit"], RS.DEFAULT_DATE_TRACE_LIMIT)
         self.assertTrue(rep["truncated"])
-        self.assertEqual(rep["total_sessions"], 3)
-        self.assertEqual(len(rep["session_summary"]), 3)
+        self.assertEqual(rep["total_sessions"], 6)
+        self.assertEqual(len(rep["session_summary"]), 6)
         self.assertIn("hint", rep)
 
         # group_by_session=True matches mode='range' shape
@@ -364,15 +365,18 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual(rep_grp["limit"], 20)
         self.assertTrue(rep_grp["truncated"])
         self.assertEqual(sum(len(s["entries"]) for s in rep_grp["sessions"]), 20)
-        self.assertEqual(rep_grp["total_sessions"], 3)
-        self.assertEqual(len(rep_grp["session_summary"]), 3)
+        self.assertEqual(rep_grp["total_sessions"], 6)
+        self.assertEqual(len(rep_grp["session_summary"]), 6)
 
         # Limit clamped to MAX_DATE_TRACE_LIMIT (500)
         rep_max = RS.trace(self.root, "date", date=day, limit=9999)
-        self.assertEqual(rep_max["limit"], RS.MAX_DATE_TRACE_LIMIT)
-        self.assertEqual(rep_max["count"], 70)
-        self.assertFalse(rep_max["truncated"])
-        self.assertNotIn("session_summary", rep_max)
+        self.assertEqual(rep_max["limit"], 500)
+        self.assertEqual(rep_max["count"], 500)
+        self.assertEqual(len(rep_max["entries"]), 500)
+        self.assertEqual(rep_max["total_matched"], 505)
+        self.assertTrue(rep_max["truncated"])
+        self.assertIn("session_summary", rep_max)
+        self.assertIn("hint", rep_max)
 
     def test_mcp_schema_http_trace_and_cli_parity(self) -> None:
         day = "2026-12-28"
@@ -764,9 +768,16 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertIn("session_summary", frames[1]["error"]["message"])
 
     def test_daily_cutoff_date_mismatch_and_suppression_invalidates_stale_digest(self) -> None:
-        # 1. Cross-day mismatched cutoff date (2026-12-30 inside 2026-12-29.md) -> delta_from_start_of_day
+        # 1. Cross-day mismatched cutoff date (header and conflicting body lines) -> delta_from_start_of_day
         self.assertEqual(
             RS._parse_daily_cutoff("<!-- sb-views-1 derived | cutoff: 2026-12-30 23:55 -->\n", "2026-12-29"),
+            (None, None, None),
+        )
+        self.assertEqual(
+            RS._parse_daily_cutoff(
+                "# Daily digest 2026-12-29\ncutoff: 2026-12-30 14:00\ncutoff: 2026-12-29 23:59\n",
+                "2026-12-29",
+            ),
             (None, None, None),
         )
         day = "2026-12-29"
@@ -784,12 +795,12 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
                 ),
                 CaptureEntry(
                     timestamp=dt.datetime(2026, 12, 29, 11, 0, 0, tzinfo=tz),
-                    source="agy",
+                    source="dsh",
                     role="user",
                     content="WITHDRAWN_DIGEST_SECRET_999 entry on 2026-12-29.",
                     kind="dialogue",
                     entry_id="d29-withdraw",
-                    session="sess-29",
+                    session="sess-29-b",
                 ),
             ],
             repo_root=self.root,
@@ -804,6 +815,28 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertIsNone(mismatch_rep["cutoff"])
         self.assertEqual(mismatch_rep["delta_scope"], "delta_from_start_of_day")
         self.assertEqual(mismatch_rep["delta_count"], 2)
+
+        # Filtered mode='daily' (session_id / source / stream) bypasses whole-day digest -> live_fallback
+        _write(
+            digest_path,
+            (
+                f"<!-- sb-views-1 derived | date: {day} | cutoff: {day} 23:55 -->\n"
+                f"# Daily digest {day}\n\nWhole day digest.\n"
+            ),
+        )
+        for filter_kw, expected_eid in (
+            ({"session_id": "sess-29"}, "d29-keep"),
+            ({"source": "dsh"}, "d29-withdraw"),
+            ({"stream": "dialogue"}, None),
+        ):
+            f_rep = RS.trace(self.root, "daily", date=day, **filter_kw)
+            self.assertEqual(f_rep["status"], "live_fallback")
+            self.assertEqual(f_rep["fallback"], "filtered_daily_query")
+            self.assertIsNone(f_rep["digest"])
+            if expected_eid:
+                self.assertEqual([e["entry_id"] for e in f_rep["entries"]], [expected_eid])
+            else:
+                self.assertEqual(len(f_rep["entries"]), 2)
 
         # 2. Build valid complete daily digest -> suppress entry -> trace(mode='daily') invalidates stale digest
         _write(
@@ -826,8 +859,12 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual([e["entry_id"] for e in stale_rep["entries"]], ["d29-keep"])
         self.assertNotIn("WITHDRAWN_DIGEST_SECRET_999", json.dumps(stale_rep))
 
-        # 3. End-to-end: suppress -> build_views -> trace(daily) succeeds -> unsuppress -> live_fallback
-        def _fake_llm(_sys: str, _usr: str) -> str:
+        # 3. End-to-end: suppress A -> build_views (assert prompt excludes A & includes B) -> trace succeeds
+        digest_path.unlink()
+        captured_prompts: list[tuple[str, str]] = []
+
+        def _fake_llm(sys_p: str, usr_p: str) -> str:
+            captured_prompts.append((sys_p, usr_p))
             return json.dumps(
                 {
                     "daily": f"# Daily digest {day}\n\nRebuilt clean digest referencing `{res[0].coordinate}`.\n",
@@ -840,14 +877,28 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         build_rep = VB.build_views(day, repo_root=self.root, lang="en", llm=_fake_llm)
         self.assertTrue(build_rep["ok"])
         self.assertEqual(build_rep["suppressed_hash"], PL.suppressed_state_hash(self.root))
+        self.assertTrue(captured_prompts)
+        self.assertNotIn("WITHDRAWN_DIGEST_SECRET_999", captured_prompts[-1][1])
+        self.assertIn("Normal entry on 2026-12-29.", captured_prompts[-1][1])
+
         rebuilt_rep = RS.trace(self.root, "daily", date=day)
         self.assertEqual(rebuilt_rep["status"], "partial_with_delta")
         self.assertEqual(rebuilt_rep["cutoff"], f"{day} 10:00")
         self.assertEqual(rebuilt_rep["delta_count"], 0)
         self.assertIn("Rebuilt clean digest", rebuilt_rep["digest"])
 
-        # Unsuppressing invalidates the previously built suppressed_hash digest until rebuilt
-        (self.root / ".runtime" / "capture_suppressed_ids.txt").write_text("", encoding="utf-8")
+        # Swapping suppression from entry-B (d29-withdraw) to entry-A (d29-keep) invalidates digest and excludes A
+        supp_file = self.root / ".runtime" / "capture_suppressed_ids.txt"
+        supp_file.write_text("", encoding="utf-8")
+        PL.suppress_entry(res[0].coordinate, "swap suppression to d29-keep", repo_root=self.root)
+        swap_rep = RS.trace(self.root, "daily", date=day)
+        self.assertEqual(swap_rep["status"], "live_fallback")
+        self.assertEqual(swap_rep["fallback"], "suppressed_entries_active")
+        self.assertIsNone(swap_rep["digest"])
+        self.assertEqual([e["entry_id"] for e in swap_rep["entries"]], ["d29-withdraw"])
+
+        # Unsuppressing all invalidates previously built suppressed_hash digest until rebuilt
+        supp_file.write_text("", encoding="utf-8")
         unsup_rep = RS.trace(self.root, "daily", date=day)
         self.assertEqual(unsup_rep["status"], "live_fallback")
         self.assertEqual(unsup_rep["fallback"], "suppressed_entries_active")

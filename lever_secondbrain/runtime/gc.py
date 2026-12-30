@@ -18,6 +18,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import stat
 import sys
 import time
 from pathlib import Path
@@ -366,13 +367,15 @@ def _resolve_log_protection_context(
     formal_backup_dir: Path | None = None,
 ) -> tuple[planes.PlanePolicy | None, Path | None]:
     pol = policy
-    if pol is None:
-        inferred = repo_root_of(repo_root) if repo_root is not None else _infer_repo_root_for_path(target)
-        if inferred is not None:
-            pol = planes.resolve_planes(inferred, vault)
+    inferred_root = repo_root_of(repo_root) if repo_root is not None else _infer_repo_root_for_path(target)
+    if pol is None and inferred_root is not None:
+        pol = planes.resolve_planes(inferred_root, vault)
     fb = formal_backup_dir
-    if fb is None and pol is not None:
-        fb = _resolve_formal_backup_dir(pol.repo_root)
+    if fb is None:
+        if pol is not None:
+            fb = _resolve_formal_backup_dir(pol.repo_root)
+        elif inferred_root is not None:
+            fb = _resolve_formal_backup_dir(inferred_root)
     return pol, fb
 
 
@@ -389,25 +392,41 @@ def _assert_ephemeral_log_path(
     )
     if _has_symlink_component(cand, stop):
         raise GCError(f"refusing to rotate symlink log path: {cand}")
-    if policy is not None:
-        if privacy.is_protected_path(cand, policy.vault_dir) or privacy.is_protected_path(
-            cand, policy.repo_root
-        ):
-            raise planes.PlaneViolationError(f"refusing to rotate protected log path: {cand}")
-        if formal_backup_dir is not None and _is_under_or_equal(
-            cand.resolve(strict=False), formal_backup_dir
-        ):
-            raise planes.PlaneViolationError(
-                f"refusing to rotate log path inside formal backup dir: {cand}"
-            )
-        planes.assert_not_immutable(cand, action="rotate log", policy=policy)
-        if planes.classify_path(cand, policy=policy) != "ephemeral":
-            raise planes.PlaneViolationError(
-                f"refusing to rotate non-ephemeral log path: {cand}"
-            )
-    else:
-        if privacy.is_protected_path(cand):
-            raise planes.PlaneViolationError(f"refusing to rotate protected log path: {cand}")
+    if formal_backup_dir is not None and _is_under_or_equal(
+        cand.resolve(strict=False), formal_backup_dir
+    ):
+        raise planes.PlaneViolationError(
+            f"refusing to rotate log path inside formal backup dir: {cand}"
+        )
+    if policy is None:
+        raise planes.PlaneViolationError(
+            f"refusing log operation without established ephemeral plane policy: {cand}"
+        )
+    if privacy.is_protected_path(cand, policy.vault_dir) or privacy.is_protected_path(
+        cand, policy.repo_root
+    ):
+        raise planes.PlaneViolationError(f"refusing to rotate protected log path: {cand}")
+    planes.assert_not_immutable(cand, action="rotate log", policy=policy)
+    if planes.classify_path(cand, policy=policy) != "ephemeral":
+        raise planes.PlaneViolationError(
+            f"refusing to rotate non-ephemeral log path: {cand}"
+        )
+
+
+def _assert_regular_log_participant(
+    cand: Path,
+    *,
+    policy: planes.PlanePolicy | None,
+    formal_backup_dir: Path | None,
+) -> None:
+    _assert_ephemeral_log_path(cand, policy=policy, formal_backup_dir=formal_backup_dir)
+    if cand.exists() or cand.is_symlink():
+        try:
+            st = cand.lstat()
+        except OSError as exc:
+            raise GCError(f"cannot stat log participant {cand}: {exc}") from exc
+        if not stat.S_ISREG(st.st_mode):
+            raise GCError(f"refusing to rotate non-regular log participant: {cand}")
 
 
 def _excess_log_generations(target: Path, keep: int) -> list[Path]:
@@ -423,6 +442,36 @@ def _excess_log_generations(target: Path, keep: int) -> list[Path]:
     except OSError:
         pass
     return out
+
+
+def _reconcile_log_recovery_artifacts(
+    target: Path,
+    *,
+    stage: Path,
+    keep_bak: Path,
+    keep: int,
+) -> None:
+    """Reconcile any pre-existing ``.rotating`` / ``.bak`` recovery files under lock."""
+    first = target.with_name(f"{target.name}.1")
+    top_dst = target.with_name(f"{target.name}.{keep}")
+    if stage.exists():
+        if not first.exists():
+            os.replace(stage, first)
+            if keep_bak.exists():
+                keep_bak.unlink()
+        elif not target.exists():
+            os.replace(stage, target)
+            if keep_bak.exists() and not top_dst.exists():
+                os.replace(keep_bak, top_dst)
+        else:
+            raise GCError(
+                f"ambiguous pre-existing rotation artifact {stage} alongside {target} and {first}"
+            )
+    elif keep_bak.exists():
+        if not top_dst.exists():
+            os.replace(keep_bak, top_dst)
+        else:
+            keep_bak.unlink()
 
 
 def _rotate_log_file_unlocked(
@@ -442,7 +491,9 @@ def _rotate_log_file_unlocked(
     for gen in range(1, keep + 1):
         paths_to_verify.append(target.with_name(f"{target.name}.{gen}"))
     for cand in paths_to_verify:
-        _assert_ephemeral_log_path(cand, policy=policy, formal_backup_dir=formal_backup_dir)
+        _assert_regular_log_participant(cand, policy=policy, formal_backup_dir=formal_backup_dir)
+
+    _reconcile_log_recovery_artifacts(target, stage=stage, keep_bak=keep_bak, keep=keep)
 
     if not target.is_file():
         return False
@@ -470,25 +521,30 @@ def _rotate_log_file_unlocked(
 
         first = target.with_name(f"{target.name}.1")
         os.replace(stage, first)
-    except BaseException:
+    except BaseException as exc:
+        rollback_errors: list[str] = []
         for dst, src in reversed(moved):
             try:
                 if dst.exists() and not src.exists():
                     os.replace(dst, src)
-            except OSError:
-                pass
+            except OSError as rb_exc:
+                rollback_errors.append(f"{dst.name}->{src.name}: {rb_exc}")
         if bak_created:
             try:
                 top_dst = target.with_name(f"{target.name}.{keep}")
                 if keep_bak.exists() and not top_dst.exists():
                     os.replace(keep_bak, top_dst)
-            except OSError:
-                pass
+            except OSError as rb_exc:
+                rollback_errors.append(f"{keep_bak.name}->{target.name}.{keep}: {rb_exc}")
         try:
             if stage.exists() and not target.exists():
                 os.replace(stage, target)
-        except OSError:
-            pass
+        except OSError as rb_exc:
+            rollback_errors.append(f"{stage.name}->{target.name}: {rb_exc}")
+        if rollback_errors:
+            raise GCError(
+                f"log rotation failed ({exc}) and rollback was incomplete: {'; '.join(rollback_errors)}"
+            ) from exc
         raise
 
     if bak_created and keep_bak.exists():
@@ -530,22 +586,23 @@ def rotate_log_file(
         policy=policy,
         formal_backup_dir=formal_backup_dir,
     )
-    # Check PlanePolicy & symlink safety before any lock/rename even when file is below threshold.
-    _assert_ephemeral_log_path(target, policy=pol, formal_backup_dir=fb)
+    stage = target.with_name(f".{target.name}.rotating")
+    keep_bak = target.with_name(f".{target.name}.{keep}.bak")
+    for cand in [target, stage, keep_bak, *_excess_log_generations(target, keep)]:
+        _assert_regular_log_participant(cand, policy=pol, formal_backup_dir=fb)
     for gen in range(1, keep + 1):
-        _assert_ephemeral_log_path(
+        _assert_regular_log_participant(
             target.with_name(f"{target.name}.{gen}"), policy=pol, formal_backup_dir=fb
         )
-    for old_gen in _excess_log_generations(target, keep):
-        _assert_ephemeral_log_path(old_gen, policy=pol, formal_backup_dir=fb)
 
-    if not target.is_file():
+    if not target.is_file() and not stage.exists() and not keep_bak.exists():
         return False
-    try:
-        if target.stat().st_size < max_bytes:
+    if target.is_file() and not stage.exists() and not keep_bak.exists():
+        try:
+            if target.stat().st_size < max_bytes:
+                return False
+        except OSError:
             return False
-    except OSError:
-        return False
 
     lock_path = log_lock_path(target)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -575,6 +632,18 @@ def rotate_log_file(
         fh.close()
 
 
+def _write_append_bytes(target: Path, payload: bytes) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    fd = os.open(str(target), flags, 0o644)
+    try:
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            written += os.write(fd, view[written:])
+    finally:
+        os.close(fd)
+
+
 def append_log_with_rotation(
     path: Path,
     payload: bytes,
@@ -583,8 +652,32 @@ def append_log_with_rotation(
 ) -> bool:
     """Append ``payload`` to ``path`` while coordinating best-effort, non-blocking rotation."""
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = log_lock_path(target)
+
+    pol: planes.PlanePolicy | None = None
+    fb: Path | None = None
+    corrupt_config = False
+    try:
+        pol, fb = _resolve_log_protection_context(target, repo_root=repo_root)
+    except (OSError, ValueError, GCError):
+        corrupt_config = True
+
+    if not corrupt_config:
+        _assert_regular_log_participant(target, policy=pol, formal_backup_dir=fb)
+    else:
+        if repo_root is None:
+            raise planes.PlaneViolationError(
+                f"refusing log operation without established ephemeral plane policy: {target}"
+            )
+        root_p = repo_root_of(Path(repo_root))
+        if _has_symlink_component(target, root_p if _is_under_or_equal(target, root_p) else None):
+            raise GCError(f"refusing to rotate symlink log path: {target}")
+        if privacy.is_protected_path(target, root_p) or privacy.is_protected_path(target):
+            raise planes.PlaneViolationError(f"refusing protected log path: {target}")
+        logs_dir = load_paths(root_p)["logs"].resolve(strict=False)
+        if not _is_under_or_equal(target.resolve(strict=False), logs_dir):
+            raise planes.PlaneViolationError(
+                f"refusing log write outside logs dir under malformed config: {target}"
+            )
 
     defaults = GCConfig()
     max_bytes = defaults.log_max_bytes
@@ -596,31 +689,27 @@ def append_log_with_rotation(
         except (OSError, ValueError):
             pass
 
+    lock_path = log_lock_path(target)
     try:
         cur_size = int(target.stat().st_size) if target.is_file() else 0
     except OSError:
         cur_size = 0
 
     if not lock_path.exists() and cur_size < max_bytes:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
-        fd = os.open(str(target), flags, 0o644)
-        try:
-            view = memoryview(payload)
-            written = 0
-            while written < len(view):
-                written += os.write(fd, view[written:])
-        finally:
-            os.close(fd)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _write_append_bytes(target, payload)
         return True
 
+    target.parent.mkdir(parents=True, exist_ok=True)
     fh = lock_path.open("a+", encoding="utf-8")
     locked = False
     try:
         if try_lock_exclusive(fh):
             locked = True
-            if target.is_file():
+            if not corrupt_config:
+                _assert_regular_log_participant(target, policy=pol, formal_backup_dir=fb)
+            if not corrupt_config and target.is_file():
                 try:
-                    pol, fb = _resolve_log_protection_context(target, repo_root=repo_root)
                     _rotate_log_file_unlocked(
                         target,
                         max_bytes=max_bytes,
@@ -630,8 +719,7 @@ def append_log_with_rotation(
                     )
                 except (OSError, GCError, ValueError, planes.PlaneViolationError):
                     pass
-            with target.open("ab") as log_fh:
-                log_fh.write(payload)
+            _write_append_bytes(target, payload)
             return True
     finally:
         if locked:
@@ -641,9 +729,10 @@ def append_log_with_rotation(
                 pass
         fh.close()
 
-    # Non-blocking fallback if rotation lock is currently busy: append without blocking caller.
-    with target.open("ab") as log_fh:
-        log_fh.write(payload)
+    # Non-blocking fallback if rotation lock is currently busy: re-verify target before writing.
+    if not corrupt_config:
+        _assert_regular_log_participant(target, policy=pol, formal_backup_dir=fb)
+    _write_append_bytes(target, payload)
     return True
 
 

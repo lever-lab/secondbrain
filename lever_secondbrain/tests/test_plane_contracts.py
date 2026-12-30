@@ -278,6 +278,20 @@ ephemeral = ["vault/01-memory", "vault/01-memory/dialogue"]
         self.assertEqual(P.classify_path("vault/noncore-imm/a.md", policy=downgraded_policy), "immutable")
         self.assertEqual(P.classify_path("vault/seal-imm/b.md", policy=downgraded_policy), "immutable")
 
+        # Explicit [planes].immutable on core 01-memory is also preserved over curated/ephemeral
+        # when allow_core_downgrade=true.
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            """[planes]
+allow_core_downgrade = true
+immutable = ["vault/01-memory"]
+curated = ["vault/01-memory"]
+ephemeral = ["vault/01-memory"]
+""",
+            encoding="utf-8",
+        )
+        explicit_core_imm = P.resolve_planes(self.root)
+        self.assertEqual(P.classify_path("vault/01-memory/dialogue/2026-12-30__agy.md", policy=explicit_core_imm), "immutable")
+
     def test_resolve_planes_single_snapshot_on_atomic_config_replacement(self) -> None:
         self._init_en_vault()
         hpath = CFG.hardening_config_path(self.root)
@@ -288,6 +302,7 @@ ephemeral = ["vault/01-memory", "vault/01-memory/dialogue"]
             encoding="utf-8",
         )
         lpath.write_text(
+            '[runtime]\nroot = ".rt_snap"\n'
             '[planes]\ncurated = ["vault/rev1-curated"]\n',
             encoding="utf-8",
         )
@@ -314,11 +329,15 @@ ephemeral = ["vault/01-memory", "vault/01-memory/dialogue"]
 
         self.assertEqual(read_counts.get("hardening.toml"), 1)
         self.assertEqual(read_counts.get("paths.local.toml"), 1)
+        self.assertEqual(policy.runtime_dir, (self.root / ".rt_snap").resolve())
+        # Mutate paths.local.toml after resolve_planes(); classify_path(policy=policy) must still use snapshot
+        lpath.write_text('[runtime]\nroot = ".rt_other"\n', encoding="utf-8")
         # Policy reflects rev1 consistently, never rev2
         self.assertEqual(P.classify_path("vault/rev1-imm/a.md", policy=policy), "immutable")
         self.assertEqual(P.classify_path("vault/rev1-eph/a.md", policy=policy), "ephemeral")
         self.assertEqual(P.classify_path("vault/rev2-imm/a.md", policy=policy), "curated")
         self.assertEqual(P.classify_path("vault/01-memory/dialogue/2026-12-30__agy.md", policy=policy), "immutable")
+        self.assertEqual(P.classify_path(".rt_snap/unmapped/state.json", policy=policy), "ephemeral")
 
     def test_rel_path_round_trip_and_deterministic_relative_classification(self) -> None:
         self._init_en_vault()
@@ -326,14 +345,20 @@ ephemeral = ["vault/01-memory", "vault/01-memory/dialogue"]
         # must resolve deterministically against vault_dir.
         (self.root / "01-memory" / "dialogue").mkdir(parents=True)
         (self.root / "02-spaces" / "scratch").mkdir(parents=True)
+        (self.root / "vault" / "vault" / "archive").mkdir(parents=True)
         (self.root / ".runtime" / "hardening.toml").write_text(
-            '[planes]\nephemeral = ["02-spaces/scratch"]\n',
+            '[planes]\nephemeral = ["02-spaces/scratch", "vault/vault/archive"]\n',
             encoding="utf-8",
         )
         policy = P.resolve_planes(self.root)
         self.assertEqual(P.classify_path("01-memory/dialogue/file.md", policy=policy), "immutable")
         self.assertEqual(P.classify_path("02-spaces/scratch/item.md", policy=policy), "ephemeral")
+        self.assertEqual(P.classify_path("vault/vault/archive/old.md", policy=policy), "ephemeral")
+        self.assertEqual(P.classify_path("vault/archive/keep.md", policy=policy), "curated")
+        nested_vault_binding = next(b for b in policy.bindings if b.path == (self.root / "vault" / "vault" / "archive").resolve())
+        self.assertEqual(nested_vault_binding.rel_path, "vault/vault/archive")
         for b in policy.bindings:
+            self.assertEqual(P._target_candidate(b.rel_path, policy).resolve(), b.path, b.rel_path)
             self.assertEqual(P.classify_path(b.rel_path, policy=policy), b.plane, b.rel_path)
 
         # Custom --vault directory round-trip
@@ -349,13 +374,17 @@ ephemeral = ["vault/01-memory", "vault/01-memory/dialogue"]
             "02-spaces/state/live-notes",
             "02-spaces/state/daily",
             "02-spaces/state/timeline",
+            "vault/archive",
         ):
             (custom_vault / rel).mkdir(parents=True, exist_ok=True)
         custom_policy = P.resolve_planes(self.root, vault=custom_vault)
         self.assertEqual(P.classify_path("01-memory/dialogue/file.md", policy=custom_policy), "immutable")
         self.assertEqual(P.classify_path("vault/01-memory/dialogue/file.md", policy=custom_policy), "immutable")
         self.assertEqual(P.classify_path("02-spaces/scratch/item.md", policy=custom_policy), "ephemeral")
+        self.assertEqual(P.classify_path("vault/vault/archive/old.md", policy=custom_policy), "ephemeral")
+        self.assertEqual(P.classify_path("vault/archive/keep.md", policy=custom_policy), "curated")
         for b in custom_policy.bindings:
+            self.assertEqual(P._target_candidate(b.rel_path, custom_policy).resolve(), b.path, b.rel_path)
             self.assertEqual(P.classify_path(b.rel_path, policy=custom_policy), b.plane, b.rel_path)
 
     def test_symlink_escape_rejection(self) -> None:
@@ -497,6 +526,9 @@ ephemeral = ["vault/01-memory", "vault/01-memory/dialogue"]
             "a #b",
             "a\t#b",
             "line1\nline2",
+            "line1\u2028line2",
+            "line1\u2029line2",
+            "trailing\u2028",
             "dialogue/2026-12-30.md#",
             "#id-only",
         ):
@@ -517,6 +549,20 @@ ephemeral = ["vault/01-memory", "vault/01-memory/dialogue"]
         self.assertTrue((self.root / ".runtime" / "cache" / "locks" / "suppressed_ids.lock").exists())
         _, coords = P.load_suppressed_entries(self.root)
         self.assertEqual(coords, frozenset(targets))
+
+    def test_suppress_entry_refuses_symlink_registry(self) -> None:
+        real_target = (Path(self.tmp.name) / "outside_target.txt").resolve()
+        real_target.write_text("# external\n", encoding="utf-8")
+        supp_file = self.root / ".runtime" / "capture_suppressed_ids.txt"
+        try:
+            os.symlink(real_target, supp_file)
+        except OSError:
+            self.skipTest("symlinks unavailable in this environment")
+
+        for dry in (True, False):
+            with self.assertRaises(P.PlaneViolationError):
+                P.suppress_entry("id-sym-1", "symlink check", repo_root=self.root, dry_run=dry)
+        self.assertEqual(real_target.read_text(encoding="utf-8"), "# external\n")
 
     def test_suppressed_state_hash(self) -> None:
         # Empty on disk and empty explicit tuple -> None
@@ -546,11 +592,15 @@ ephemeral = ["vault/01-memory", "vault/01-memory/dialogue"]
         self.assertEqual(h_disk, h_expected)
 
     def test_seal_and_gc_config_loaders_and_hub_preserved(self) -> None:
+        # Direct SealConfig() constructor matches unconfigured invariant
+        direct_default = CFG.SealConfig()
+        self.assertEqual(direct_default.mode, "off")
+        self.assertFalse(direct_default.configured)
+        self.assertEqual(direct_default.grace_days, 7)
+
         # Absent hardening.toml -> SealConfig(mode="off", configured=False)
         absent_seal = CFG.load_seal_config(self.root)
-        self.assertEqual(absent_seal.mode, "off")
-        self.assertFalse(absent_seal.configured)
-        self.assertEqual(absent_seal.grace_days, 7)
+        self.assertEqual(absent_seal, direct_default)
 
         absent_gc = CFG.load_gc_config(self.root)
         self.assertEqual(absent_gc.log_max_bytes, 5 * 1024 * 1024)

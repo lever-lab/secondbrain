@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import errno
 import hashlib
 import json
 import logging
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Literal
 
@@ -378,12 +380,16 @@ def load_suppressed_ids(paths: dict[str, Path]) -> set[str]:
 
     Optional runtime file ``<runtime>/capture_suppressed_ids.txt`` (one entry_id or
     ``<rel_file>#<entry_id>`` coordinate per line, ``#`` comments allowed).
-    A missing file means no suppression; an existing unreadable/corrupt file
-    fails closed instead of silently bypassing suppression.
+    A missing file means no suppression; permission/IO/symlink/encoding errors
+    fail closed instead of silently bypassing suppression.
     """
     path = paths["runtime"] / SUPPRESSED_IDS_FILENAME
-    if not path.exists() and not path.is_symlink():
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
         return set()
+    if stat.S_ISLNK(st.st_mode):
+        raise OSError(errno.ELOOP, f"refusing symlinked suppression file: {path}")
     lines = path.read_text(encoding="utf-8").splitlines()
     from lever_secondbrain.runtime import planes as runtime_planes
 

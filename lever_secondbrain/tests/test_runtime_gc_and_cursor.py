@@ -907,6 +907,151 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
         self.assertTrue((logs_dir / "recall_audit.jsonl.1").is_file())
         self.assertIn("after", audit_path.read_text(encoding="utf-8"))
 
+    def test_literal_envelope_key_roundtrip_and_deferred_mark_done_limit(self) -> None:
+        import base64
+        import zlib
+
+        src = self.base / "literal_roundtrip.jsonl"
+        src.write_text('{"k": 1}\n', encoding="utf-8")
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[gc]\ncursor_meta_max_bytes = 8192\n",
+            encoding="utf-8",
+        )
+        fake_b64 = base64.b64encode(zlib.compress(b'{"hijacked": true}')).decode("ascii")
+        literal_small = {C.ZLIB_ENVELOPE_KEY: fake_b64}
+        literal_escaped = {C.LITERAL_ESCAPE_KEY: "nested-literal"}
+        literal_oversized = {C.ZLIB_ENVELOPE_KEY: "L" * 10000}
+        mid_5000 = "M" * 5000
+
+        # mark_done without repo_root defers limit compression to save_cursor(..., repo_root=...).
+        st = C.empty_cursor()
+        C.mark_done(
+            st,
+            "agy",
+            src,
+            (10, 10),
+            meta={
+                "mid": mid_5000,
+                "lit_small": literal_small,
+                "lit_esc": literal_escaped,
+                "lit_big": literal_oversized,
+            },
+        )
+        self.assertEqual(st["files"][C.cursor_key("agy", src)]["meta"]["mid"], mid_5000)
+        C.save_cursor(st, self.root)
+
+        on_disk = json.loads(C.default_cursor_path(self.root).read_text(encoding="utf-8"))
+        disk_meta = on_disk["files"][C.cursor_key("agy", src)]["meta"]
+        self.assertEqual(disk_meta["mid"], mid_5000)
+        self.assertEqual(disk_meta["lit_small"], {C.LITERAL_ESCAPE_KEY: literal_small})
+        self.assertEqual(disk_meta["lit_esc"], {C.LITERAL_ESCAPE_KEY: literal_escaped})
+        self.assertIn(C.ZLIB_ENVELOPE_KEY, disk_meta["lit_big"])
+        self.assertEqual(C.compact_cursor(self.root, dry_run=True)["compacted_entries"], 0)
+
+        loaded = C.load_cursor(self.root)
+        loaded_meta = loaded["files"][C.cursor_key("agy", src)]["meta"]
+        self.assertEqual(loaded_meta["mid"], mid_5000)
+        self.assertEqual(loaded_meta["lit_small"], literal_small)
+        self.assertEqual(loaded_meta["lit_esc"], literal_escaped)
+        self.assertEqual(loaded_meta["lit_big"], literal_oversized)
+
+    def test_append_log_plane_refusal_non_regular_and_rotating_recovery(self) -> None:
+        from lever_secondbrain.runtime.filelock import lock_file, unlock_file
+
+        # 1. append_log_with_rotation refuses immutable/curated targets on fast, locked, and contended paths
+        #    with ZERO files, directories, or lockfiles created.
+        imm_new = self.root / "vault" / "00-principles" / "forbidden_dir" / "bad.log"
+        with self.assertRaises(P.PlaneViolationError):
+            GC.append_log_with_rotation(imm_new, b"nope\n", repo_root=self.root)
+        self.assertFalse(imm_new.parent.exists())
+        self.assertFalse(GC.log_lock_path(imm_new).exists())
+
+        curated_log = self.root / "vault" / "02-spaces" / "assets" / "curated.log"
+        curated_log.write_text("keep\n", encoding="utf-8")
+        with self.assertRaises(P.PlaneViolationError):
+            GC.append_log_with_rotation(curated_log, b"nope\n", repo_root=self.root)
+        self.assertEqual(curated_log.read_text(encoding="utf-8"), "keep\n")
+        self.assertFalse(GC.log_lock_path(curated_log).exists())
+
+        # Contended lock fallback also refuses non-ephemeral targets before writing.
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            '[gc]\nlog_max_bytes = 64\n[planes]\nimmutable = [".runtime/logs/locked_imm.log"]\n',
+            encoding="utf-8",
+        )
+        locked_imm = self.root / ".runtime" / "logs" / "locked_imm.log"
+        locked_imm.write_text("imm\n", encoding="utf-8")
+        lpath = GC.log_lock_path(locked_imm)
+        with lpath.open("a+", encoding="utf-8") as fh:
+            lock_file(fh, exclusive=True, blocking=False)
+            try:
+                with self.assertRaises(P.PlaneViolationError):
+                    GC.append_log_with_rotation(locked_imm, b"nope\n", repo_root=self.root)
+            finally:
+                unlock_file(fh)
+        self.assertEqual(locked_imm.read_text(encoding="utf-8"), "imm\n")
+
+        # Missing repo policy outside any repo fails closed.
+        outside_log = self.base / "no_repo" / "plain.log"
+        with self.assertRaises(P.PlaneViolationError):
+            GC.append_log_with_rotation(outside_log, b"nope\n")
+        self.assertFalse(outside_log.exists())
+
+        # 2. Non-regular .1 directory participant is rejected before any rename.
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[gc]\nlog_max_bytes = 32\nlog_rotations = 3\n",
+            encoding="utf-8",
+        )
+        dir_test = self.root / ".runtime" / "logs" / "dir_guard.log"
+        dir_test.write_text("A" * 64, encoding="utf-8")
+        bad_gen1 = self.root / ".runtime" / "logs" / "dir_guard.log.1"
+        bad_gen1.mkdir()
+        with self.assertRaises(GC.GCError):
+            GC.rotate_log_file(dir_test, max_bytes=32, keep=3, repo_root=self.root)
+        self.assertTrue(bad_gen1.is_dir())
+        self.assertTrue(dir_test.is_file())
+
+        # 3. Pre-existing .rotating recovery artifact is reconciled without clobbering.
+        rec = self.root / ".runtime" / "logs" / "recover.log"
+        stage = self.root / ".runtime" / "logs" / ".recover.log.rotating"
+        stage.write_text("interrupted-gen1\n", encoding="utf-8")
+        rec.write_text("new-active-" + ("z" * 40), encoding="utf-8")
+        # When .1 is missing, stage is reconciled to .1 and active log rotates to .1 after shifting .1 -> .2.
+        self.assertTrue(GC.rotate_log_file(rec, max_bytes=32, keep=3, repo_root=self.root))
+        self.assertFalse(stage.exists())
+        self.assertEqual((self.root / ".runtime" / "logs" / "recover.log.2").read_text(encoding="utf-8"), "interrupted-gen1\n")
+        self.assertTrue((self.root / ".runtime" / "logs" / "recover.log.1").read_text(encoding="utf-8").startswith("new-active-"))
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell wrapper test")
+    def test_shell_rotation_failure_emits_stderr_warning(self) -> None:
+        logs_dir = self.root / ".runtime" / "logs"
+        (self.root / ".runtime" / "capture_sources.toml").write_text("", encoding="utf-8")
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            '[planes]\nimmutable = [".runtime/logs/capture_tick.log"]\n',
+            encoding="utf-8",
+        )
+        log_file = logs_dir / "capture_tick.log"
+        log_file.write_text("imm-" + ("x" * 100) + "\n", encoding="utf-8")
+
+        env = dict(os.environ)
+        env.update({
+            "SB_REPO_ROOT": str(self.root),
+            "SB_PYTHON": sys.executable,
+            "PYTHONPATH": str(REPO),
+            "SB_LOG_MAX_BYTES": "64",
+            "SB_LOG_ROTATIONS": "3",
+            "SB_SKIP_FTS_INDEX": "1",
+        })
+        proc = subprocess.run(
+            ["/bin/bash", str(REPO / "scripts" / "capture_tick.sh")],
+            cwd=str(self.root),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("WARNING: log rotation failed for", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

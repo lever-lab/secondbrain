@@ -236,18 +236,24 @@ def _entries_under(memory_dir: Path, date: str) -> list:
     return sorted(hits, key=lambda h: (h.date, h.time))
 
 
-def collect_day(date: str, repo_root: Path, vault: Path | None = None) -> tuple[list[dict], dict[str, int]]:
+def collect_day(
+    date: str,
+    repo_root: Path,
+    vault: Path | None = None,
+    *,
+    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
+) -> tuple[list[dict], dict[str, int]]:
     """Return compact bilateral entries for one day and role counts of all entries."""
     root = repo_root_of(repo_root)
     if vault is None:
         hits = list_by_date(date, repo_root=root)
     else:
         hits = _entries_under(memory_dir_for(root, vault), date)
-    suppressed = load_suppressed_entries(root)
+    active_suppressed = suppressed if suppressed is not None else load_suppressed_entries(root)
     counts: dict[str, int] = {}
     entries = []
     for h in hits:
-        if is_entry_suppressed(h.entry_id, h.coordinate, suppressed):
+        if is_entry_suppressed(h.entry_id, h.coordinate, active_suppressed):
             continue
         body = _strip_meta(h.content)
         if has_stop_marker(h.content) or has_stop_marker(body):
@@ -278,7 +284,7 @@ def cutoff_of(entries: list[dict]) -> str:
     return max((e["time"] for e in entries), default="")
 
 
-_COORD_BACKTICK_SPLIT_RE = re.compile(r"(`[^\s`]+\.md#[^\s`]+`)")
+_COORD_BACKTICK_SPLIT_RE = re.compile(r"(`[^\s`]+\.md#[A-Za-z0-9._:-]+`)")
 
 
 def _redact_preserving_coords(text: str, root: Path) -> str:
@@ -777,6 +783,16 @@ def _assert_writable_view_path(
     _inspect_view_target(path, policy=policy)
 
 
+def _stat_tuple(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        raise ViewsError(f"target path is a symlink: {path}")
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+
+
 def _create_new_exclusive(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
@@ -791,17 +807,38 @@ def _create_new_exclusive(path: Path, payload: bytes) -> None:
         except FileExistsError:
             raise ViewsError(f"conflict: target file was created concurrently: {path}") from None
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EACCES):
+            if exc.errno not in {
+                errno.EPERM,
+                errno.ENOTSUP,
+                getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+                errno.EACCES,
+                errno.EXDEV,
+            }:
                 raise
             open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
             try:
                 ex_fd = os.open(str(path), open_flags, 0o644)
             except FileExistsError:
                 raise ViewsError(f"conflict: target file was created concurrently: {path}") from None
-            with os.fdopen(ex_fd, "wb") as efh:
-                efh.write(payload)
-                efh.flush()
-                os.fsync(efh.fileno())
+            fd_owned = True
+            try:
+                efh = os.fdopen(ex_fd, "wb")
+                fd_owned = False
+                with efh:
+                    efh.write(payload)
+                    efh.flush()
+                    os.fsync(efh.fileno())
+            except BaseException:
+                if fd_owned:
+                    try:
+                        os.close(ex_fd)
+                    except OSError:
+                        pass
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                raise
     finally:
         try:
             tmp_path.unlink()
@@ -833,7 +870,7 @@ def _commit_view_target(
     expected_snap: dict | None,
     *,
     policy: PlanePolicy,
-) -> None:
+) -> tuple[int, int, int, int] | None:
     if path.is_symlink():
         raise ViewsError(f"refusing to write view to symlink: {path}")
     plane = classify_path(path, policy=policy)
@@ -845,7 +882,7 @@ def _commit_view_target(
         if path.exists() or path.is_symlink():
             raise ViewsError(f"conflict: target file was created concurrently: {path}")
         _create_new_exclusive(path, payload)
-        return
+        return _stat_tuple(path)
 
     try:
         st = path.lstat()
@@ -869,18 +906,30 @@ def _commit_view_target(
         ):
             raise ViewsError(f"conflict: curated target lost derived marker before commit: {path}")
     _replace_existing_atomic(path, payload)
+    return _stat_tuple(path)
 
 
-def _rollback_view_targets(committed: list[tuple[Path, dict | None]]) -> None:
-    for path, snap in reversed(committed):
+def _rollback_view_targets(committed: list[tuple[Path, dict | None, tuple[int, int, int, int] | None]]) -> None:
+    errors: list[str] = []
+    for path, pre_snap, post_stat in reversed(committed):
         try:
-            if snap is None:
+            cur_stat = _stat_tuple(path)
+        except (OSError, ViewsError) as exc:
+            errors.append(f"rollback stat failed for {path}: {exc}")
+            continue
+        if post_stat is not None and cur_stat != post_stat:
+            errors.append(f"rollback conflict: {path} was modified or removed concurrently")
+            continue
+        try:
+            if pre_snap is None:
                 if path.exists() and not path.is_symlink():
                     path.unlink()
             else:
-                _replace_existing_atomic(path, snap["bytes"])
-        except OSError:
-            pass
+                _replace_existing_atomic(path, pre_snap["bytes"])
+        except OSError as exc:
+            errors.append(f"rollback failed for {path}: {exc}")
+    if errors:
+        raise ViewsError("rollback failed: " + "; ".join(errors))
 
 
 def _atomic_write(
@@ -925,7 +974,9 @@ def build_views(
     root = repo_root_of(repo_root)
     vdir = views_dir(root, vault)
     language = detect_lang(vdir, lang, repo_root=root)
-    entries, counts = collect_day(date, root, vault)
+    initial_suppressed = load_suppressed_entries(root)
+    initial_supp_hash = _planes_suppressed_state_hash(suppressed=initial_suppressed)
+    entries, counts = collect_day(date, root, vault, suppressed=initial_suppressed)
     cutoff = cutoff_of(entries)
     facts: list[tuple[str, str]] = []
     missing: list[str] = []
@@ -948,14 +999,13 @@ def build_views(
     dpath = ddir / f"{date}.md"
     tpath = year_path(vdir, date[:4], repo_root=root, lang=language)
     domain_tags, domain_map = load_domain_config(root)
-    supp_hash = suppressed_state_hash(root)
     report: dict = {
         "date": date,
         "lang": language,
         "entries_used": len(entries),
         "role_counts": counts,
         "cutoff": f"{date} {cutoff}" if cutoff else None,
-        "suppressed_hash": supp_hash,
+        "suppressed_hash": initial_supp_hash,
         "fact_files": [name for name, _ in facts],
         "missing_fact_files": missing,
         "outputs": {
@@ -1002,24 +1052,28 @@ def build_views(
     valid_coords = _collect_valid_coordinates(root, vault)
     data, sanitized_count, dropped_coords = _sanitize_views_payload(data, valid_coords)
     hot = data["hot_memory"].strip()
-    supp_hash = suppressed_state_hash(root)
-    header = _header(language, date, cutoff, suppressed_hash=supp_hash)
-    daily_text = header + data["daily"].strip()
-    index_text = header + data["event_index"].strip()
-    hot_text = header + hot
 
     with file_lock(views_lock_path(root)):
+        current_supp_hash = _planes_suppressed_state_hash(repo_root=root)
+        if current_supp_hash != initial_supp_hash:
+            raise ViewsError(
+                "conflict: logical suppression registry changed mid-generation; aborting view publish"
+            )
+        header = _header(language, date, cutoff, suppressed_hash=initial_supp_hash)
+        daily_text = header + data["daily"].strip()
+        index_text = header + data["event_index"].strip()
+        hot_text = header + hot
         pre_snaps = [
             (dpath, _inspect_view_target(dpath, policy=policy), daily_text),
             (ipath, _inspect_view_target(ipath, policy=policy), index_text),
             (hpath, _inspect_view_target(hpath, policy=policy), hot_text),
         ]
         t_snap = _inspect_view_target(tpath, policy=policy)
-        committed: list[tuple[Path, dict | None]] = []
+        committed: list[tuple[Path, dict | None, tuple[int, int, int, int] | None]] = []
         try:
             for target_p, snap, content_str in pre_snaps:
-                _commit_view_target(target_p, content_str, snap, policy=policy)
-                committed.append((target_p, snap))
+                post_stat = _commit_view_target(target_p, content_str, snap, policy=policy)
+                committed.append((target_p, snap, post_stat))
             # Re-verify timeline target right before upsert_day_events in case another writer touched it.
             t_cur = _inspect_view_target(tpath, policy=policy)
             if (t_snap is None and t_cur is not None) or (
@@ -1035,11 +1089,23 @@ def build_views(
                 domain_map=domain_map,
                 refresh_week_metrics=True,
             )
-        except BaseException:
-            _rollback_view_targets(committed)
+            if tl_result.get("file_updated"):
+                committed.append((tpath, t_snap, _stat_tuple(tpath)))
+        except BaseException as exc:
+            t_pre_stat = t_snap["stat"] if t_snap is not None else None
+            try:
+                t_err_stat = _stat_tuple(tpath)
+            except (OSError, ViewsError):
+                t_err_stat = None
+            if not any(p == tpath for p, _, _ in committed) and t_err_stat != t_pre_stat:
+                committed.append((tpath, t_snap, t_err_stat))
+            try:
+                _rollback_view_targets(committed)
+            except ViewsError as rb_exc:
+                raise ViewsError(f"{exc}; {rb_exc}") from exc
             raise
 
-    report["suppressed_hash"] = supp_hash
+    report["suppressed_hash"] = initial_supp_hash
     report["outputs"]["timeline"] = tl_result["path"]
     report["timeline_events_written"] = tl_result["written"]
     report["sanitized_coords"] = sanitized_count

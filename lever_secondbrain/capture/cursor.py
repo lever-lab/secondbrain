@@ -33,6 +33,7 @@ HEAD_HASH_BYTES = 256
 # quota-ok: per-cursor meta field byte ceiling matching GCConfig.cursor_meta_max_bytes
 DEFAULT_META_MAX_BYTES = 4096
 ZLIB_ENVELOPE_KEY = "__sb_zlib_b64__"
+LITERAL_ESCAPE_KEY = "__sb_literal_v1__"
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -68,16 +69,24 @@ def _is_zlib_envelope(value: Any) -> bool:
     )
 
 
-def _decode_zlib_envelope(value: Any) -> Any:
+def _is_literal_escape(value: Any) -> bool:
+    return isinstance(value, dict) and len(value) == 1 and LITERAL_ESCAPE_KEY in value
+
+
+def _needs_literal_escape(value: Any) -> bool:
+    return isinstance(value, dict) and (ZLIB_ENVELOPE_KEY in value or LITERAL_ESCAPE_KEY in value)
+
+
+def _decode_zlib_envelope(value: Any) -> tuple[Any, bool]:
     if not _is_zlib_envelope(value):
-        return value
+        return value, False
     b64_text = value[ZLIB_ENVELOPE_KEY]
     try:
         compressed = base64.b64decode(b64_text.encode("ascii"), validate=True)
         raw = zlib.decompress(compressed)
-        return json.loads(raw.decode("utf-8"))
+        return json.loads(raw.decode("utf-8")), True
     except (ValueError, TypeError, zlib.error, UnicodeDecodeError):
-        return value
+        return value, False
 
 
 def _serialized_field_bytes(value: Any) -> int:
@@ -86,24 +95,48 @@ def _serialized_field_bytes(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
-def _bound_meta_value(value: Any, max_field_bytes: int) -> tuple[Any, bool]:
-    limit = _validate_max_field_bytes(max_field_bytes)
-    if _is_zlib_envelope(value):
-        if _serialized_field_bytes(value) <= limit:
-            return value, False
-        restored = _decode_zlib_envelope(value)
-        if _serialized_field_bytes(restored) <= limit:
-            return restored, True
-        return value, False
-    if _serialized_field_bytes(value) <= limit:
-        return value, False
+def _compress_to_envelope(value: Any, limit: int) -> tuple[Any, bool]:
     raw_json = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     compressed = zlib.compress(raw_json, level=9)
     envelope = {ZLIB_ENVELOPE_KEY: base64.b64encode(compressed).decode("ascii")}
     if _serialized_field_bytes(envelope) <= limit:
         return envelope, True
-    # Preserve incompressible/too-small-limit value losslessly instead of truncating resume state.
     return value, False
+
+
+def _bound_meta_value(
+    value: Any,
+    max_field_bytes: int,
+    *,
+    already_encoded: bool = False,
+) -> tuple[Any, bool]:
+    limit = _validate_max_field_bytes(max_field_bytes)
+    if already_encoded:
+        if _is_zlib_envelope(value):
+            if _serialized_field_bytes(value) <= limit:
+                return value, False
+            restored, decoded = _decode_zlib_envelope(value)
+            if decoded and _serialized_field_bytes(restored) <= limit:
+                return restored, True
+            return value, False
+        if _is_literal_escape(value):
+            if _serialized_field_bytes(value) <= limit:
+                return value, False
+            compressed, did_compress = _compress_to_envelope(value, limit)
+            return compressed, did_compress
+        if _serialized_field_bytes(value) <= limit:
+            return value, False
+        return _compress_to_envelope(value, limit)
+
+    # In-memory user/adapter value: unambiguously escape reserved envelope keys first.
+    to_store = {LITERAL_ESCAPE_KEY: value} if _needs_literal_escape(value) else value
+    escaped = to_store is not value
+    if _serialized_field_bytes(to_store) <= limit:
+        return to_store, escaped
+    compressed, did_compress = _compress_to_envelope(to_store, limit)
+    if did_compress:
+        return compressed, True
+    return to_store, escaped
 
 
 def _migrate_user_sha_meta(meta: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -135,6 +168,8 @@ def _migrate_user_sha_meta(meta: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 def _compact_meta_with_flag(
     meta: dict[str, Any],
     max_field_bytes: int = DEFAULT_META_MAX_BYTES,
+    *,
+    already_encoded: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """Compact cursor ``meta`` losslessly via SHA-256 migration and reversible zlib+b64 envelopes."""
     if not isinstance(meta, dict):
@@ -147,7 +182,7 @@ def _compact_meta_with_flag(
         if key == "last_user_sha256":
             out[key] = val
             continue
-        bounded, field_changed = _bound_meta_value(val, limit)
+        bounded, field_changed = _bound_meta_value(val, limit, already_encoded=already_encoded)
         if field_changed:
             changed = True
         out[key] = bounded
@@ -159,7 +194,7 @@ def _compact_meta(
     meta: dict[str, Any],
     max_field_bytes: int = DEFAULT_META_MAX_BYTES,
 ) -> dict[str, Any]:
-    compacted, _ = _compact_meta_with_flag(meta, max_field_bytes)
+    compacted, _ = _compact_meta_with_flag(meta, max_field_bytes, already_encoded=False)
     return compacted
 
 
@@ -167,7 +202,7 @@ def _restore_meta_for_load(
     meta: dict[str, Any],
     max_field_bytes: int = DEFAULT_META_MAX_BYTES,
 ) -> dict[str, Any]:
-    """Restore lossless zlib envelopes and migrate legacy user hashes when loading cursor."""
+    """Restore lossless zlib envelopes, unwrap literal escapes, and migrate legacy user hashes."""
     if not isinstance(meta, dict):
         return {}
     _validate_max_field_bytes(max_field_bytes)
@@ -176,8 +211,12 @@ def _restore_meta_for_load(
     for key, val in migrated.items():
         if key == "last_user_sha256":
             out[key] = val
+            continue
+        decoded, _ = _decode_zlib_envelope(val)
+        if _is_literal_escape(decoded):
+            out[key] = decoded[LITERAL_ESCAPE_KEY]
         else:
-            out[key] = _decode_zlib_envelope(val)
+            out[key] = decoded
     return out
 
 
@@ -224,8 +263,8 @@ def cursor_key(adapter: str, path: Path) -> str:
 
 
 @contextlib.contextmanager
-def _cursor_read_lock(repo_root: Path | None = None) -> Iterator[None]:
-    """Acquire a shared lock only if the lock file already exists (zero-write for 0555 health)."""
+def _cursor_snapshot_read_lock(repo_root: Path | None = None) -> Iterator[None]:
+    """Zero-write snapshot read guard for read-only callers (e.g. 0555 health checks)."""
     lpath = cursor_lock_path(repo_root)
     if not lpath.is_file():
         yield
@@ -308,15 +347,21 @@ def load_cursor(
     repo_root: Path | None = None,
     *,
     max_field_bytes: int | None = None,
+    transactional: bool = False,
 ) -> dict[str, Any]:
-    """Load cursor state; on missing/corrupt input warn and return an empty cursor."""
-    with _cursor_read_lock(repo_root):
+    """Load cursor state; uses required ``file_lock`` when ``transactional=True`` else zero-write snapshot read."""
+    if transactional:
+        with file_lock(cursor_lock_path(repo_root), exclusive=False):
+            return _load_cursor_unlocked(repo_root, max_field_bytes=max_field_bytes)
+    with _cursor_snapshot_read_lock(repo_root):
         return _load_cursor_unlocked(repo_root, max_field_bytes=max_field_bytes)
 
 
 def _compact_files_payload(
     raw_files: Any,
     max_field_bytes: int,
+    *,
+    already_encoded: bool = False,
 ) -> tuple[dict[str, Any], int]:
     limit = _validate_max_field_bytes(max_field_bytes)
     if not isinstance(raw_files, dict):
@@ -330,7 +375,9 @@ def _compact_files_payload(
         item = dict(entry)
         meta = entry.get("meta")
         if isinstance(meta, dict):
-            compacted_meta, changed = _compact_meta_with_flag(meta, limit)
+            compacted_meta, changed = _compact_meta_with_flag(
+                meta, limit, already_encoded=already_encoded
+            )
             if changed:
                 compacted_entries += 1
             if compacted_meta:
@@ -464,7 +511,9 @@ def _compact_cursor_body(
             "error": "invalid cursor shape",
         }
 
-    compacted_files, compacted_entries = _compact_files_payload(state["files"], limit)
+    compacted_files, compacted_entries = _compact_files_payload(
+        state["files"], limit, already_encoded=True
+    )
     if compacted_entries == 0:
         return {
             "exists": True,
@@ -515,7 +564,7 @@ def compact_cursor(
         else _resolve_meta_max_bytes(repo_root)
     )
     if dry_run:
-        with _cursor_read_lock(repo_root):
+        with _cursor_snapshot_read_lock(repo_root):
             return _compact_cursor_body(repo_root, dry_run=True, limit=limit)
     with file_lock(cursor_lock_path(repo_root), exclusive=True):
         return _compact_cursor_body(repo_root, dry_run=False, limit=limit)
@@ -647,13 +696,14 @@ def mark_done(
     if byte_offset is not None and byte_offset >= 0:
         rec["byte_offset"] = int(byte_offset)
     if meta:
-        limit = (
+        if max_field_bytes is not None:
             _validate_max_field_bytes(max_field_bytes)
-            if max_field_bytes is not None
-            else _resolve_meta_max_bytes(repo_root)
-        )
-        compacted = _compact_meta(meta, limit)
-        if compacted:
-            rec["meta"] = compacted
+        elif repo_root is not None:
+            _resolve_meta_max_bytes(repo_root)
+        # Migrate legacy user text to SHA-256 in memory; defer field-size compression/escaping
+        # to save_cursor(..., repo_root=...) when repo_root is omitted so we never shrink against 4096.
+        migrated, _ = _migrate_user_sha_meta(meta)
+        if migrated:
+            rec["meta"] = migrated
     files[cursor_key(adapter, path)] = rec
     return state

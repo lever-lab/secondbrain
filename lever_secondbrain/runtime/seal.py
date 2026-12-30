@@ -262,9 +262,8 @@ def _resolve_entry_date(path: Path) -> dt.date:
                             return dt.date.fromisoformat(fm.group(1))
                         except ValueError:
                             pass
-    except OSError as exc:
-        if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
-            raise
+    except OSError:
+        raise
     st = path.stat()
     return dt.datetime.fromtimestamp(st.st_mtime).astimezone().date()
 
@@ -331,12 +330,12 @@ def _winning_immutable_seal_mode(
     return best.seal_mode  # type: ignore[return-value]
 
 
-def _collect_immutable_targets(
+def _discover_immutable_targets(
     root: Path,
     vault: Path | None,
     *,
     explicit_paths: Iterable[Path | str] | None = None,
-) -> list[_SealTarget]:
+) -> tuple[list[_SealTarget], list[dict[str, str]]]:
     from lever_secondbrain.runtime import paths as runtime_paths
     from lever_secondbrain.runtime import planes as runtime_planes
     from lever_secondbrain.runtime import privacy
@@ -348,27 +347,64 @@ def _collect_immutable_targets(
     bindings = [b for b in runtime_planes.plane_paths("immutable", policy=policy) if b.seal_mode != "none"]
 
     selected: dict[Path, _SealTarget] = {}
+    discovery_errors: list[dict[str, str]] = []
 
-    def _register(fp: Path) -> None:
+    def _rel_error_path(p: Path) -> str:
+        if _is_under(p, vdir):
+            return p.relative_to(vdir).as_posix()
+        if _is_under(p, policy.repo_root):
+            return p.relative_to(policy.repo_root).as_posix()
+        return str(p)
+
+    def _register(fp: Path, *, strict: bool = False) -> None:
         if fp.name in _EXCLUDED_WALK_NAMES:
+            if strict:
+                raise SealError(f"refusing excluded system path: {fp!s}")
             return
-        if fp.is_symlink() or not fp.is_file():
+        if fp.is_symlink():
+            if strict:
+                raise SealError(f"refusing symlink path: {fp!s}")
+            return
+        try:
+            is_reg = fp.is_file()
+        except OSError as exc:
+            if strict:
+                raise SealError(f"cannot inspect target path {fp!s}: {exc}") from exc
+            discovery_errors.append({"path": _rel_error_path(fp), "error": str(exc)})
+            return
+        if not is_reg:
+            if strict:
+                raise SealError(f"target path is not a regular file: {fp!s}")
             return
         if privacy.is_protected_path(fp, vdir) or privacy.is_protected_path(fp, policy.repo_root):
+            if strict:
+                raise SealError(f"refusing protected path: {fp!s}")
             return
         try:
             resolved = fp.resolve(strict=True)
-        except OSError:
+        except OSError as exc:
+            if strict:
+                raise SealError(f"cannot resolve target path {fp!s}: {exc}") from exc
+            discovery_errors.append({"path": _rel_error_path(fp), "error": str(exc)})
             return
         if not any(_is_under(resolved, base) for base in allowed_roots):
+            if strict:
+                raise SealError(f"target path escapes repository/vault root: {fp!s}")
             return
         if resolved.name in _EXCLUDED_WALK_NAMES:
+            if strict:
+                raise SealError(f"refusing excluded system path: {resolved!s}")
             return
         try:
             effective_mode = _winning_immutable_seal_mode(resolved, policy)
-        except ValueError:
+        except (ValueError, OSError) as exc:
+            if strict:
+                raise SealError(f"cannot classify target path {fp!s}: {exc}") from exc
+            discovery_errors.append({"path": _rel_error_path(fp), "error": str(exc)})
             return
         if effective_mode is None:
+            if strict:
+                raise SealError(f"target path is not in sealable immutable plane: {fp!s}")
             return
         if resolved in selected:
             return
@@ -397,7 +433,11 @@ def _collect_immutable_targets(
                     if _symlink_escapes(cand, allowed_roots):
                         raise SealError(f"refusing symlink escaping vault: {raw!s}")
                     raise SealError(f"refusing to seal symlink path: {raw!s}")
-                if cand.exists():
+                try:
+                    exists = cand.exists()
+                except OSError as exc:
+                    raise SealError(f"cannot inspect target path {raw!s}: {exc}") from exc
+                if exists:
                     chosen = cand
                     break
             if chosen is None:
@@ -406,22 +446,37 @@ def _collect_immutable_targets(
                 raise SealError(f"refusing to seal directory directly: {raw!s}")
             if privacy.is_protected_path(chosen, vdir) or privacy.is_protected_path(chosen, policy.repo_root):
                 raise SealError(f"refusing to seal protected path: {raw!s}")
-            resolved = chosen.resolve(strict=True)
+            try:
+                resolved = chosen.resolve(strict=True)
+            except OSError as exc:
+                raise SealError(f"cannot resolve target path {raw!s}: {exc}") from exc
             if not any(_is_under(resolved, base) for base in allowed_roots):
                 raise SealError(f"target path escapes repository/vault root: {raw!s}")
             effective_mode = _winning_immutable_seal_mode(resolved, policy)
             if effective_mode is None:
                 raise SealError(f"target path is not in sealable immutable plane: {raw!s}")
-            _register(resolved)
-        return sorted(selected.values(), key=lambda t: t.rel_vault_posix)
+            _register(resolved, strict=True)
+        return sorted(selected.values(), key=lambda t: t.rel_vault_posix), []
 
     for b in bindings:
         if b.kind == "file":
             _register(b.path)
             continue
-        if not b.path.is_dir() or b.path.is_symlink():
+        try:
+            if not b.path.is_dir() or b.path.is_symlink():
+                continue
+        except OSError as exc:
+            discovery_errors.append({"path": _rel_error_path(b.path), "error": str(exc)})
             continue
-        for cur_dir, dirnames, filenames in os.walk(b.path, followlinks=False):
+
+        def _on_walk_error(exc: OSError, base_path: Path = b.path) -> None:
+            err_name = getattr(exc, "filename", None)
+            ep = Path(err_name) if err_name else base_path
+            if privacy.is_protected_path(ep, vdir) or privacy.is_protected_path(ep, policy.repo_root):
+                return
+            discovery_errors.append({"path": _rel_error_path(ep), "error": str(exc)})
+
+        for cur_dir, dirnames, filenames in os.walk(b.path, followlinks=False, onerror=_on_walk_error):
             cur_path = Path(cur_dir)
             kept_dirs: list[str] = []
             for d in sorted(dirnames):
@@ -440,7 +495,17 @@ def _collect_immutable_targets(
                     continue
                 _register(cur_path / fn)
 
-    return sorted(selected.values(), key=lambda t: t.rel_vault_posix)
+    return sorted(selected.values(), key=lambda t: t.rel_vault_posix), discovery_errors
+
+
+def _collect_immutable_targets(
+    root: Path,
+    vault: Path | None,
+    *,
+    explicit_paths: Iterable[Path | str] | None = None,
+) -> list[_SealTarget]:
+    targets, _errors = _discover_immutable_targets(root, vault, explicit_paths=explicit_paths)
+    return targets
 
 
 def _format_toml_key(key: str) -> str:
@@ -569,7 +634,11 @@ def _persist_seal_config(root: Path, *, mode: str, grace_days: int) -> Path:
                 raise SealError(f"invalid {hpath.name}: top-level table expected")
             original_data = dict(loaded)
         data = dict(original_data)
-        seal_section = dict(data.get("seal") or {}) if isinstance(data.get("seal"), dict) else {}
+        if "seal" in data and not isinstance(data["seal"], dict):
+            raise SealError(
+                f"invalid {hpath.name}: [seal] must be a table, got {type(data['seal']).__name__}"
+            )
+        seal_section = dict(data.get("seal") or {}) if "seal" in data else {}
         seal_section["mode"] = mode
         seal_section["grace_days"] = int(grace_days)
         data["seal"] = seal_section
@@ -620,7 +689,7 @@ def _parse_win_icacls(
     *,
     win_owner_fn: WinOwnerFn | None,
 ) -> tuple[str, str, str | None]:
-    """Parse ``icacls`` output + owner verification.
+    """Parse ``icacls`` output + affirmative owner verification.
 
     Returns ``(state, level, unverified_reason)``.
     ``state`` is ``readonly`` | ``append`` | ``unsealed`` | ``unverified``.
@@ -628,7 +697,9 @@ def _parse_win_icacls(
     owner_match = _WIN_OWNER_LINE_RE.search(stdout or "")
     if win_owner_fn is not None:
         owner_val = win_owner_fn(path)
-        if owner_val is not None and not _win_owner_matches_admin(owner_val):
+        if owner_val is None:
+            return "unverified", "none", "unable to confirm Windows file owner (Administrators required)"
+        if not _win_owner_matches_admin(owner_val):
             return "unverified", "none", f"file owner is {owner_val!r}, expected Administrators"
     elif owner_match is not None:
         owner_val = owner_match.group(1).strip()
@@ -636,8 +707,8 @@ def _parse_win_icacls(
             return "unverified", "none", f"file owner is {owner_val!r}, expected Administrators"
     else:
         native_ok = _win_native_owner_is_admin(path)
-        if native_ok is False:
-            return "unverified", "none", "file owner is not Administrators (S-1-5-32-544)"
+        if native_ok is not True:
+            return "unverified", "none", "unable to confirm file owner is Administrators (S-1-5-32-544)"
 
     # Strip the target path prefix so special characters in the path (like "(R)") never match ACEs
     path_str = str(path)
@@ -651,24 +722,42 @@ def _parse_win_icacls(
             if ln.lower().startswith(prefix.lower()):
                 ln = ln[len(prefix) :].strip()
                 break
+        if not ln:
+            continue
+        # Every non-empty ACE line must parse cleanly as principal:(token)...
+        if not _WIN_ANY_ACE_RE.fullmatch(ln):
+            return "unverified", "none", f"ambiguous icacls ACE line: {ln!r}"
         ace_lines.append(ln)
+
+    if not ace_lines:
+        return "unverified", "none", "empty icacls ACL output"
 
     ace_blob = " ".join(ace_lines)
     admin_aces = _WIN_ADMIN_ACE_RE.findall(ace_blob)
     if not admin_aces:
         return "unsealed", "none", None
 
-    # Ensure no non-Administrators ACE grants write/append/modify/full control
+    # Validate every ACE principal and permission token consistently
+    _KNOWN_ACL_TOKENS = frozenset({"R", "X", "RX", "W", "M", "F", "AD", "WD", "WO", "DC", "D", "DE", "I", "OI", "CI", "IO", "NP", "GR", "GW", "GE", "GA"})
+    _WRITE_ACL_TOKENS = frozenset({"F", "M", "W", "WD", "WO", "AD", "DC", "D", "DE", "GW", "GA"})
     for principal, rights in _WIN_ANY_ACE_RE.findall(ace_blob):
         p_norm = principal.strip().lower()
+        tokens = [tok.strip("()").upper() for tok in re.findall(r"\([^)]+\)", rights)]
+        ace_parts: set[str] = set()
+        for tok in tokens:
+            for part in tok.split(","):
+                part_clean = part.strip()
+                if part_clean:
+                    ace_parts.add(part_clean)
+        unknown = ace_parts - _KNOWN_ACL_TOKENS
+        if unknown:
+            return "unverified", "none", f"unsupported icacls token(s) {sorted(unknown)} on {principal!r}"
         if p_norm in ("administrators", "builtin\\administrators"):
             continue
-        upper_r = rights.upper()
-        if any(tok in upper_r for tok in ("(F)", "(M)", "(W)", "(WD)", "(AD)", "(DC)")):
-            return "unverified", "none", f"non-Administrators principal {principal!r} retains write ACL {rights}"
+        if ace_parts & _WRITE_ACL_TOKENS or not ace_parts.issubset({"R", "RX"}):
+            return "unverified", "none", f"non-Administrators principal {principal!r} has ACL {rights}"
 
     rights_joined = "".join(admin_aces).upper()
-    # Extract individual parenthesized tokens like "(RX,AD)" or "(R)"
     tokens = [tok.strip("()").upper() for tok in re.findall(r"\([^)]+\)", rights_joined)]
     parts_set: set[str] = set()
     for tok in tokens:
@@ -677,15 +766,16 @@ def _parse_win_icacls(
             if p:
                 parts_set.add(p)
 
-    # Reject inherited/broad write permissions on Administrators if expecting strict hard seal?
-    # Note: Administrators:(F) is standard unsealed full control, NOT hard seal!
-    if "F" in parts_set or "M" in parts_set or "W" in parts_set or "WD" in parts_set:
+    # Reject inherited/ambiguous ACL flags when checking strict hard-seal state
+    if parts_set & {"I", "OI", "CI", "IO", "NP", "DENY"}:
+        return "unverified", "none", f"unexpected/inherited Administrators ACL flags: {rights_joined}"
+    if parts_set & {"F", "M", "W", "WD", "GA", "GW"}:
         return "unsealed", "none", None
-    if "AD" in parts_set and ("RX" in parts_set or ("R" in parts_set and "X" in parts_set)):
+    if parts_set in ({"RX", "AD"}, {"R", "X", "AD"}):
         return "append", "hard", None
-    if parts_set == {"R"} or ("R" in parts_set and "AD" not in parts_set):
+    if parts_set == {"R"}:
         return "readonly", "hard", None
-    return "unverified", "none", f"unexpected Administrators ACL rights: {rights_joined}"
+    return "unverified", "none", f"ambiguous Administrators ACL rights: {rights_joined}"
 
 
 def _inspect_file_seal(
@@ -788,19 +878,19 @@ def seal_status(
     act_stat = stat_fn or os.stat
 
     cfg = runtime_config.load_seal_config(root)
-    targets = _collect_immutable_targets(root, vault)
+    targets, discovery_errors = _discover_immutable_targets(root, vault)
 
     sealed_readonly = 0
     sealed_append = 0
     within_grace = 0
-    unsealed = 0
-    unverified = 0
-    unsealed_outside_grace = 0
+    unsealed = len(discovery_errors)
+    unverified = len(discovery_errors)
+    unsealed_outside_grace = len(discovery_errors)
     hard_count = 0
     soft_count = 0
     unsupported_fs = False
     unsupported_reason: str | None = None
-    status_errors: list[dict[str, str]] = []
+    status_errors: list[dict[str, str]] = [dict(e) for e in discovery_errors]
     file_entries: list[dict[str, Any]] = []
 
     for tgt in targets:
@@ -902,7 +992,7 @@ def seal_status(
             effective_level = "off"
     elif unsupported_fs and (sealed_readonly + sealed_append) == 0:
         effective_level = "unsupported"
-    elif len(targets) == 0:
+    elif len(targets) == 0 and not discovery_errors:
         effective_level = cfg.mode
     elif unsealed == 0:
         if cfg.mode == "hard" and hard_count == len(targets):
@@ -932,6 +1022,7 @@ def seal_status(
         "unsealed_outside_grace": unsealed_outside_grace,
         "unsupported_fs": unsupported_fs,
         "unsupported_reason": unsupported_reason,
+        "discovery_errors": discovery_errors,
         "errors": status_errors,
         "files": file_entries,
     }
@@ -1098,7 +1189,10 @@ def _apply_one_file_seal(
                 post_state, post_level, post_reason = _parse_win_icacls(
                     path, verify_proc.stdout or "", win_owner_fn=win_owner_fn
                 )
-                if post_level == "hard" or post_state == "unverified":
+                if post_level == "hard" or (
+                    post_state == "unverified"
+                    and not str(post_reason or "").startswith("non-Administrators principal ")
+                ):
                     raise SealError(
                         f"icacls /reset verification failed on {path}: state={post_state}, reason={post_reason}"
                     )
@@ -1240,17 +1334,28 @@ def apply_seal(
     act_chflags = chflags_fn or _default_chflags
     act_chmod = chmod_fn or os.chmod
 
-    targets = _collect_immutable_targets(root, vault, explicit_paths=paths)
+    targets, discovery_errors = _discover_immutable_targets(root, vault, explicit_paths=paths)
 
     if target_mode == "off" and not dry_run and cfg.configured and cfg.mode == "hard" and not priv_ok:
         raise SealPrivilegeError("transitioning from hard seal to off requires root (POSIX) or Administrator (Windows) privileges")
+
+    if discovery_errors and not dry_run and target_mode in ("hard", "off"):
+        first_err = discovery_errors[0]
+        raise SealError(
+            f"cannot apply {target_mode} seal while immutable target discovery failed "
+            f"({first_err['path']}: {first_err['error']})"
+        )
 
     sealed_readonly = 0
     sealed_append = 0
     within_grace = 0
     unsealed = 0
-    unsupported_fs = False
-    unsupported_reason: str | None = None
+    unsupported_fs = bool(discovery_errors)
+    unsupported_reason: str | None = (
+        f"{discovery_errors[0]['path']}: {discovery_errors[0]['error']}"
+        if discovery_errors
+        else None
+    )
     actions: list[dict[str, Any]] = []
 
     for tgt in targets:
@@ -1328,6 +1433,7 @@ def apply_seal(
         "unsealed": unsealed,
         "unsupported_fs": unsupported_fs,
         "unsupported_reason": unsupported_reason,
+        "discovery_errors": discovery_errors,
         "actions": actions,
     }
 
@@ -1537,31 +1643,73 @@ def _create_unique_export_file(
     from lever_secondbrain.runtime import planes as runtime_planes
 
     export_dir.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    for suffix in ("", *(f"__{i}" for i in range(2, 1000))):
-        candidate = export_dir / f"{safe_stem}__{safe_eid}{suffix}.md"
-        plane = runtime_planes.classify_path(candidate, repo_root=root, vault=vault)
-        if plane != "curated":
-            raise runtime_planes.PlaneViolationError(
-                f"extract destination file must classify as 'curated', got {plane!r}: {candidate}"
-            )
-        try:
-            fd = os.open(str(candidate), flags, 0o644)
-        except FileExistsError:
-            continue
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(payload)
-                fh.flush()
-                os.fsync(fh.fileno())
-        except BaseException:
+    fd, tmp_name = tempfile.mkstemp(dir=str(export_dir), prefix=f".{safe_stem}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    primary_exc: BaseException | None = None
+    unlink_exc: OSError | None = None
+    published_path: Path | None = None
+
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        for suffix in ("", *(f"__{i}" for i in range(2, 1000))):
+            candidate = export_dir / f"{safe_stem}__{safe_eid}{suffix}.md"
+            plane = runtime_planes.classify_path(candidate, repo_root=root, vault=vault)
+            if plane != "curated":
+                raise runtime_planes.PlaneViolationError(
+                    f"extract destination file must classify as 'curated', got {plane!r}: {candidate}"
+                )
             try:
-                candidate.unlink()
-            except OSError:
-                pass
-            raise
-        return candidate
-    raise SealError(f"could not allocate unique export filename in {export_dir}")
+                os.link(str(tmp_path), str(candidate))
+                published_path = candidate
+                break
+            except FileExistsError:
+                continue
+            except OSError as link_exc:
+                # Fallback only when filesystem lacks hardlinks (EXDEV/ENOTSUP/EOPNOTSUPP)
+                if link_exc.errno in _UNSUPPORTED_ERRNOS or link_exc.errno == getattr(errno, "EXDEV", None) or getattr(link_exc, "winerror", None) == 1:
+                    try:
+                        ex_fd = os.open(str(candidate), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                    except FileExistsError:
+                        continue
+                    try:
+                        with os.fdopen(ex_fd, "wb") as ex_fh:
+                            ex_fh.write(payload)
+                            ex_fh.flush()
+                            os.fsync(ex_fh.fileno())
+                    except BaseException:
+                        try:
+                            candidate.unlink()
+                        except OSError:
+                            pass
+                        raise
+                    published_path = candidate
+                    break
+                raise
+
+        if published_path is None:
+            raise SealError(f"could not allocate unique export filename in {export_dir}")
+    except BaseException as exc:
+        primary_exc = exc
+    finally:
+        try:
+            tmp_path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            unlink_exc = exc
+
+    if primary_exc is not None and unlink_exc is not None:
+        raise SealError(f"{primary_exc}; failed to remove staged temp export {tmp_path}: {unlink_exc}") from primary_exc
+    if primary_exc is not None:
+        raise primary_exc
+    if unlink_exc is not None:
+        raise SealError(f"failed to remove staged temp export {tmp_path}: {unlink_exc}") from unlink_exc
+    assert published_path is not None
+    return published_path
 
 
 def _verify_effective_seal(
@@ -1705,9 +1853,9 @@ def unseal_and_transform(
     act_stat = stat_fn or os.stat
     act_chflags = chflags_fn or _default_chflags
     act_chmod = chmod_fn or os.chmod
-    ig_initialized = IG.state_path(root).exists()
 
-    def _prepare_payload() -> tuple[bytes, Callable[[Optional[Path]], tuple[bytes, str]], str, bytes, str, bool]:
+    def _prepare_payload() -> tuple[bytes, Callable[[Optional[Path]], tuple[bytes, str]], str, bytes, str, bool, bool]:
+        ig_initialized = IG.state_path(root).exists()
         if ig_initialized:
             iv = IG.verify_integrity(root, vault=vault, advance=False)
             if not iv.get("ok"):
@@ -1718,7 +1866,7 @@ def unseal_and_transform(
 
         orig_bytes = resolved_target.read_bytes()
         raw_lines = _split_bytes_lines(orig_bytes)
-        start_idx, end_idx, heading_line, block_raw_lines = _find_entry_span_bytes(raw_lines, entry_id)
+        start_idx, end_idx, _heading_line, block_raw_lines = _find_entry_span_bytes(raw_lines, entry_id)
         block_text = b"".join(block_raw_lines).decode("utf-8")
         if action == "extract" and privacy.has_stop_marker(block_text):
             raise SealError(f"refusing to extract entry containing stop marker: {coordinate}")
@@ -1734,15 +1882,12 @@ def unseal_and_transform(
 
         has_meta = bool(after_heading_lines and parse_meta_comment(after_heading_lines[0]))
         meta_line_raw = after_heading_raw[0] if has_meta else None
-        meta_comment = after_heading_lines[0] if has_meta else None
         body_raw_slice = after_heading_raw[1:] if has_meta else after_heading_raw
 
         # Strip ONLY a single inter-entry trailing blank line when another entry follows
         body_for_export_raw = list(body_raw_slice)
         if end_idx < len(raw_lines) and body_for_export_raw and _strip_eol_bytes(body_for_export_raw[-1])[0] == b"":
             body_for_export_raw.pop()
-        raw_body_text = "".join(_strip_eol_bytes(ln)[0].decode("utf-8") + ("\n" if i + 1 < len(body_for_export_raw) else "") for i, ln in enumerate(body_for_export_raw))
-        unescaped_body = unescape_entry_body(raw_body_text)
 
         orig_state, orig_level, _u, _ur = _inspect_file_seal(
             resolved_target,
@@ -1766,7 +1911,7 @@ def unseal_and_transform(
         marker_comment = f"<!-- sb-{action}ed | ts: {now_iso} -->"
 
         if action == "extract":
-            export_doc_lines = [
+            export_header_lines = [
                 "---",
                 "schema: sb-curated-export-v1",
                 f"source_coordinate: {mem_rel_posix}#{entry_id}",
@@ -1774,16 +1919,24 @@ def unseal_and_transform(
                 f"reason: {safe_reason}",
                 "---",
                 "",
-                heading_line,
             ]
-            if meta_comment is not None:
-                export_doc_lines.append(meta_comment)
-            if unescaped_body != "":
-                export_doc_lines.append(unescaped_body)
-            export_doc_str = "\n".join(export_doc_lines)
-            if not export_doc_str.endswith("\n"):
-                export_doc_str += "\n"
-            export_bytes = export_doc_str.encode("utf-8")
+            export_chunks: list[bytes] = [
+                (ln.encode("utf-8") + entry_eol) for ln in export_header_lines
+            ]
+            export_chunks.append(block_raw_lines[0])
+            if not block_raw_lines[0].endswith((b"\r\n", b"\n")):
+                export_chunks.append(entry_eol)
+            if meta_line_raw is not None:
+                export_chunks.append(meta_line_raw)
+                if not meta_line_raw.endswith((b"\r\n", b"\n")):
+                    export_chunks.append(entry_eol)
+            for raw_ln in body_for_export_raw:
+                core_b, ln_eol = _strip_eol_bytes(raw_ln)
+                unescaped_ln = unescape_entry_body(core_b.decode("utf-8"))
+                export_chunks.append(unescaped_ln.encode("utf-8") + ln_eol)
+            export_bytes = b"".join(export_chunks)
+            if export_bytes and not export_bytes.endswith((b"\r\n", b"\n")):
+                export_bytes += entry_eol
         else:
             export_bytes = b""
 
@@ -1802,9 +1955,12 @@ def unseal_and_transform(
             else:
                 tombstone_line = f"[redacted | ts: {now_iso} | reason: {safe_reason}]"
 
+            last_retained = meta_line_raw if meta_line_raw is not None else block_raw_lines[0]
             new_block_bytes: list[bytes] = [block_raw_lines[0]]
             if meta_line_raw is not None:
                 new_block_bytes.append(meta_line_raw)
+            if not last_retained.endswith((b"\r\n", b"\n")):
+                new_block_bytes.append(entry_eol)
             new_block_bytes.append(marker_comment.encode("utf-8") + entry_eol)
             new_block_bytes.append(tombstone_line.encode("utf-8") + entry_eol)
             if end_idx < len(raw_lines):
@@ -1813,10 +1969,10 @@ def unseal_and_transform(
             updated_bytes = b"".join(raw_lines[:start_idx]) + b"".join(new_block_bytes) + b"".join(raw_lines[end_idx:])
             return updated_bytes, tombstone_line
 
-        return orig_bytes, _build_updated_bytes, orig_state, export_bytes, orig_level, hard_active
+        return orig_bytes, _build_updated_bytes, orig_state, export_bytes, orig_level, hard_active, ig_initialized
 
     if dry_run:
-        _orig_b, _build_upd, orig_state, _exp_b, _orig_lvl, hard_active = _prepare_payload()
+        _orig_b, _build_upd, orig_state, _exp_b, _orig_lvl, hard_active, ig_initialized = _prepare_payload()
         priv_ok = privileged_fn() if privileged_fn is not None else is_privileged(platform_name=plat)
         return {
             "ok": True,
@@ -1843,7 +1999,7 @@ def unseal_and_transform(
     capture_lock_path = lock_dir / f"capture-{lock_key}.lock"
 
     with file_lock(capture_lock_path):
-        orig_bytes, build_updated_bytes, orig_state, export_bytes, orig_level, _hard = _prepare_payload()
+        orig_bytes, build_updated_bytes, orig_state, export_bytes, orig_level, _hard, ig_initialized = _prepare_payload()
 
         created_export_path: Path | None = None
         tombstone_line = ""
@@ -1895,16 +2051,27 @@ def unseal_and_transform(
                     raise SealIntegrityError("integrity.reseal_paths did not report ok=True")
         except BaseException as exc:
             primary_exc = exc
+            rollback_failed = False
             if source_replaced:
                 try:
                     _atomic_write_bytes(resolved_target, orig_bytes)
                 except BaseException as rb_exc:
-                    primary_exc = SealError(f"{exc}; failed to roll back source bytes: {rb_exc}")
-            if created_export_path is not None and created_export_path.exists():
+                    rollback_failed = True
+                    recovery_note = (
+                        f"; preserved export copy for recovery at {created_export_path}"
+                        if created_export_path is not None
+                        else ""
+                    )
+                    primary_exc = SealError(
+                        f"{exc}; failed to roll back source bytes: {rb_exc}{recovery_note}"
+                    )
+            if not rollback_failed and created_export_path is not None and created_export_path.exists():
                 try:
                     created_export_path.unlink()
-                except OSError:
-                    pass
+                except OSError as ul_exc:
+                    primary_exc = SealError(
+                        f"{primary_exc}; failed to remove staged export file {created_export_path}: {ul_exc}"
+                    )
         finally:
             restore_mode: Literal["off", "soft", "hard"] | None = None
             if cfg.configured and cfg.mode != "off":

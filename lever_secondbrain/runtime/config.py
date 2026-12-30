@@ -28,7 +28,7 @@ SealMode = Literal["off", "soft", "hard"]
 
 @dataclasses.dataclass(frozen=True)
 class SealConfig:
-    mode: SealMode = "soft"
+    mode: SealMode = "off"
     grace_days: int = 7          # quota-ok: offline multi-device backfill grace window (days)
     immutable_extra: tuple[str, ...] = ()
     configured: bool = False
@@ -104,7 +104,7 @@ def _require_nonneg_int(value: Any, field: str) -> int:
 
 def parse_seal_config(data: dict[str, Any] | None) -> SealConfig:
     if data is None:
-        return SealConfig(mode="off", configured=False)
+        return SealConfig()
 
     section = data.get("seal", {})
     if not isinstance(section, dict):

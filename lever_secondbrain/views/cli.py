@@ -191,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"[{report['status']}] stream={report['stream']} post_action={report['post_action']} "
                 f"coord={report.get('coordinate') or 'none'} source={report['rel_path']}"
             )
-        return 0
+        return 0 if report.get("ok") else 1
 
     if args.cmd == "init-curated-git":
         try:

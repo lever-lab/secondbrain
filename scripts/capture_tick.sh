@@ -80,7 +80,8 @@ mkdir -p "${LOG_DIR}"
 
 if [ -f "${LOG_FILE}" ]; then
   "${PYTHON_BIN}" -m lever_secondbrain.runtime.gc --root "${REPO_ROOT}" rotate-logs \
-    --file "${LOG_FILE}" --max-bytes "${MAX_BYTES}" --keep "${KEEP}" --apply >/dev/null 2>&1 || true
+    --file "${LOG_FILE}" --max-bytes "${MAX_BYTES}" --keep "${KEEP}" --apply >/dev/null \
+    || echo "WARNING: log rotation failed for ${LOG_FILE}" >&2
 fi
 
 OUTPUT="$("${PYTHON_BIN}" -m lever_secondbrain.capture.cli --root "${REPO_ROOT}" tick --json 2>&1)"

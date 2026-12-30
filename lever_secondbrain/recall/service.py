@@ -870,20 +870,20 @@ def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | No
             return None, None, None
 
     for line in lines[:30]:
-        m_body = re.match(
-            r"^\s*(?:[-*]\s*)?cutoff\s*:\s*(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2})\b",
-            line,
-            re.I,
-        )
-        if m_body:
-            cdate = m_body.group(1) or day
-            chhmm = m_body.group(2)
-            if cdate == day and _valid_hhmm(chhmm):
-                try:
-                    dt.date.fromisoformat(cdate)
-                    return f"{cdate} {chhmm}", cdate, chhmm
-                except ValueError:
-                    pass
+        m_body_key = re.match(r"^\s*(?:[-*]\s*)?cutoff\s*:(.*)$", line, re.I)
+        if m_body_key:
+            rest = m_body_key.group(1).strip()
+            m_body = re.match(r"^(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2})\b", rest)
+            if m_body:
+                cdate = m_body.group(1) or day
+                chhmm = m_body.group(2)
+                if cdate == day and _valid_hhmm(chhmm):
+                    try:
+                        dt.date.fromisoformat(cdate)
+                        return f"{cdate} {chhmm}", cdate, chhmm
+                    except ValueError:
+                        pass
+            return None, None, None
     return None, None, None
 
 
@@ -1176,69 +1176,75 @@ def trace(
             effective_limit = (
                 min(limit, MAX_DATE_TRACE_LIMIT) if limit is not None else DEFAULT_DATE_TRACE_LIMIT
             )
-            vault_base = vault.resolve() if vault is not None else QR.load_paths(root)["vault"].resolve()
-            from lever_secondbrain.views import builder as VB
-
-            vdir = VB.views_dir(root, vault)
-            ddir = VB.daily_dir(vdir, repo_root=root)
-            digest_file = ddir / f"{day}.md"
-            raw_digest: str | None = None
-            digest_rel_path: str | None = None
-
-            if (
-                digest_file.is_file()
-                and not digest_file.is_symlink()
-                and not ddir.is_symlink()
-                and not is_protected_path(vdir, vault_base)
-                and not is_protected_path(ddir, vault_base)
-                and not is_protected_path(digest_file, vault_base)
-            ):
-                try:
-                    resolved_ddir = ddir.resolve()
-                    resolved_digest = digest_file.resolve()
-                    resolved_digest.relative_to(resolved_ddir)
-                    candidate_text = resolved_digest.read_text(encoding="utf-8", errors="replace")
-                    if candidate_text and not has_stop_marker(candidate_text):
-                        raw_digest = candidate_text
-                        try:
-                            digest_rel_path = resolved_digest.relative_to(vault_base).as_posix()
-                        except ValueError:
-                            digest_rel_path = resolved_digest.name
-                except (OSError, ValueError):
-                    raw_digest = None
-
-            if vault is None:
-                day_hits = QR.list_by_date(
-                    day,
-                    stream=stream,
-                    repo_root=root,
-                    source=source,
-                    session=session_id,
-                    roles=roles_set,
-                )
-            else:
-                raw_hits = _iter_vault_entries(root, vault, stream=stream, date_from=day, date_to=day)
-                day_hits = QR.filter_roles(
-                    [
-                        h
-                        for h in raw_hits
-                        if h.date == day
-                        and (not source or h.source == source)
-                        and (not session_id or h.session == session_id)
-                    ],
-                    roles_set,
-                )
+            sid_filter = (session_id or "").strip() or None
+            src_filter = (source or "").strip() or None
+            str_filter = (stream or "").strip() or None
+            is_filtered = bool(sid_filter or src_filter or str_filter)
 
             suppressed = load_suppressed_entries(root)
             current_supp_hash = suppressed_state_hash(root, suppressed)
+
+            mdir = memory_dir(root, vault) if vault is not None else QR.load_paths(root)["memory"]
+            raw_hits: list[QR.MemoryHit] = []
+            for md in QR.iter_memory_files(
+                mdir, stream=str_filter, repo_root=root, date_from=day, date_to=day
+            ):
+                raw_hits.extend(QR._parse_file(md, mdir, suppressed=suppressed))
+            raw_hits.sort(key=QR._hit_sort_key)
+            day_hits = QR.filter_roles(
+                [
+                    h
+                    for h in raw_hits
+                    if h.date == day
+                    and (not src_filter or h.source == src_filter)
+                    and (not sid_filter or h.session == sid_filter)
+                ],
+                roles_set,
+            )
+
+            raw_digest: str | None = None
+            digest_rel_path: str | None = None
             fallback_reason: str | None = None
-            if raw_digest is None:
-                fallback_reason = "daily_digest_missing"
+
+            if is_filtered:
+                fallback_reason = "filtered_daily_query"
             else:
-                digest_supp_hash = _parse_digest_suppressed_hash(raw_digest)
-                if (digest_supp_hash or None) != current_supp_hash:
-                    raw_digest = None
-                    fallback_reason = "suppressed_entries_active"
+                vault_base = vault.resolve() if vault is not None else QR.load_paths(root)["vault"].resolve()
+                from lever_secondbrain.views import builder as VB
+
+                vdir = VB.views_dir(root, vault)
+                ddir = VB.daily_dir(vdir, repo_root=root)
+                digest_file = ddir / f"{day}.md"
+
+                if (
+                    digest_file.is_file()
+                    and not digest_file.is_symlink()
+                    and not ddir.is_symlink()
+                    and not is_protected_path(vdir, vault_base)
+                    and not is_protected_path(ddir, vault_base)
+                    and not is_protected_path(digest_file, vault_base)
+                ):
+                    try:
+                        resolved_ddir = ddir.resolve()
+                        resolved_digest = digest_file.resolve()
+                        resolved_digest.relative_to(resolved_ddir)
+                        candidate_text = resolved_digest.read_text(encoding="utf-8", errors="replace")
+                        if candidate_text and not has_stop_marker(candidate_text):
+                            raw_digest = candidate_text
+                            try:
+                                digest_rel_path = resolved_digest.relative_to(vault_base).as_posix()
+                            except ValueError:
+                                digest_rel_path = resolved_digest.name
+                    except (OSError, ValueError):
+                        raw_digest = None
+
+                if raw_digest is None:
+                    fallback_reason = "daily_digest_missing"
+                else:
+                    digest_supp_hash = _parse_digest_suppressed_hash(raw_digest)
+                    if (digest_supp_hash or None) != current_supp_hash:
+                        raw_digest = None
+                        fallback_reason = "suppressed_entries_active"
 
             if raw_digest is None:
                 total_matched = len(day_hits)
@@ -1263,11 +1269,12 @@ def trace(
                     "entries": [dataclasses.asdict(h) for h in sliced],
                 }
                 if truncated:
-                    reason_label = (
-                        "Daily digest invalidated by active logical suppressions"
-                        if fallback_reason == "suppressed_entries_active"
-                        else f"Daily digest is absent for {day}"
-                    )
+                    if fallback_reason == "filtered_daily_query":
+                        reason_label = f"Daily digest bypassed for filtered query on {day}"
+                    elif fallback_reason == "suppressed_entries_active":
+                        reason_label = "Daily digest invalidated by active logical suppressions"
+                    else:
+                        reason_label = f"Daily digest is absent for {day}"
                     payload["hint"] = (
                         f"{reason_label}; live fallback matched {total_matched} entries "
                         f"across {total_sessions} session(s) and returned first {len(sliced)} "

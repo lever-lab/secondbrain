@@ -396,6 +396,7 @@ class SealCrossPlatformTests(unittest.TestCase):
             today=today,
             runner=fake_runner,  # type: ignore[arg-type]
             win_attrs_fn=fake_win_attrs,
+            win_owner_fn=lambda _p: "BUILTIN\\Administrators",
         )
         self.assertEqual(st_hard["effective_level"], "hard")
         self.assertEqual(st_hard["sealed_readonly"], 2)
@@ -408,6 +409,7 @@ class SealCrossPlatformTests(unittest.TestCase):
             platform_name="nt",
             runner=fake_runner,  # type: ignore[arg-type]
             win_attrs_fn=fake_win_attrs,
+            win_owner_fn=lambda _p: "BUILTIN\\Administrators",
             privileged_fn=lambda: True,
         )
         self.assertIn(["icacls", str(self.recent_mem.resolve()), "/reset"], icacls_cmds)
@@ -591,6 +593,29 @@ class SealCrossPlatformTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "Native APFS chflags test runs on macOS")
     def test_native_apfs_soft_seal_and_surgical_extract_redact_closure(self) -> None:
+        # Use today-relative dates so native CLI seal checks stay valid on any calendar date
+        today_d = dt.date.today()
+        recent_day = (today_d - dt.timedelta(days=2)).isoformat()
+        boundary_day = (today_d - dt.timedelta(days=7)).isoformat()
+        apfs_recent = self.root / "vault" / "01-memory" / "dialogue" / f"{recent_day}__apfs.md"
+        apfs_recent.write_text(
+            f"---\nschema: sb-mem-v2\ndate: {recent_day}\nsource: apfs\nstream: dialogue\n---\n\n"
+            "## [10:00] user · id:apfs-100000-aaaa1111\n"
+            f"<!-- session: s1 | ts: {recent_day}T10:00:00+08:00 -->\n"
+            "Recent sensitive entry.\n\n"
+            "## [10:05] assistant · id:apfs-100500-bbbb2222\n"
+            f"<!-- session: s1 | ts: {recent_day}T10:05:00+08:00 -->\n"
+            "Recent normal entry.\n",
+            encoding="utf-8",
+        )
+        apfs_boundary = self.root / "vault" / "01-memory" / "dialogue" / f"{boundary_day}__apfs.md"
+        apfs_boundary.write_text(
+            f"---\nschema: sb-mem-v2\ndate: {boundary_day}\nsource: apfs\nstream: dialogue\n---\n\n"
+            "## [09:00] user · id:apfs-090000-cccc3333\n"
+            "Exact day-7 grace boundary entry.\n",
+            encoding="utf-8",
+        )
+
         # Initialize integrity and apply native soft seal
         ig_init = IG.init_integrity(self.root)
         self.assertTrue(ig_init["ok"])
@@ -598,14 +623,14 @@ class SealCrossPlatformTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             S.main(["--root", str(self.root), "seal", "--mode", "soft", "--apply", "--json"])
         self.assertTrue(getattr(os.stat(self.principle), "st_flags", 0) & S.UF_IMMUTABLE)
-        self.assertTrue(getattr(os.stat(self.recent_mem), "st_flags", 0) & S.UF_APPEND)
+        self.assertTrue(getattr(os.stat(apfs_recent), "st_flags", 0) & S.UF_APPEND)
 
         # Confirm UF_IMMUTABLE blocks direct overwrite
         with self.assertRaises(PermissionError):
             self.principle.write_text("tampered\n", encoding="utf-8")
 
-        coord1 = "dialogue/2026-12-25__agy.md#20261225-100000-aaaa1111"
-        coord2 = "dialogue/2026-12-25__agy.md#20261225-100500-bbbb2222"
+        coord1 = f"dialogue/{recent_day}__apfs.md#apfs-100000-aaaa1111"
+        coord2 = f"dialogue/{recent_day}__apfs.md#apfs-100500-bbbb2222"
 
         # Dry-run extract touches nothing
         dry = S.unseal_and_transform(
@@ -647,15 +672,15 @@ class SealCrossPlatformTests(unittest.TestCase):
         self.assertIn("Recent sensitive entry.", export_txt)
         self.assertIn(coord1, export_txt)
 
-        mem_txt = self.recent_mem.read_text(encoding="utf-8")
+        mem_txt = apfs_recent.read_text(encoding="utf-8")
         self.assertNotIn("Recent sensitive entry.", mem_txt)
         self.assertIn("[extracted to", mem_txt)
         self.assertIn("Recent normal entry.", mem_txt)
 
         # File is re-sealed after transform, integrity chain is green, and validator passes
-        self.assertTrue(getattr(os.stat(self.recent_mem), "st_flags", 0) & S.UF_APPEND)
+        self.assertTrue(getattr(os.stat(apfs_recent), "st_flags", 0) & S.UF_APPEND)
         self.assertTrue(IG.verify_integrity(self.root, advance=False)["ok"])
-        count, errs = validate_file(self.recent_mem)
+        count, errs = validate_file(apfs_recent)
         self.assertEqual(errs, [])
         self.assertEqual(count, 2)
 
@@ -680,12 +705,12 @@ class SealCrossPlatformTests(unittest.TestCase):
             with self.assertRaises(IG.IntegrityError):
                 S.unseal_and_transform(
                     self.root,
-                    coordinate="dialogue/2026-12-23__agy.md#20261223-090000-cccc3333",
+                    coordinate=f"dialogue/{boundary_day}__apfs.md#apfs-090000-cccc3333",
                     action="redact",
                     reason="should still reseal os",
                     dry_run=False,
                 )
-        self.assertTrue(getattr(os.stat(self.boundary_mem), "st_flags", 0) & S.UF_APPEND)
+        self.assertTrue(getattr(os.stat(apfs_boundary), "st_flags", 0) & S.UF_APPEND)
 
         # Fail-closed on prior integrity corruption BEFORE touching disk
         S.unseal_paths(self.root, ["01-memory/dialogue/2026-12-22__agy.md"], reason="tamper sim")
@@ -693,7 +718,7 @@ class SealCrossPlatformTests(unittest.TestCase):
         with self.assertRaises(S.SealIntegrityError):
             S.unseal_and_transform(
                 self.root,
-                coordinate="dialogue/2026-12-23__agy.md#20261223-090000-cccc3333",
+                coordinate=f"dialogue/{boundary_day}__apfs.md#apfs-090000-cccc3333",
                 action="redact",
                 reason="must refuse",
                 dry_run=False,
@@ -1151,6 +1176,193 @@ class SealCrossPlatformTests(unittest.TestCase):
                 today=dt.date(2026, 12, 30),
             )
         self.assertIn("already transformed", str(rep_ctx.exception))
+
+    def test_windows_unverified_owner_none_and_ambiguous_acl(self) -> None:
+        def admin_acl(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            target = str(Path(cmd[1]).resolve())
+            return subprocess.CompletedProcess(cmd, 0, f"{target} BUILTIN\\Administrators:(R)\n", "")
+
+        st, lvl, _u, reason = S._inspect_file_seal(
+            self.old_mem,
+            "nt",
+            "hard",
+            runner=admin_acl,  # type: ignore[arg-type]
+            stat_fn=os.stat,
+            chflags_fn=None,
+            win_attrs_fn=lambda _p, _v: False,
+            win_owner_fn=lambda _p: None,
+        )
+        self.assertEqual(st, "unverified")
+        self.assertEqual(lvl, "none")
+        self.assertIn("owner", (reason or "").lower())
+
+        # Ambiguous/inherited ACL flags like (I) or unknown line must return unverified
+        def inherited_acl(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            target = str(Path(cmd[1]).resolve())
+            return subprocess.CompletedProcess(cmd, 0, f"{target} BUILTIN\\Administrators:(I)(R)\n", "")
+
+        st2, lvl2, _u2, reason2 = S._inspect_file_seal(
+            self.old_mem,
+            "nt",
+            "hard",
+            runner=inherited_acl,  # type: ignore[arg-type]
+            stat_fn=os.stat,
+            chflags_fn=None,
+            win_attrs_fn=lambda _p, _v: False,
+            win_owner_fn=lambda _p: "BUILTIN\\Administrators",
+        )
+        self.assertEqual(st2, "unverified")
+        self.assertEqual(lvl2, "none")
+        self.assertIn("inherited", (reason2 or "").lower())
+
+    def test_discovery_errors_nondict_seal_and_read_oserror_propagation(self) -> None:
+        # 1. os.walk onerror records discovery_errors / unverified in seal_status
+        locked_sub = self.root / "vault" / "01-memory" / "locked-subtree"
+        locked_sub.mkdir(parents=True)
+        (locked_sub / "2026-12-30__x.md").write_text("hidden\n", encoding="utf-8")
+
+        CFG.hardening_config_path(self.root).write_text('[seal]\nmode = "soft"\ngrace_days = 7\n', encoding="utf-8")
+        orig_walk = os.walk
+
+        def walk_with_err(top: object, **kw: object):  # type: ignore[no-untyped-def]
+            if Path(str(top)).resolve() == (self.root / "vault" / "01-memory").resolve():
+                onerror = kw.get("onerror")
+                if callable(onerror):
+                    onerror(PermissionError(errno.EACCES, "cannot scandir", str(locked_sub)))
+            yield from orig_walk(top, **kw)
+
+        with mock.patch.object(os, "walk", side_effect=walk_with_err):
+            st = S.seal_status(self.root, platform_name="linux", today=dt.date(2026, 12, 30))
+        self.assertGreaterEqual(len(st["discovery_errors"]), 1)
+        self.assertGreaterEqual(st["unverified"], 1)
+        self.assertTrue(any("locked-subtree" in e["path"] for e in st["discovery_errors"]))
+
+        # Explicit paths= failure raises SealError visibly
+        with self.assertRaises(S.SealError):
+            S._collect_immutable_targets(self.root, None, explicit_paths=[self.root / "vault" / "01-memory" / ".DS_Store"])
+
+        # 2. Non-dict [seal] in hardening.toml refuses overwrite with SealError
+        CFG.hardening_config_path(self.root).write_text('seal = "soft"\n', encoding="utf-8")
+        with self.assertRaises(S.SealError) as sd_ctx:
+            S._persist_seal_config(self.root, mode="soft", grace_days=7)
+        self.assertIn("[seal] must be a table", str(sd_ctx.exception))
+
+        # 3. Non-permission OSError during _resolve_entry_date propagates as unverified error
+        CFG.hardening_config_path(self.root).write_text('[seal]\nmode = "soft"\ngrace_days = 7\n', encoding="utf-8")
+        undated = self.root / "vault" / "01-memory" / "dialogue" / "undated-eio.md"
+        undated.write_text("---\ndate: 2026-12-20\n---\n\nx\n", encoding="utf-8")
+        orig_open = Path.open
+
+        def eio_open(self_p: Path, *a: object, **kw: object):  # type: ignore[no-untyped-def]
+            if self_p.resolve() == undated.resolve():
+                raise OSError(errno.EIO, "simulated disk I/O error")
+            return orig_open(self_p, *a, **kw)
+
+        with mock.patch.object(Path, "open", eio_open):
+            st_eio = S.seal_status(self.root, platform_name="linux", today=dt.date(2026, 12, 30))
+        self.assertGreaterEqual(st_eio["unverified"], 1)
+        self.assertTrue(any("simulated disk I/O error" in e["error"] for e in st_eio["errors"]))
+
+    def test_concurrent_integrity_init_preserved_rollback_mixed_eol_and_no_eol(self) -> None:
+        # 1. Mixed EOL (\r\n and \n inside same entry body) + escaped heading + unterminated final entry without EOL
+        mixed_mem = self.root / "vault" / "01-memory" / "dialogue" / "2026-12-24__mixed.md"
+        mixed_bytes = (
+            b"---\r\nschema: sb-mem-v2\r\ndate: 2026-12-24\r\nsource: mixed\r\nstream: dialogue\r\n---\r\n\r\n"
+            b"## [09:00] user \xc2\xb7 id:eid-mix-1\r\n"
+            b"line one crlf\r\n"
+            b"line two lf\n"
+            b"\\## [09:00] user \xc2\xb7 id:fake-inner\r\n\r\n"
+            b"## [09:05] assistant \xc2\xb7 id:eid-no-eol"
+        )
+        mixed_mem.write_bytes(mixed_bytes)
+
+        export_dir = self.root / "vault" / "02-spaces" / "curated-exports"
+        # Concurrent integrity init right when file_lock is entered
+        orig_file_lock = S.file_lock
+        init_done = {"ran": False}
+
+        @contextlib.contextmanager
+        def lock_then_init(p: Path, **kw: object):  # type: ignore[no-untyped-def]
+            with orig_file_lock(p, **kw):
+                if not init_done["ran"] and p.name.startswith("capture-"):
+                    init_done["ran"] = True
+                    IG.init_integrity(self.root)
+                yield
+
+        with mock.patch.object(S, "file_lock", side_effect=lock_then_init):
+            res_mix = S.unseal_and_transform(
+                self.root,
+                coordinate="dialogue/2026-12-24__mixed.md#eid-mix-1",
+                action="extract",
+                reason="mixed eol check",
+                target_dir=export_dir,
+                dry_run=False,
+                platform_name="linux",
+                today=dt.date(2026, 12, 30),
+            )
+        self.assertTrue(res_mix["integrity_resealed"])
+        self.assertEqual(res_mix["integrity_chain_seq"], 1)
+        exp_bytes = Path(res_mix["export_path"]).read_bytes()
+        self.assertIn(b"line one crlf\r\nline two lf\n## [09:00] user \xc2\xb7 id:fake-inner\r\n", exp_bytes)
+
+        # 2. Unterminated final entry without trailing EOL inserts EOL before marker comment
+        res_no_eol = S.unseal_and_transform(
+            self.root,
+            coordinate="dialogue/2026-12-24__mixed.md#eid-no-eol",
+            action="redact",
+            reason="no eol check",
+            dry_run=False,
+            platform_name="linux",
+            today=dt.date(2026, 12, 30),
+        )
+        self.assertTrue(res_no_eol["ok"])
+        after_no_eol = mixed_mem.read_bytes()
+        self.assertIn(b"## [09:05] assistant \xc2\xb7 id:eid-no-eol\n<!-- sb-redacted | ts:", after_no_eol)
+
+        # 3. Failed source rollback MUST preserve created_export_path and report recovery path
+        mixed_mem.write_bytes(mixed_bytes)
+        IG.init_integrity(self.root, force=True)
+        orig_atomic = S._atomic_write_bytes
+        write_calls = {"n": 0}
+
+        def fail_on_rollback(p: Path, data: bytes) -> None:
+            if p.resolve() == mixed_mem.resolve():
+                write_calls["n"] += 1
+                if write_calls["n"] == 2:
+                    raise OSError(errno.EIO, "rollback disk failure")
+            orig_atomic(p, data)
+
+        with mock.patch.object(IG, "reseal_paths", side_effect=IG.IntegrityError("reseal failed")), \
+             mock.patch.object(S, "_atomic_write_bytes", side_effect=fail_on_rollback):
+            with self.assertRaises(S.SealError) as rb_ctx:
+                S.unseal_and_transform(
+                    self.root,
+                    coordinate="dialogue/2026-12-24__mixed.md#eid-mix-1",
+                    action="extract",
+                    reason="preserve export on rollback failure",
+                    target_dir=export_dir,
+                    dry_run=False,
+                    platform_name="linux",
+                    today=dt.date(2026, 12, 30),
+                )
+        msg = str(rb_ctx.exception)
+        self.assertIn("reseal failed", msg)
+        self.assertIn("rollback disk failure", msg)
+        self.assertIn("preserved export copy for recovery", msg)
+        # Export file is still on disk for recovery
+        recovered_exports = list(export_dir.glob("2026-12-24__mixed__eid-mix-1*.md"))
+        self.assertGreaterEqual(len(recovered_exports), 2)
+
+        # 4. Symlinked capture_suppressed_ids.txt fails closed via os.lstat
+        supp_path = self.root / ".runtime" / "capture_suppressed_ids.txt"
+        supp_path.unlink(missing_ok=True)
+        try:
+            os.symlink(self.root / "nonexistent-target.txt", supp_path)
+        except OSError:
+            pass
+        else:
+            with self.assertRaises(OSError):
+                load_suppressed_ids(load_paths(self.root))
 
     def test_no_circular_imports_with_seal_and_writer(self) -> None:
         env = dict(os.environ)

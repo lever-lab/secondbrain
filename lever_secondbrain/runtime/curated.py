@@ -118,6 +118,8 @@ def _atomic_write_text(
     policy: planes.PlanePolicy,
     root: Path,
     vault: Path | None,
+    expected_stat: tuple[int, int, int, int] | None = None,
+    expected_sha: str | None = None,
 ) -> None:
     _assert_writable_target_path(path, action=action, policy=policy, root=root, vault=vault)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,6 +132,14 @@ def _atomic_write_text(
             fh.flush()
             os.fsync(fh.fileno())
         _assert_writable_target_path(path, action=action, policy=policy, root=root, vault=vault)
+        if expected_stat is not None or expected_sha is not None:
+            cur_stat, _, cur_sha = _snapshot_source_bytes(path)
+            if (expected_stat is not None and cur_stat != expected_stat) or (
+                expected_sha is not None and cur_sha != expected_sha
+            ):
+                raise CuratedError(
+                    f"conflict: source file {path} was modified concurrently before {action}; source preserved"
+                )
         os.replace(tmp_path, path)
     except BaseException:
         try:
@@ -245,24 +255,31 @@ def _decode_strict_utf8(raw_bytes: bytes, source_label: Path | str) -> str:
 
 
 def _strip_promote_markers(text: str) -> str:
-    """Remove self-generated `<!-- sb-promoted: ... -->` lines idempotently."""
+    """Remove structural `<!-- sb-promoted: ... -->` markers at document/frontmatter head only."""
     lines = text.splitlines()
     if not lines:
         return ""
-    out: list[str] = []
+    if lines[0].strip() == "---":
+        end_idx: int | None = None
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                end_idx = idx
+                break
+        if end_idx is not None:
+            i = end_idx + 1
+            if i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i]):
+                while i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i]):
+                    i += 1
+                return "\n".join(lines[: end_idx + 1] + lines[i:])
+            return text
     i = 0
-    # Strip top-of-file promote markers and their single trailing separator blank line.
-    while i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i]):
-        i += 1
+    if _PROMOTE_MARKER_LINE_RE.match(lines[0]):
+        while i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i]):
+            i += 1
         while i < len(lines) and not lines[i].strip():
             i += 1
-    while i < len(lines):
-        if _PROMOTE_MARKER_LINE_RE.match(lines[i]):
-            i += 1
-            continue
-        out.append(lines[i])
-        i += 1
-    return "\n".join(out)
+        return "\n".join(lines[i:])
+    return text
 
 
 def _annotate_promoted_link(
@@ -270,6 +287,8 @@ def _annotate_promoted_link(
     raw_text: str,
     coordinate: str,
     *,
+    expected_stat: tuple[int, int, int, int],
+    expected_sha: str,
     policy: planes.PlanePolicy,
     root: Path,
     vault: Path | None,
@@ -294,6 +313,8 @@ def _annotate_promoted_link(
                 policy=policy,
                 root=root,
                 vault=vault,
+                expected_stat=expected_stat,
+                expected_sha=expected_sha,
             )
             return
     body = cleaned.lstrip("\n")
@@ -305,6 +326,8 @@ def _annotate_promoted_link(
         policy=policy,
         root=root,
         vault=vault,
+        expected_stat=expected_stat,
+        expected_sha=expected_sha,
     )
 
 
@@ -336,6 +359,15 @@ def _archive_promoted_file(
         root=root,
         vault=vault,
     )
+    post_stat, post_bytes, post_sha = _snapshot_source_bytes(src)
+    if post_stat != expected_stat or post_sha != expected_sha or post_bytes != raw_bytes:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        raise CuratedError(
+            f"conflict: source file {src} was modified concurrently before unlink; source preserved"
+        )
     src.unlink()
     return target
 
@@ -353,8 +385,8 @@ def _archive_live_note_file(
     arch_dir = lndir / live_notes.ARCHIVED_DIRNAME
     if src.parent.resolve() == arch_dir.resolve():
         return src
-    _, cur_bytes, _ = _snapshot_source_bytes(src)
-    raw = _decode_strict_utf8(cur_bytes, src)
+    post_stat, post_bytes, post_sha = _snapshot_source_bytes(src)
+    raw = _decode_strict_utf8(post_bytes, src)
     meta, body = live_notes.parse_live_note_text(raw)
     title = meta.get("title") or src.stem
     content = body.strip() or title.strip()
@@ -367,21 +399,25 @@ def _archive_live_note_file(
         raise CuratedError(
             f"conflict: live note {src} frozen coordinate changed concurrently; source preserved"
         )
-    meta = dict(meta)
-    meta["status"] = "archived"
-    meta["archived_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
-    rendered = live_notes.render_live_note(meta, body)
-    payload = (rendered if rendered.endswith("\n") else rendered + "\n").encode("utf-8")
     target = _write_exclusive_no_clobber(
         arch_dir,
         src.stem,
         src.suffix,
-        payload,
+        post_bytes,
         action="archive live note",
         policy=policy,
         root=root,
         vault=vault,
     )
+    final_stat, final_bytes, final_sha = _snapshot_source_bytes(src)
+    if final_stat != post_stat or final_sha != post_sha or final_bytes != post_bytes:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        raise CuratedError(
+            f"conflict: live note {src} was modified concurrently before unlink; source preserved"
+        )
     src.unlink()
     return target
 
@@ -529,16 +565,34 @@ def promote_to_immutable(
         archived_path: str | None = None
         if not dry_run and post_action == "archive":
             with file_lock(live_notes.lock_path(root)):
-                if src.is_file():
-                    arch_target = _archive_live_note_file(
-                        src,
-                        expected_content_sha=ln_content_sha,
-                        expected_coordinate=coord,
-                        policy=policy,
-                        root=root,
-                        vault=vault,
-                    )
-                    archived_path = str(arch_target)
+                if not src.is_file():
+                    return {
+                        "ok": False,
+                        "status": "conflict",
+                        "delegated_to": "live_notes.freeze_live_note",
+                        "source_path": str(src),
+                        "rel_path": rel_path,
+                        "source_plane": plane,
+                        "stream": stream_slug,
+                        "post_action": post_action,
+                        "reason": clean_reason,
+                        "entry_id": eid,
+                        "coordinate": coord,
+                        "memory_path": freeze_rep.get("memory_path"),
+                        "archived_path": None,
+                        "validated": False,
+                        "dry_run": False,
+                        "error": f"conflict: live note disappeared before archive: {rel_path}",
+                    }
+                arch_target = _archive_live_note_file(
+                    src,
+                    expected_content_sha=ln_content_sha,
+                    expected_coordinate=coord,
+                    policy=policy,
+                    root=root,
+                    vault=vault,
+                )
+                archived_path = str(arch_target)
 
         return {
             "ok": True,
@@ -667,6 +721,8 @@ def promote_to_immutable(
                 src,
                 snap_text,
                 res.coordinate,
+                expected_stat=snap_stat,
+                expected_sha=snap_sha,
                 policy=policy,
                 root=root,
                 vault=vault,

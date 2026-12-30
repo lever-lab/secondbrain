@@ -30,6 +30,8 @@ class DocsSiteBuilderTests(unittest.TestCase):
             self.assertTrue((docs_src / "README.zh-CN.md").is_file())
             self.assertTrue((docs_src / "docs" / "USER_MANUAL.md").is_file())
             self.assertTrue((docs_src / "docs" / "zh-CN" / "USER_MANUAL.md").is_file())
+            self.assertTrue((docs_src / "docs" / "HARDENING.md").is_file())
+            self.assertTrue((docs_src / "docs" / "zh-CN" / "HARDENING.md").is_file())
             self.assertTrue((docs_src / "docs" / "archive" / "VIEWS_DESIGN.md").is_file())
             self.assertTrue((docs_src / "docs" / "archive" / "zh-CN" / "VIEWS_DESIGN.md").is_file())
             self.assertTrue((docs_src / "llms.txt").is_file())
@@ -56,6 +58,7 @@ class DocsSiteBuilderTests(unittest.TestCase):
             self.assertIn('"index.md": {"en": "https://lever-lab.github.io/secondbrain/", "zh": "https://lever-lab.github.io/secondbrain/README.zh-CN/"}', override)
             self.assertIn('"docs/README.md": {"en": "https://lever-lab.github.io/secondbrain/docs/", "zh": "https://lever-lab.github.io/secondbrain/docs/zh-CN/"}', override)
             self.assertIn('"docs/USER_MANUAL.md": {"en": "https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/", "zh": "https://lever-lab.github.io/secondbrain/docs/zh-CN/USER_MANUAL/"}', override)
+            self.assertIn('"docs/HARDENING.md": {"en": "https://lever-lab.github.io/secondbrain/docs/HARDENING/", "zh": "https://lever-lab.github.io/secondbrain/docs/zh-CN/HARDENING/"}', override)
             self.assertIn("google-test-token-123", override)
             self.assertIn("bing-test-token-456", override)
 
@@ -66,6 +69,9 @@ class DocsSiteBuilderTests(unittest.TestCase):
             self.assertIn("site_url: https://lever-lab.github.io/secondbrain/", mkdocs_yml)
             self.assertIn("font: false", mkdocs_yml)
             self.assertIn('"简体中文":', mkdocs_yml)
+            self.assertIn('"Evolution & 13 ADRs": docs/EVOLUTION_AND_ADR.md', mkdocs_yml)
+            self.assertIn('"Hardening & Lifecycle GC": docs/HARDENING.md', mkdocs_yml)
+            self.assertIn('"安全封存与清理治理": docs/zh-CN/HARDENING.md', mkdocs_yml)
             self.assertIn('"Archive: Stage 2 Views": docs/archive/VIEWS_DESIGN.md', mkdocs_yml)
 
 

@@ -26,7 +26,8 @@ SecondBrain 坚持「**微内核极简稳定 × 外围生态自由扩展**」，
 | **两层检索与统一读面** | 双 SQLite FTS5（`fts5.sqlite` + `upper_fts.sqlite`）、中文 2-gram 自动降级、人类原声防稀释双池、调用侧 Agent 批量同义词服务端合并（`queries=[...]`）、5 语义原语（`sb_brief`、`sb_recall`、`sb_preflight`、`sb_trace`、`sb_capture`）与纯元数据调用审计 |
 | **三通道 MCP 与多端接入** | 本地 `stdio` MCP、`--remote` HTTPS 代理、无状态 Streamable HTTP `POST /mcp` + `/v1/*`（读写双 Token 分离、全 `Origin` 403 防重绑定、无查询词与 session ID 脱敏访问日志、`templates/relay/` 模板） |
 | **人机写权硬分离与治理** | 认知五态相对权威（代码硬锁 `AI = auto`、`review-queue.md` 建议队列）、快慢双通道治理（`pref` 实时偏好 + `live-brief.md`、夜间只读 `promote-scan`）、`live-notes/` 活动备忘录镜像与单向封存 |
-| **完整性与纵深隐私防线** | `01-memory/` 前缀 SHA-256 防篡改指纹链（锚定加密冷备清单）、统一 `privacy.py` 外发脱敏真源 + 可扩展 `.runtime/privacy_patterns.local.toml` 自定义行业正则、结构化 `ai-stop` / 受保护区全读链硬拦截、`age + zstd` 加密冷备与沙盒还原验真 |
+| **完整性、系统封存与纵深隐私防线** | `01-memory/` 前缀 SHA-256 防篡改指纹链（锚定加密冷备清单）、三平面 `PlanePolicy`（`immutable`/`curated`/`ephemeral`）与受控跨平面流转（`promote`/`suppress`/`extract-out`/`redact`）、渐进式可选 `soft`/`hard` OS 封存（`lever_secondbrain.runtime.seal`）、可选 1.5 层策展 Git（`init-curated-git`）、统一 `privacy.py` 外发脱敏真源 + 可扩展 `.runtime/privacy_patterns.local.toml` 自定义行业正则、结构化 `ai-stop` / 受保护区全读链硬拦截、`age + zstd` 加密冷备与沙盒还原验真 |
+| **全生命周期 GC 与检索韧性（`v0.2` 加固）** | `sb_trace(mode="daily")`（摘要 + `cutoff` 后增量 + 缺失自动 `live_fallback`）、有界 `mode="date"`（`50`/`500` + `group_by_session` + `session_summary`）、`views/builder.py` HTTP 重试 + 先脱敏后截断 + 写前坐标核验 + 策展区防覆盖保护、安全默认全局清理 GC（`lever_secondbrain.runtime.gc`）、无损 `last_user_sha256` 游标压缩、多代日志轮转，以及 `health` 只读 `planes`/`seal`/`gc` 可观测面板 |
 | **多源采集、DIY 与一句装机** | 6 大主流宿主内置适配器（`claude_code`、`codex`、`agy`、`dsh`、`workbuddy`、`qwen`）+ `apple_notes` + `markdown_archive` + 3 档零改内核 DIY 扩展（`append` / `ingest-jsonl` / `local:` 热插件）+ `check-adapter` 沙盒校验 + `lever_secondbrain.runtime.init` 自举套件（含脱敏预览与首次 `.bak` 防覆盖） |
 
 ---

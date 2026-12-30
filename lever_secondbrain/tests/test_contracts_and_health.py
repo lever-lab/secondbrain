@@ -12,10 +12,14 @@ import importlib
 import json
 import re
 import shutil
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from lever_secondbrain import cli as CLI
 from lever_secondbrain.runtime import contracts as C
 from lever_secondbrain.runtime import health as H
 
@@ -102,6 +106,13 @@ class ContractRegistryDriftTests(unittest.TestCase):
 
         self.assertEqual(C.CAPTURE_SOURCE_KINDS, adapter_base.SOURCE_KINDS)
 
+    def test_cli_dispatcher_registers_planes_seal_and_gc(self) -> None:
+        for cmd in ("planes", "seal", "gc"):
+            self.assertIn(cmd, CLI._DISPATCH_MAP)
+        help_text = CLI._format_help()
+        for cmd in ("planes", "seal", "gc"):
+            self.assertIn(cmd, help_text)
+
 
 class HealthContractMonitoringTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -130,6 +141,85 @@ class HealthContractMonitoringTests(unittest.TestCase):
         self.assertEqual(rep["jobs"]["stale_jobs"], [])
         self.assertEqual(rep["jobs"]["dropped_entry_jobs"], [])
         self.assertEqual(rep["contracts"]["pipelines"], 6)
+        self.assertIn("planes", rep)
+        self.assertIn("seal", rep)
+        self.assertIn("gc", rep)
+        self.assertFalse(rep["planes"]["overrides_configured"])
+        self.assertIn("vault/00-principles", rep["planes"]["immutable"])
+        self.assertIn("vault/01-memory", rep["planes"]["immutable"])
+        self.assertFalse(rep["seal"]["configured"])
+        self.assertEqual(rep["seal"]["configured_mode"], "off")
+        self.assertEqual(rep["gc"]["oversized_logs"], [])
+        rendered = H._format_text(rep)
+        self.assertIn("planes  :", rendered)
+        self.assertIn("seal    :", rendered)
+        self.assertIn("gc      :", rendered)
+
+    def test_seal_configured_false_invariant_even_with_unsealed_files(self) -> None:
+        from lever_secondbrain.state import fts as F
+
+        mem_file = self.root / "vault" / "01-memory" / "dialogue" / "2020-01-01__agy.md"
+        mem_file.parent.mkdir(parents=True, exist_ok=True)
+        mem_file.write_text(
+            "---\nkind: dialogue\n---\n\n## [10:00] user · id:seal-inv-1\nhello\n",
+            encoding="utf-8",
+        )
+        F.index_memory(repo_root=self.root)
+        rep = H.collect_health(self.root)
+        self.assertFalse(rep["seal"]["configured"])
+        self.assertGreaterEqual(rep["seal"]["immutable_files"], 1)
+        self.assertGreaterEqual(rep["seal"]["unsealed"], 1)
+        self.assertEqual(rep["status"], "ok")
+        self.assertFalse(any("seal" in w.lower() for w in rep["warnings"]))
+
+    def test_seal_configured_soft_emits_warning_when_unsealed_outside_grace(self) -> None:
+        from lever_secondbrain.state import fts as F
+
+        mem_file = self.root / "vault" / "01-memory" / "dialogue" / "2020-01-01__agy.md"
+        mem_file.parent.mkdir(parents=True, exist_ok=True)
+        mem_file.write_text(
+            "---\nkind: dialogue\n---\n\n## [10:00] user · id:seal-warn-1\nhello\n",
+            encoding="utf-8",
+        )
+        F.index_memory(repo_root=self.root)
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[seal]\nmode = \"soft\"\ngrace_days = 7\n",
+            encoding="utf-8",
+        )
+        rep = H.collect_health(self.root)
+        self.assertTrue(rep["seal"]["configured"])
+        self.assertEqual(rep["seal"]["configured_mode"], "soft")
+        self.assertGreaterEqual(rep["seal"]["unsealed_outside_grace"], 1)
+        self.assertEqual(rep["status"], "attention")
+        self.assertTrue(any("OS seal" in w and "outside grace" in w for w in rep["warnings"]))
+
+    def test_gc_health_warnings_when_threshold_exceeded(self) -> None:
+        fake_gc = types.ModuleType("lever_secondbrain.runtime.gc")
+
+        def fake_collect_gc_status(root: Path, vault: Path | None = None) -> dict:
+            return {
+                "runtime_bytes": 12_000_000,
+                "cursor_bytes": 6 * 1024 * 1024,
+                "oversized_logs": [{"path": ".runtime/logs/jobs.log", "bytes": 6_000_000}],
+                "idle_dirs_over_threshold": [{"name": "hindsight-data", "bytes": 200_000_000}],
+                "temp_items_reclaimable": 2,
+                "checklist_count": 3,
+                "cursor_compactable_entries": 4,
+            }
+
+        fake_gc.collect_gc_status = fake_collect_gc_status  # type: ignore[attr-defined]
+        with mock.patch.dict(sys.modules, {"lever_secondbrain.runtime.gc": fake_gc}):
+            rep = H.collect_health(self.root)
+
+        self.assertEqual(rep["status"], "attention")
+        self.assertEqual(rep["gc"]["cursor_bytes"], 6 * 1024 * 1024)
+        self.assertEqual(len(rep["gc"]["oversized_logs"]), 1)
+        self.assertEqual(len(rep["gc"]["idle_dirs_over_threshold"]), 1)
+        self.assertEqual(rep["gc"]["temp_items_reclaimable"], 2)
+        self.assertEqual(rep["gc"]["checklist_count"], 3)
+        self.assertTrue(any("oversized log" in w for w in rep["warnings"]))
+        self.assertTrue(any("capture_cursor.json" in w for w in rep["warnings"]))
+        self.assertTrue(any("idle .runtime" in w for w in rep["warnings"]))
 
     def test_stale_primary_alias_triggers_degraded(self) -> None:
         self._write_jobs({

@@ -88,11 +88,12 @@ def _state_lock(root: Path):
 def _append_log(root: Path, event: dict) -> None:
     path = Path(root) / LOG_REL
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
         entry = {"at": _now(), **event}
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
-    except OSError:
+        payload = (json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+        from lever_secondbrain.runtime.gc import append_log_with_rotation
+
+        append_log_with_rotation(path, payload, repo_root=Path(root))
+    except (OSError, ValueError):
         pass
 
 

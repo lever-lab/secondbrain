@@ -10,6 +10,7 @@
 #   SB_EXTRA_PATH=/path/to/extra/bin         prepended to PATH (e.g. for the optional zstd tool)
 #   SB_LOG_DIR=/path/to/log/dir              log directory (default: <repo>/.runtime/logs)
 #   SB_LOG_MAX_BYTES=5242880                 rotate capture_tick.log above this size (default: 5 MiB)
+#   SB_LOG_ROTATIONS=3                       rotated log generations to keep (default: 3)
 #   SB_SKIP_FTS_INDEX=1                      optional: skip automatic post-capture FTS5 indexing
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -71,13 +72,16 @@ fi
 LOG_DIR="${SB_LOG_DIR:-.runtime/logs}"
 LOG_FILE="${LOG_DIR}/capture_tick.log"
 MAX_BYTES="${SB_LOG_MAX_BYTES:-5242880}"
+KEEP="${SB_LOG_ROTATIONS:-3}"
+if ! [ "${KEEP}" -ge 1 ] 2>/dev/null; then
+  KEEP=3
+fi
 mkdir -p "${LOG_DIR}"
 
 if [ -f "${LOG_FILE}" ]; then
-  CUR_BYTES="$(wc -c < "${LOG_FILE}" | tr -d ' ')"
-  if [ -n "${CUR_BYTES}" ] && [ "${CUR_BYTES}" -ge "${MAX_BYTES}" ]; then
-    mv -f "${LOG_FILE}" "${LOG_FILE}.1"
-  fi
+  "${PYTHON_BIN}" -m lever_secondbrain.runtime.gc --root "${REPO_ROOT}" rotate-logs \
+    --file "${LOG_FILE}" --max-bytes "${MAX_BYTES}" --keep "${KEEP}" --apply >/dev/null \
+    || echo "WARNING: log rotation failed for ${LOG_FILE}" >&2
 fi
 
 OUTPUT="$("${PYTHON_BIN}" -m lever_secondbrain.capture.cli --root "${REPO_ROOT}" tick --json 2>&1)"

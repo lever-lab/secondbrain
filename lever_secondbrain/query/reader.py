@@ -14,6 +14,7 @@ from lever_secondbrain.capture.writer import (
     load_paths,
     unescape_entry_body,
 )
+from lever_secondbrain.runtime.planes import is_entry_suppressed, load_suppressed_entries
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path
 
 DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:__|\.md$)")
@@ -47,7 +48,12 @@ def parse_meta_comment(line: str) -> dict[str, str]:
     return meta
 
 
-def _parse_file(md_path: Path, memory_dir: Path) -> list[MemoryHit]:
+def _parse_file(
+    md_path: Path,
+    memory_dir: Path,
+    *,
+    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
+) -> list[MemoryHit]:
     if is_protected_path(md_path, memory_dir):
         return []
     try:
@@ -98,9 +104,12 @@ def _parse_file(md_path: Path, memory_dir: Path) -> list[MemoryHit]:
             full_content = unescape_entry_body(raw_block).strip()
         if has_stop_marker(raw_block) or has_stop_marker(full_content):
             return
+        coord = f"{rel_file}#{eid}"
+        if suppressed is not None and is_entry_suppressed(eid, coord, suppressed):
+            return
         hits.append(
             MemoryHit(
-                coordinate=f"{rel_file}#{eid}",
+                coordinate=coord,
                 date=date,
                 stream=stream,
                 source=entry_meta.get("source") or source,
@@ -245,11 +254,12 @@ def iter_all_entries(
 ) -> list[MemoryHit]:
     """All entries in chronological order: date, second-precision ts/time, then file order."""
     memory_dir = load_paths(repo_root)["memory"]
+    suppressed = load_suppressed_entries(repo_root)
     hits: list[MemoryHit] = []
     for md in _iter_memory_files(
         memory_dir, stream=stream, repo_root=repo_root, date_from=date_from, date_to=date_to
     ):
-        hits.extend(_parse_file(md, memory_dir))
+        hits.extend(_parse_file(md, memory_dir, suppressed=suppressed))
     return sorted(hits, key=_hit_sort_key)  # stable: keeps file + in-file order
 
 
@@ -514,7 +524,10 @@ def get_by_coordinate(coordinate: str, repo_root: Path | None = None) -> MemoryH
         return None
     if is_protected_path(target, memory_dir) or not target.is_file():
         return None
-    for hit in _parse_file(target, memory_dir):
+    suppressed = load_suppressed_entries(repo_root)
+    if is_entry_suppressed(entry_id, coordinate, suppressed):
+        return None
+    for hit in _parse_file(target, memory_dir, suppressed=suppressed):
         if hit.entry_id == entry_id:
             if has_stop_marker(hit.content):
                 return None

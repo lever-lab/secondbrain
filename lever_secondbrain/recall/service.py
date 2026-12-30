@@ -20,6 +20,7 @@ from lever_secondbrain.knowledge import governance as KG
 from lever_secondbrain.query import reader as QR
 from lever_secondbrain.runtime import audit as AUDIT
 from lever_secondbrain.runtime.paths import memory_dir, repo_root_of, state_dir
+from lever_secondbrain.runtime.planes import is_entry_suppressed, load_suppressed_entries, suppressed_state_hash
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 from lever_secondbrain.state import fts as F
 from lever_secondbrain.state import prefs as P
@@ -41,7 +42,7 @@ SECTION_ORDER: tuple[str, ...] = (
     "memory_evidence",
 )
 
-TRACE_MODES: tuple[str, ...] = ("session", "range", "date", "get", "timeline")
+TRACE_MODES: tuple[str, ...] = ("session", "range", "date", "daily", "get", "timeline")
 
 _EMPTY_BRIEF_MARKERS = frozenset(
     {
@@ -60,6 +61,10 @@ _BRIEF_LINE_CHARS = 180
 DEFAULT_RANGE_TRACE_LIMIT = 50
 # quota-ok: physical upper ceiling for a single range trace response payload
 MAX_RANGE_TRACE_LIMIT = 500
+# quota-ok: physical MCP/HTTP tool-response payload safety cap preventing context overflow
+DEFAULT_DATE_TRACE_LIMIT = 50
+# quota-ok: physical MCP/HTTP tool-response payload safety cap preventing context overflow
+MAX_DATE_TRACE_LIMIT = 500
 # quota-ok: compact session navigation list cap when range trace is truncated
 _RANGE_SESSION_SUMMARY_CAP = 30
 # quota-ok: physical per-request fan-out cap preventing slow multi-query MCP/HTTP bursts
@@ -448,15 +453,24 @@ def _parse_requested_sections(layers: Iterable[str] | str | None) -> tuple[list[
     return upper_layers, include_memory
 
 
-def _redact_context_window(raw_ctx: Any, root: Path) -> dict[str, list[dict[str, Any]]]:
+def _redact_context_window(
+    raw_ctx: Any,
+    root: Path,
+    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     def _clean_items(items: Any) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for item in items or []:
             if not isinstance(item, dict):
                 continue
+            coord = item.get("coordinate")
+            if suppressed is not None and is_entry_suppressed(
+                None, str(coord) if coord else None, suppressed
+            ):
+                continue
             out.append(
                 {
-                    "coordinate": item.get("coordinate"),
+                    "coordinate": coord,
                     "date": item.get("date"),
                     "time": item.get("time"),
                     "role": item.get("role"),
@@ -559,6 +573,7 @@ def recall(
         fallback_reasons.append("upper_memory_fallback")
 
     if include_memory:
+        suppressed = load_suppressed_entries(root)
         best_mem: dict[str, tuple[tuple[int, float], int, dict[str, Any]]] = {}
         order_seq = 0
         try:
@@ -582,6 +597,17 @@ def recall(
                 for hit in mrep.get("results") or []:
                     if not isinstance(hit, dict):
                         continue
+                    raw_coord = hit.get("coordinate")
+                    raw_eid = hit.get("entry_id")
+                    hit_coord = str(raw_coord) if raw_coord else None
+                    hit_eid = str(raw_eid) if raw_eid else None
+                    if is_entry_suppressed(hit_eid, hit_coord, suppressed):
+                        continue
+                    extra_coords = hit.get("coordinates")
+                    if isinstance(extra_coords, list) and any(
+                        is_entry_suppressed(None, str(c), suppressed) for c in extra_coords if c
+                    ):
+                        continue
                     compact_hit: dict[str, Any] = {
                         "layer": "memory_evidence",
                         "coordinate": hit.get("coordinate"),
@@ -596,7 +622,9 @@ def recall(
                         "snippet": redact(str(hit.get("snippet") or hit.get("text") or ""), root),
                     }
                     if ctx_win > 0 and isinstance(hit.get("context"), dict):
-                        compact_hit["context"] = _redact_context_window(hit["context"], root)
+                        compact_hit["context"] = _redact_context_window(
+                            hit["context"], root, suppressed=suppressed
+                        )
                     order_seq += 1
                     coord = compact_hit.get("coordinate")
                     dedup_key = str(coord) if coord else f"__no_coord_{order_seq}"
@@ -772,9 +800,10 @@ def _iter_vault_entries(
     if vault is None:
         return QR.iter_all_entries(stream=stream, repo_root=root, date_from=date_from, date_to=date_to)
     mdir = memory_dir(root, vault)
+    suppressed = load_suppressed_entries(root)
     hits: list[QR.MemoryHit] = []
     for md in QR.iter_memory_files(mdir, stream=stream, repo_root=root, date_from=date_from, date_to=date_to):
-        hits.extend(QR._parse_file(md, mdir))
+        hits.extend(QR._parse_file(md, mdir, suppressed=suppressed))
     return sorted(hits, key=QR._hit_sort_key)
 
 
@@ -800,12 +829,121 @@ def _get_vault_coordinate(root: Path, vault: Path | None, coordinate: str) -> QR
         return None
     if is_protected_path(target, mdir) or not target.is_file():
         return None
-    for hit in QR._parse_file(target, mdir):
+    suppressed = load_suppressed_entries(root)
+    if is_entry_suppressed(entry_id, coordinate, suppressed):
+        return None
+    for hit in QR._parse_file(target, mdir, suppressed=suppressed):
         if hit.entry_id == entry_id:
             if has_stop_marker(hit.content):
                 return None
             return hit
     return None
+
+
+def _valid_hhmm(hhmm: str) -> bool:
+    if not hhmm.isascii() or not re.fullmatch(r"\d{2}:\d{2}", hhmm):
+        return False
+    hh, mm = int(hhmm[:2]), int(hhmm[3:])
+    return 0 <= hh <= 23 and 0 <= mm <= 59
+
+
+def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | None, str | None]:
+    """Extract (cutoff_display, cutoff_date, cutoff_hhmm) in document order, failing on first invalid/mismatched cutoff."""
+    for line in (raw_digest or "").splitlines():
+        s = line.strip()
+        if s.startswith("<!--"):
+            header_body = s[4:].split("-->", 1)[0]
+            if re.search(r"(?:^|\||\s)cutoff\s*:", header_body, re.I):
+                m_seg = re.search(r"(?:^|\||\s)cutoff\s*:\s*([^|\n]*)", header_body, re.I)
+                if m_seg:
+                    seg = m_seg.group(1).strip()
+                    m_dt = re.fullmatch(r"(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2})", seg)
+                    if m_dt:
+                        cdate = m_dt.group(1) or day
+                        chhmm = m_dt.group(2)
+                        if cdate == day and _valid_hhmm(chhmm):
+                            try:
+                                dt.date.fromisoformat(cdate)
+                                return f"{cdate} {chhmm}", cdate, chhmm
+                            except ValueError:
+                                pass
+                return None, None, None
+            continue
+
+        m_body_key = re.match(r"^\s*(?:[-*]\s*)?cutoff\s*:(.*)$", line, re.I)
+        if m_body_key:
+            rest = m_body_key.group(1).strip()
+            m_body = re.fullmatch(r"(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2})", rest)
+            if m_body:
+                cdate = m_body.group(1) or day
+                chhmm = m_body.group(2)
+                if cdate == day and _valid_hhmm(chhmm):
+                    try:
+                        dt.date.fromisoformat(cdate)
+                        return f"{cdate} {chhmm}", cdate, chhmm
+                    except ValueError:
+                        pass
+            return None, None, None
+    return None, None, None
+
+
+def _parse_digest_suppressed_hash(raw_digest: str) -> str | None:
+    found: list[str] = []
+    for line in (raw_digest or "").splitlines()[:5]:
+        s = line.strip()
+        if not s.startswith("<!--"):
+            continue
+        header_body = s[4:].split("-->", 1)[0]
+        if not re.search(r"(?:^|\||\s)suppressed_hash\s*:", header_body, re.I):
+            continue
+        matches = re.findall(r"(?:^|\||\s)suppressed_hash\s*:\s*([^\s|>]+)", header_body, re.I)
+        if not matches:
+            return None
+        for raw_val in matches:
+            val = raw_val.strip()
+            if not re.fullmatch(r"[0-9a-fA-F]{12}", val):
+                return None
+            found.append(val.lower())
+    if len(found) == 1:
+        return found[0]
+    return None
+
+
+def _is_after_cutoff(hit: QR.MemoryHit, cutoff_date: str, cutoff_hhmm: str) -> bool:
+    try:
+        cutoff_end = dt.datetime.fromisoformat(f"{cutoff_date}T{cutoff_hhmm}:59")
+    except ValueError:
+        return True
+    if hit.ts:
+        try:
+            parsed = dt.datetime.fromisoformat(hit.ts.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                entry_dt = parsed.replace(microsecond=0)
+            elif parsed.strftime("%Y-%m-%d %H:%M") == f"{hit.date} {hit.time}":
+                entry_dt = parsed.replace(tzinfo=None, microsecond=0)
+            elif hit.date and hit.time:
+                try:
+                    wall_hm = dt.datetime.fromisoformat(f"{hit.date}T{hit.time}:00")
+                    parsed_utc_hm = parsed.astimezone(dt.timezone.utc).replace(
+                        tzinfo=None, second=0, microsecond=0
+                    )
+                    implied_offset = wall_hm - parsed_utc_hm
+                    if dt.timedelta(hours=-12) <= implied_offset <= dt.timedelta(hours=14):
+                        entry_dt = parsed.astimezone(dt.timezone(implied_offset)).replace(
+                            tzinfo=None, microsecond=0
+                        )
+                    else:
+                        entry_dt = wall_hm
+                except ValueError:
+                    entry_dt = parsed.replace(tzinfo=None, microsecond=0)
+            else:
+                entry_dt = parsed.replace(tzinfo=None, microsecond=0)
+            return entry_dt > cutoff_end
+        except ValueError:
+            pass
+    if hit.date and hit.time:
+        return (hit.date, hit.time) > (cutoff_date, cutoff_hhmm)
+    return True
 
 
 def _summarize_sessions(
@@ -855,6 +993,7 @@ def trace(
     role: str | None = None,
     stream: str | None = None,
     group_by_session: bool = False,
+    include_delta: bool = True,
     coordinate: str | None = None,
     domain: Iterable[str] | str | None = None,
     level: str = "all",
@@ -862,7 +1001,7 @@ def trace(
     limit: int | None = None,
     record_audit: bool = True,
 ) -> dict[str, Any]:
-    """Unified exact traceback router (`session`, `range`, `date`, `get`, `timeline`)."""
+    """Unified exact traceback router (`session`, `range`, `date`, `daily`, `get`, `timeline`)."""
     t0 = time.perf_counter()
     root = repo_root_of(repo_root)
     norm_mode = (mode or "").strip().lower()
@@ -992,7 +1131,7 @@ def trace(
             hits_n = len(sliced)
 
         elif norm_mode == "date":
-            day = (date or "").strip()
+            day = validate_iso_date(date, "date")
             if not day:
                 raise ValueError("date is required for trace mode='date'")
             if vault is None:
@@ -1016,25 +1155,231 @@ def trace(
                     ],
                     roles_set,
                 )
+            effective_limit = (
+                min(limit, MAX_DATE_TRACE_LIMIT) if limit is not None else DEFAULT_DATE_TRACE_LIMIT
+            )
             total_matched = len(hits)
-            truncated = limit is not None and total_matched > limit
-            sliced = hits[:limit] if truncated and limit is not None else hits
-            payload = {
-                "mode": "date",
-                "date": day,
-                "count": len(sliced),
-                "entries": [dataclasses.asdict(h) for h in sliced],
-            }
-            if limit is not None:
-                payload["total_matched"] = total_matched
-                payload["limit"] = limit
-                payload["truncated"] = truncated
-                if truncated:
-                    payload["hint"] = (
-                        f"Matched {total_matched} entries on {day}; returned first {len(sliced)} "
-                        f"(limit={limit}). Filter by source/role/stream or raise limit if needed."
-                    )
+            truncated = total_matched > effective_limit
+            sliced = hits[:effective_limit] if truncated else hits
+            if group_by_session:
+                payload = {
+                    "mode": "date",
+                    "date": day,
+                    "grouped": True,
+                    "count": len(sliced),
+                    "total_matched": total_matched,
+                    "limit": effective_limit,
+                    "truncated": truncated,
+                    "sessions": QR.group_hits_by_session(sliced),
+                }
+            else:
+                payload = {
+                    "mode": "date",
+                    "date": day,
+                    "grouped": False,
+                    "count": len(sliced),
+                    "total_matched": total_matched,
+                    "limit": effective_limit,
+                    "truncated": truncated,
+                    "entries": [dataclasses.asdict(h) for h in sliced],
+                }
+            if truncated:
+                session_summary, total_sessions = _summarize_sessions(hits)
+                payload["total_sessions"] = total_sessions
+                payload["session_summary"] = session_summary
+                payload["hint"] = (
+                    f"Matched {total_matched} entries on {day} across {total_sessions} session(s); "
+                    f"returned first {len(sliced)} (limit={effective_limit}). Do not retry the same wide date: "
+                    "filter by source/role/stream, use sb_trace(mode='daily') for a digest, use sb_recall for "
+                    "topic search, or inspect session_summary and call sb_trace(mode='session', session_id=...)."
+                )
             hits_n = len(sliced)
+
+        elif norm_mode == "daily":
+            day = validate_iso_date(date, "date") or dt.date.today().isoformat()
+            effective_limit = (
+                min(limit, MAX_DATE_TRACE_LIMIT) if limit is not None else DEFAULT_DATE_TRACE_LIMIT
+            )
+            sid_filter = (session_id or "").strip() or None
+            src_filter = (source or "").strip() or None
+            str_filter = (stream or "").strip() or None
+            is_filtered = bool(sid_filter or src_filter or str_filter or roles_set)
+
+            suppressed = load_suppressed_entries(root)
+            current_supp_hash = suppressed_state_hash(root, suppressed)
+
+            mdir = memory_dir(root, vault) if vault is not None else QR.load_paths(root)["memory"]
+            raw_hits: list[QR.MemoryHit] = []
+            for md in QR.iter_memory_files(
+                mdir, stream=str_filter, repo_root=root, date_from=day, date_to=day
+            ):
+                raw_hits.extend(QR._parse_file(md, mdir, suppressed=suppressed))
+            raw_hits.sort(key=QR._hit_sort_key)
+            day_hits = QR.filter_roles(
+                [
+                    h
+                    for h in raw_hits
+                    if h.date == day
+                    and (not src_filter or h.source == src_filter)
+                    and (not sid_filter or h.session == sid_filter)
+                ],
+                roles_set,
+            )
+
+            raw_digest: str | None = None
+            digest_rel_path: str | None = None
+            fallback_reason: str | None = None
+            corrupt_digest = False
+
+            if is_filtered:
+                fallback_reason = "filtered_daily_query"
+            else:
+                vault_base = vault.resolve() if vault is not None else QR.load_paths(root)["vault"].resolve()
+                from lever_secondbrain.views import builder as VB
+
+                vdir = VB.views_dir(root, vault)
+                ddir = VB.daily_dir(vdir, repo_root=root)
+                digest_file = ddir / f"{day}.md"
+
+                if (
+                    digest_file.is_file()
+                    and not digest_file.is_symlink()
+                    and not ddir.is_symlink()
+                    and not is_protected_path(vdir, vault_base)
+                    and not is_protected_path(ddir, vault_base)
+                    and not is_protected_path(digest_file, vault_base)
+                ):
+                    try:
+                        resolved_ddir = ddir.resolve()
+                        resolved_digest = digest_file.resolve()
+                        resolved_digest.relative_to(resolved_ddir)
+                        candidate_text = resolved_digest.read_text(encoding="utf-8")
+                        if candidate_text and not has_stop_marker(candidate_text):
+                            raw_digest = candidate_text
+                            try:
+                                digest_rel_path = resolved_digest.relative_to(vault_base).as_posix()
+                            except ValueError:
+                                digest_rel_path = resolved_digest.name
+                    except UnicodeDecodeError:
+                        raw_digest = None
+                        corrupt_digest = True
+                    except (OSError, ValueError):
+                        raw_digest = None
+
+                if corrupt_digest:
+                    fallback_reason = "corrupt_daily_digest"
+                elif raw_digest is None:
+                    fallback_reason = "daily_digest_missing"
+                else:
+                    digest_supp_hash = _parse_digest_suppressed_hash(raw_digest)
+                    if (digest_supp_hash or None) != current_supp_hash:
+                        raw_digest = None
+                        fallback_reason = "suppressed_entries_active"
+
+            if raw_digest is None:
+                total_matched = len(day_hits)
+                truncated = total_matched > effective_limit
+                sliced = day_hits[:effective_limit] if truncated else day_hits
+                session_summary, total_sessions = _summarize_sessions(day_hits)
+                payload = {
+                    "mode": "daily",
+                    "date": day,
+                    "status": "live_fallback",
+                    "fallback": fallback_reason or "daily_digest_missing",
+                    "digest": None,
+                    "digest_path": None,
+                    "cutoff": None,
+                    "include_delta": include_delta,
+                    "count": len(sliced),
+                    "total_matched": total_matched,
+                    "limit": effective_limit,
+                    "truncated": truncated,
+                    "total_sessions": total_sessions,
+                    "session_summary": session_summary,
+                    "entries": [dataclasses.asdict(h) for h in sliced],
+                }
+                if truncated:
+                    if fallback_reason == "filtered_daily_query":
+                        reason_label = f"Daily digest bypassed for filtered query on {day}"
+                    elif fallback_reason == "corrupt_daily_digest":
+                        reason_label = f"Daily digest for {day} is not valid UTF-8"
+                    elif fallback_reason == "suppressed_entries_active":
+                        reason_label = "Daily digest invalidated by active logical suppressions"
+                    else:
+                        reason_label = f"Daily digest is absent for {day}"
+                    payload["hint"] = (
+                        f"{reason_label}; live fallback matched {total_matched} entries "
+                        f"across {total_sessions} session(s) and returned first {len(sliced)} "
+                        f"(limit={effective_limit}). Inspect session_summary and call "
+                        "sb_trace(mode='session', session_id=...) or filter by source/role/stream."
+                    )
+                hits_n = len(sliced)
+            else:
+                cutoff_display, cutoff_date, cutoff_hhmm = _parse_daily_cutoff(raw_digest, day)
+                redacted_digest = redact(raw_digest, root)
+                if cutoff_hhmm is None:
+                    delta_hits = list(day_hits)
+                else:
+                    delta_hits = [
+                        h for h in day_hits if _is_after_cutoff(h, cutoff_date or day, cutoff_hhmm)
+                    ]
+
+                is_complete = (
+                    cutoff_hhmm is not None
+                    and cutoff_hhmm >= "23:55"
+                    and len(delta_hits) == 0
+                )
+                if is_complete:
+                    payload = {
+                        "mode": "daily",
+                        "date": day,
+                        "status": "complete",
+                        "digest": redacted_digest,
+                        "digest_path": digest_rel_path,
+                        "cutoff": cutoff_display,
+                        "include_delta": include_delta,
+                        "count": 0,
+                        "delta_entries": [],
+                        "delta_count": 0,
+                        "delta_session_summary": [],
+                        "truncated": False,
+                    }
+                    hits_n = 1
+                else:
+                    delta_session_summary, total_delta_sessions = _summarize_sessions(delta_hits)
+                    total_delta = len(delta_hits)
+                    if include_delta:
+                        truncated = total_delta > effective_limit
+                        sliced_delta = delta_hits[:effective_limit] if truncated else delta_hits
+                        delta_entries = [dataclasses.asdict(h) for h in sliced_delta]
+                    else:
+                        truncated = False
+                        delta_entries = []
+                    payload = {
+                        "mode": "daily",
+                        "date": day,
+                        "status": "partial_with_delta",
+                        "digest": redacted_digest,
+                        "digest_path": digest_rel_path,
+                        "cutoff": cutoff_display,
+                        "delta_scope": "delta_from_start_of_day" if cutoff_hhmm is None else "after_cutoff",
+                        "include_delta": include_delta,
+                        "count": len(delta_entries),
+                        "delta_entries": delta_entries,
+                        "delta_count": total_delta,
+                        "delta_total_sessions": total_delta_sessions,
+                        "delta_session_summary": delta_session_summary,
+                        "limit": effective_limit,
+                        "truncated": truncated,
+                    }
+                    if truncated:
+                        payload["hint"] = (
+                            f"Matched {total_delta} post-cutoff entries on {day} across "
+                            f"{total_delta_sessions} session(s); returned first {len(delta_entries)} "
+                            f"(limit={effective_limit}). Inspect delta_session_summary and call "
+                            "sb_trace(mode='session', session_id=...) or filter by source/role/stream."
+                        )
+                    hits_n = len(delta_entries) if include_delta else 1
 
         elif norm_mode == "get":
             coord = (coordinate or "").strip()
@@ -1103,7 +1448,7 @@ def trace(
             module="recall",
             cmd="trace",
             mode=norm_mode,
-            fallback="truncated" if payload.get("truncated") else None,
+            fallback="truncated" if payload.get("truncated") else payload.get("fallback"),
             hits=hits_n,
             ok=True,
             duration_ms=_duration_ms(t0),

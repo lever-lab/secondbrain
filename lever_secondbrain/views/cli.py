@@ -18,7 +18,10 @@ import json
 import sys
 from pathlib import Path
 
+from lever_secondbrain.runtime.curated import CuratedError, init_curated_git, promote_to_immutable
+from lever_secondbrain.runtime.planes import PlaneViolationError
 from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
+from lever_secondbrain.state.live_notes import LiveNoteError
 
 from .builder import ViewsError, build_views, model_label, repo_root_of
 from .timeline import (
@@ -63,6 +66,27 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--lang", choices=["zh", "en"], default=None, help="Output language")
     r.add_argument("--dry-run", action="store_true", help="Scan yearly timelines without writing milestones")
     r.add_argument("--json", action="store_true", help="Print the report as JSON")
+
+    p = sub.add_parser("promote", help="Promote a curated or ephemeral file into append-only 01-memory")
+    p.add_argument("path", help="Source file path to promote")
+    p.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
+    p.add_argument("--vault", type=Path, default=argparse.SUPPRESS, help="Vault directory override")
+    p.add_argument("--stream", default="writing", help="Target 01-memory stream (default: writing)")
+    p.add_argument(
+        "--post-action",
+        choices=["keep", "link", "archive"],
+        default="keep",
+        help="Post-promotion action on source file (keep, link, or archive)",
+    )
+    p.add_argument("--reason", default="", help="Optional promotion reason")
+    p.add_argument("--dry-run", action="store_true", help="Preview promotion without writing")
+    p.add_argument("--json", action="store_true", help="Print the report as JSON")
+
+    g = sub.add_parser("init-curated-git", help="Initialize opt-in standalone Git tracking inside 02-spaces/")
+    g.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
+    g.add_argument("--vault", type=Path, default=argparse.SUPPRESS, help="Vault directory override")
+    g.add_argument("--dry-run", action="store_true", help="Preview .gitignore and paths without writing")
+    g.add_argument("--json", action="store_true", help="Print the report as JSON")
 
     args = parser.parse_args(argv)
     root = repo_root_of(args.root)
@@ -143,6 +167,47 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"[{mode}] lang={report['lang']} years={','.join(report['years_scanned']) or 'none'} "
                 f"milestones={report['milestones_count']} written={report['written']} output={report['output']}"
+            )
+        return 0
+
+    if args.cmd == "promote":
+        try:
+            report = promote_to_immutable(
+                root,
+                args.path,
+                stream=args.stream,
+                post_action=args.post_action,
+                reason=args.reason,
+                dry_run=args.dry_run,
+                vault=args.vault,
+            )
+        except (CuratedError, LiveNoteError, PlaneViolationError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[{report['status']}] stream={report['stream']} post_action={report['post_action']} "
+                f"coord={report.get('coordinate') or 'none'} source={report['rel_path']}"
+            )
+        return 0 if report.get("ok") else 1
+
+    if args.cmd == "init-curated-git":
+        try:
+            report = init_curated_git(
+                root,
+                vault=args.vault,
+                dry_run=args.dry_run,
+            )
+        except (CuratedError, PlaneViolationError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[{report['status']}] spaces_dir={report['spaces_dir']} gitignore={report['gitignore_path']}"
             )
         return 0
 

@@ -1,0 +1,12 @@
+# Root systemd timer template for SecondBrain nightly hard OS sealing.
+# Copy to /etc/systemd/system/ alongside secondbrain-seal.service.
+
+[Unit]
+Description=Run SecondBrain Hard OS Seal Nightly
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

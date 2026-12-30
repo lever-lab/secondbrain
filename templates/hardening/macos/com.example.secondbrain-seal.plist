@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Root LaunchDaemon template for nightly hard OS sealing on macOS (`SF_APPEND` / `SF_IMMUTABLE`).
+  Security boundary: stage a root:wheel read-only copy of `lever_secondbrain/` into __CODE_DIR__
+  (for example `/usr/local/libexec/secondbrain-seal/code`) and `seal_nightly.sh` into
+  `/usr/local/libexec/secondbrain-seal/seal_nightly.sh` (NOT inside a user-writable checkout)
+  before loading via `sudo launchctl bootstrap system`.
+  Replace every __PLACEHOLDER__ before installing to /Library/LaunchDaemons/ (root:wheel 0644).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.secondbrain-seal</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/usr/local/libexec/secondbrain-seal/seal_nightly.sh</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__CODE_DIR__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SECONDBRAIN_ROOT</key>
+    <string>__REPO_ROOT__</string>
+    <key>SECONDBRAIN_CODE_DIR</key>
+    <string>__CODE_DIR__</string>
+    <key>PYTHON_BIN</key>
+    <string>__PYTHON_BIN__</string>
+  </dict>
+
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/secondbrain-seal.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/secondbrain-seal.err.log</string>
+</dict>
+</plist>

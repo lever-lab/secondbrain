@@ -160,11 +160,10 @@ def record_access(
     payload = (json.dumps(entry, ensure_ascii=True, separators=(",", ":")) + "\n").encode("utf-8")
     path = audit_log_path(repo_root)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("ab") as fh:
-            fh.write(payload)
-        return True
-    except OSError:
+        from lever_secondbrain.runtime.gc import append_log_with_rotation
+
+        return append_log_with_rotation(path, payload, repo_root=Path(repo_root))
+    except (OSError, ValueError):
         return False
 
 

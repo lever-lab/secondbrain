@@ -96,7 +96,7 @@ diff -rq "<SECONDBRAIN_REPO>/skills/secondbrain-memory" "<HOST_SKILLS_DIR>/secon
 | **开场定位** | `sb_brief(domain?, topic?, format?)` | `python3 -m lever_secondbrain.recall.cli brief [--domain D] [--topic T] [--text\|--json]` | 只读 |
 | **全层分栏召回** | `sb_recall(query?, queries?, layers?, domain?, role?, source?, date_from?, date_to?, stream?, context?, limit_per_layer?, memory_limit?, mode?)`（换说法可一次传 2–4 组同义变体至 `queries` 服务端合并去重；查用户原话防 AI 稀释用 `role="user"` + `context=1`） | `python3 -m lever_secondbrain.recall.cli recall [主题] [--alt-query 变体 ...] [--layers ...] [--domain D] [--role R] [--source S] [--from-date D] [--to-date D] [--stream S] [--context N]` | 只读 |
 | **行动前避坑检查** | `sb_preflight(target, limit?)` | `python3 -m lever_secondbrain.recall.cli preflight "<拟执行动作或目标>"` | 只读 |
-| **精确原文/时间轴回溯** | `sb_trace(mode="session"\|"range"\|"date"\|"get"\|"timeline", limit?, ...)`（`range` 默认截断保护 50 条并在超限时附 `session_summary` 导航） | `python3 -m lever_secondbrain.recall.cli trace --mode session\|range\|date\|get\|timeline [--limit N] [...]` | 只读 |
+| **精确原文/时间轴回溯** | `sb_trace(mode="session"\|"range"\|"date"\|"daily"\|"get"\|"timeline", limit?, include_delta?, ...)`（`daily` 返回每日摘要+增量或自动 `live_fallback`；`range`/`date` 默认截断保护 50 条并在超限时附 `session_summary` 导航） | `python3 -m lever_secondbrain.recall.cli trace --mode session\|range\|date\|daily\|get\|timeline [--limit N] [...]` | 只读 |
 | **受控快通道写入** | `sb_capture(kind="thought"\|"pref", ...)` | `python3 -m lever_secondbrain.knowledge.cli capture "<念头>"` / `python3 -m lever_secondbrain.state.cli pref set <key> "<值>" --source <agent>` | 仅双向门 |
 
 ```bash
@@ -113,8 +113,8 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
 | 档位 | 执行角色 | 风险门型 | 允许操作与精确 CLI 命令 | 锁与防呆不变量 |
 | --- | --- | --- | --- | --- |
 | **第一档 · 普通 Agent 受控快通道与按格式 DIY 写入** | 各端普通用户 Agent / 脚本 | 双向门 | 随手记：`python3 -m lever_secondbrain.knowledge.cli capture "<念头>" [--coordinate COORD]`<br>实时偏好：`python3 -m lever_secondbrain.state.cli pref set\|unset\|rollback ... --source <agent>`<br>单条 DIY 追加：`python3 -m lever_secondbrain.capture.cli append --stream <stream> --source <src> [...]`<br>跨语言 JSONL 批量写入：`python3 -m lever_secondbrain.capture.cli ingest-jsonl [--file PATH] [--stream S] [...]` | 仅记录用户明说的念头、偏好或合规 DIY 内容，严禁写入未确认的 Agent 推断；强制执行 `ai-stop` / 受保护路径拦截与 `sb-mem-v2` 校验；绝不碰 `00-原则层/` 或改写 `01-记忆层/`。 |
-| **第二档 · 主机 Agent 日常只读巡检、适配器自检与派生刷新** | 主机 / 管家 Agent | 双向门 | 只读体检与审计巡检：`python3 -m lever_secondbrain.runtime.health --recent-reads 10 [--json]`<br>单步跨平台采集+索引：`python3 -m lever_secondbrain.capture.cli tick --with-index --json`<br>适配器隔离沙盒契约自检：`python3 -m lever_secondbrain.capture.cli check-adapter <adapter> --sample <path> --json`<br>FTS5 增量索引：`python3 -m lever_secondbrain.state.cli index`<br>上层空间独立索引刷新：`python3 -m lever_secondbrain.recall.cli index`<br>活备忘录镜像巡检：`python3 -m lever_secondbrain.state.cli live-notes list\|status`<br>`01-记忆层` 只读防篡改核验：`python3 -m lever_secondbrain.safeguards.cli integrity verify\|status --json`<br>主题索引 MOC 与置顶/偏好简报刷新：`python3 -m lever_secondbrain.knowledge.cli consolidate --write-moc`、`python3 -m lever_secondbrain.knowledge.cli brief`、`python3 -m lever_secondbrain.state.cli pref brief`<br>技能零漂移校验：`diff -rq <SECONDBRAIN_ROOT>/skills/<name> <HOST_SKILLS_DIR>/<name>` | 对 `00-原则层/` 与 `01-记忆层/` 严格只读（`check-adapter` 仅在独立临时沙盒运行）；派生视图、上层索引与简报均可确定性重算；`integrity verify` 严格零写盘（安全运行于 `0555` 只读挂载）；顺带巡检停用残留日志、游标健康与索引体积。 |
-| **第三档 · 主机 Agent 受控治理与生产维护写** | 主机 / 管家 Agent（**须本人逐项确认**） | **单向门** | **认知权威治理**：`python3 -m lever_secondbrain.knowledge.cli confirm\|feedback\|pin\|unpin\|supersede\|unexclude ...`<br>**活备忘录单向封存入 `01-记忆层`**：`python3 -m lever_secondbrain.state.cli live-notes freeze <note_ref> [--stream writing\|note] [--dry-run]`<br>**`01-记忆层` 防篡改创世初始化与隐私手术重封**：首次建基线 `python3 -m lever_secondbrain.safeguards.cli integrity init`；仅在经授权隐私脱敏/清理后执行 `python3 -m lever_secondbrain.safeguards.cli integrity reseal --path <rel_md> --reason "<审计原因>"`<br>**原则层慢通道晋升**：审阅 `promote-scan` 候选队列 → 本人批准 diff → 单一治理入口写入 `细分原则/` 并记入 `演进日志.md`<br>**历史 Markdown 归档批量导入（`markdown_archive`）**：先跑 `python3 -m lever_secondbrain.capture.cli run markdown_archive --src <ARCHIVE_DIR> --rules <RULES_TOML> [--media-mount <MOUNT>] --dry-run --report-json <REPORT_JSON>` 核验预览（模板见 `templates/runtime/markdown_archive_rules.example.toml`）→ 本人确认 → 去掉 `--dry-run` 正式入库（`batch_import` 严禁放入 `capture tick`）<br>**生产拉取发版**：`scripts/deploy_pull.sh --plan` → 确认 → `scripts/deploy_pull.sh --apply --auto-rollback`<br>**定时任务与源配置**：变更 `.runtime/capture_sources.toml` 或 `launchd`/`cron` 任务<br>**加密冷备验真**：`python3 -m lever_secondbrain.backup.cli verify ...` 与异地第三备份点核查 | 严禁 AI 自行升态认知权威（代码层强制锁定 AI 提炼写入为 `authority="auto"`）；`00-个人总原则.md` 只读，除非本人明确修订；`integrity reseal` 在任何未点名文件受损时 fail-closed 拒绝执行；凡涉及生产切流、历史批量回灌、指纹重封、定时任务、源开关或原则修改，必须先对齐 diff 并取得本人确认后执行。 |
+| **第二档 · 主机 Agent 日常只读巡检、适配器自检与派生刷新** | 主机 / 管家 Agent | 双向门 | 只读体检与审计巡检：`python3 -m lever_secondbrain.runtime.health --recent-reads 10 [--json]`<br>三平面策略与 OS 封存只读状态：`python3 -m lever_secondbrain.runtime.planes status --json`、`python3 -m lever_secondbrain.runtime.seal status --json`<br>单步跨平台采集+索引：`python3 -m lever_secondbrain.capture.cli tick --with-index --json`<br>适配器隔离沙盒契约自检：`python3 -m lever_secondbrain.capture.cli check-adapter <adapter> --sample <path> --json`<br>FTS5 增量索引：`python3 -m lever_secondbrain.state.cli index`<br>上层空间独立索引刷新：`python3 -m lever_secondbrain.recall.cli index`<br>活备忘录镜像巡检：`python3 -m lever_secondbrain.state.cli live-notes list\|status`<br>`01-记忆层` 只读防篡改核验：`python3 -m lever_secondbrain.safeguards.cli integrity verify\|status --json`<br>主题索引 MOC 与置顶/偏好简报刷新：`python3 -m lever_secondbrain.knowledge.cli consolidate --write-moc`、`python3 -m lever_secondbrain.knowledge.cli brief`、`python3 -m lever_secondbrain.state.cli pref brief`<br>技能零漂移校验：`diff -rq <SECONDBRAIN_ROOT>/skills/<name> <HOST_SKILLS_DIR>/<name>` | 对 `00-原则层/` 与 `01-记忆层/` 严格只读（`check-adapter` 仅在独立临时沙盒运行）；派生视图、上层索引与简报均可确定性重算；`integrity verify` 与 `seal status` 严格零写盘（安全运行于 `0555` 只读挂载）；`lever_secondbrain.runtime.planes suppress` 支持可逆双向门逻辑撤回，`lever_secondbrain.runtime.gc [status|run|checklist|rotate-logs]`（详见 [`HARDENING.md`](HARDENING.md)）负责日志轮转、游标压缩与只读瘦身待办单。 |
+| **第三档 · 主机 Agent 受控治理与生产维护写** | 主机 / 管家 Agent（**须本人逐项确认**） | **单向门** | **认知权威治理**：`python3 -m lever_secondbrain.knowledge.cli confirm\|feedback\|pin\|unpin\|supersede\|unexclude ...`<br>**策展晋升与活备忘录单向封存**：`python3 -m lever_secondbrain.views.cli promote <path> [--stream writing] [--post-action keep\|link\|archive] [--dry-run]`、`python3 -m lever_secondbrain.state.cli live-notes freeze <note_ref> [--stream writing\|note] [--dry-run]`<br>**可选 1.5 层策展 Git 初始化**：`python3 -m lever_secondbrain.views.cli init-curated-git [--dry-run] [--json]`<br>**OS 封存与特权手术**：`python3 -m lever_secondbrain.runtime.seal seal [--mode soft\|hard\|off] [--dry-run\|--apply]`、`python3 -m lever_secondbrain.runtime.seal unseal --path <rel_md> --reason "<审计原因>" [--dry-run\|--apply]`、`python3 -m lever_secondbrain.runtime.seal extract-out\|redact --coordinate <coord> --reason "<审计原因>" [--dry-run\|--apply]`<br>**`01-记忆层` 防篡改创世初始化与隐私手术重封**：首次建基线 `python3 -m lever_secondbrain.safeguards.cli integrity init`；仅在经授权隐私脱敏/清理后执行 `python3 -m lever_secondbrain.safeguards.cli integrity reseal --path <rel_md> --reason "<审计原因>"`<br>**原则层慢通道晋升**：审阅 `promote-scan` 候选队列 → 本人批准 diff → 单一治理入口写入 `细分原则/` 并记入 `演进日志.md`<br>**历史 Markdown 归档批量导入（`markdown_archive`）**：先跑 `python3 -m lever_secondbrain.capture.cli run markdown_archive --src <ARCHIVE_DIR> --rules <RULES_TOML> [--media-mount <MOUNT>] --dry-run --report-json <REPORT_JSON>` 核验预览（模板见 `templates/runtime/markdown_archive_rules.example.toml`）→ 本人确认 → 去掉 `--dry-run` 正式入库（`batch_import` 严禁放入 `capture tick`）<br>**生产拉取发版**：`scripts/deploy_pull.sh --plan` → 确认 → `scripts/deploy_pull.sh --apply --auto-rollback`<br>**定时任务与源配置**：变更 `.runtime/capture_sources.toml` 或 `launchd`/`cron` 任务<br>**加密冷备验真**：`python3 -m lever_secondbrain.backup.cli verify ...` 与异地第三备份点核查 | 严禁 AI 自行升态认知权威（代码层强制锁定 AI 提炼写入为 `authority="auto"`）；`00-个人总原则.md` 只读，除非本人明确修订；`integrity reseal` 与 `seal extract-out`/`redact` 在任何未点名文件受损时 fail-closed 拒绝执行（`hard` 封存下需 root/管理员权限）；凡涉及生产切流、历史批量回灌、OS 封存模式切换、指纹重封、定时任务、源开关或原则修改，必须先对齐 diff 并取得本人确认后执行。 |
 
 ---
 
@@ -126,7 +126,7 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
 | --- | --- | --- |
 | **每次发版** | 预览发版 diff → 带自动回滚拉取生产 → 只读体检 → 验活 `SessionStart` 钩子 → 跨宿主插件与技能零漂移校验 | `scripts/deploy_pull.sh --plan` → `scripts/deploy_pull.sh --apply --auto-rollback` → `python3 -m lever_secondbrain.runtime.health --recent-reads 10` → `python3 scripts/hook_session_start.py --format json` → 核对挂载技能 `diff -rq` |
 | **每周** | 巡检体检状态（含已初始化时的 `01-记忆层` 防篡改指纹链）、分源采集探针、活备忘录镜像计数、FTS5 与上层索引（`upper_fts.sqlite`）新鲜度、近期多端 MCP/CLI 调用分布（`recall_audit.jsonl`）与待复核认知队列 | `python3 -m lever_secondbrain.runtime.health --recent-reads 10`、`python3 -m lever_secondbrain.state.cli live-notes status`、`python3 -m lever_secondbrain.recall.cli index --status`，审阅 `vault/02-上层空间/个人认知/待复核建议.md` 与 `.runtime/state/pinned-brief.md` |
-| **每月** | 核查月度作业台账（`monthly-audit`、`rollup-milestones`、`assets-audit`、`media-audit`）及夜间 `integrity-check` + `backup` 根哈希锚定、隔离沙盒加密冷备解密验真、核查异地第三备份点状态 | `python3 -m lever_secondbrain.runtime.jobs status --locks`、`python3 -m lever_secondbrain.safeguards.cli integrity verify --json`、`python3 -m lever_secondbrain.assets.cli check`、`python3 -m lever_secondbrain.media.cli check --scan-memory --json`、`python3 -m lever_secondbrain.backup.cli verify ...` |
+| **每月** | 核查月度作业台账（`monthly-audit`、`rollup-milestones`、`assets-audit`、`media-audit`）、OS 封存合规度、生命周期 GC 月度瘦身待办单（见 [`HARDENING.md`](HARDENING.md)）及夜间 `integrity-check` + `backup` 根哈希锚定、隔离沙盒加密冷备解密验真、核查异地第三备份点状态 | `python3 -m lever_secondbrain.runtime.jobs status --locks`、`python3 -m lever_secondbrain.runtime.seal status --json`、`python3 -m lever_secondbrain.runtime.gc checklist --json`、`python3 -m lever_secondbrain.safeguards.cli integrity verify --json`、`python3 -m lever_secondbrain.assets.cli check`、`python3 -m lever_secondbrain.media.cli check --scan-memory --json`、`python3 -m lever_secondbrain.backup.cli verify ...` |
 | **跨宿主插件与路标巡检** | 核对各端宿主仅保留 1 句稳定路标规则（无旧版 4 态角标），且 `lever_secondbrain.mcp.server` 与钩子运行正常 | 对照 `templates/plugins/` 核查配置，并通过 `lever_secondbrain.runtime.health --recent-reads 10` 检查 `by_caller` 与 `mcp.*` 分布 |
 
 ### 3.2 随开发同步维护纪律（Living Manual Rule）
@@ -208,13 +208,14 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
 ### 4.5 高保真检索分流、低污染 Agent 接入与跨窗防污染交接
 
 - **痛点与核心机制**：把冗长对话整段灌给 Agent 既浪费上下文又容易稀释用户原话；在聊杂了的发散讨论窗里直接改代码则极易污染实现质量。
-  1. **4 类查找直切与 `range` 截断防爆窗**：清晰区分当日总览、主题脉络、本人原话核对（`role="user"` + `context=1`）与完整会话回溯；`sb_trace(mode="range")` 默认 50 条截断保护，超限时返回不含正文的 `session_summary` 导航与收敛提示，防止一次拉爆上下文。
+  1. **4 类查找直切与 `range`/`daily` 截断防爆窗**：清晰区分当日总览（统一走 `sb_trace(mode="daily")`，自动合并每日摘要与 `cutoff` 后增量，摘要缺失时自动 `live_fallback`）、主题脉络、本人原话核对（`role="user"` + `context=1`）与完整会话回溯；`sb_trace(mode="range")` 与 `sb_trace(mode="date")` 默认 50 条截断保护，超限时返回不含正文的 `session_summary` 导航与收敛提示，防止一次拉爆上下文。
   2. **1 句永不改路标 + 零写盘静默退化钩子**：宿主全局规则仅贴 1 句抽象路标（`templates/plugins/signpost-rule.zh-CN.md`），搭配 `scripts/hook_session_start.py`——严格零写盘，在缺目录或 `0555` 只读挂载时静默退化退出码 `0`。
   3. **无隐私审计与向量启用实证信号**：`.runtime/logs/recall_audit.jsonl` 只记元数据绝不记原词与正文；结合 `zero_hit_recalls` 与 `safeguards record --failure-class recall_miss` 用真实漏召回数据客观决定是否需要外挂可选本地向量。
   4. **自带跨窗防污染技能（`skills/spec-handoff/SKILL.md`）**：讨论收敛后压缩为标准六段式 Spec，零污染交接给全新空白窗口执行。
 - **最小命令入口**：
   ```bash
   python3 -m lever_secondbrain.recall.cli recall "架构" --alt-query "两层" --role user --context 1 --json
+  python3 -m lever_secondbrain.recall.cli trace --mode daily --date 2026-12-28 --json
   python3 -m lever_secondbrain.recall.cli trace --mode range --from "2026-12-28 00:00" --to "2026-12-28 23:59" --group-by-session --json
   python3 scripts/hook_session_start.py --root "<SECONDBRAIN_REPO>" --format json
   ```
@@ -235,20 +236,26 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
   ```
 - **深入文档**：[`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) · [`ARCHITECTURE_REDESIGN_DRAFT.md`](ARCHITECTURE_REDESIGN_DRAFT.md) · [`DEPLOYMENT.md`](DEPLOYMENT.md)
 
-### 4.7 生产级加密冷备、防篡改锚定与无痛运维工程
+### 4.7 生产级加密冷备、防篡改锚定、OS 封存与无痛运维工程
 
 - **痛点与核心机制**：个人终身底座必须扛得住硬盘损坏、静默篡改与误升级，而且十年后不依赖任何专有备份软件也能一条命令救回。
   1. **`age` 公钥单向冷备 + 防篡改根哈希锚定**：`lever_secondbrain.backup.cli` 仅凭公钥即可在主节点无人值守加密打包（无需在运行机留私钥），清单自动锚定 `01-记忆层` 前缀 SHA-256 根哈希（`integrity checkpoint` 先行），原生兼容受限 `rrsync` NAS 镜像；十年后单命令自包含还原（`age -d ... | zstd -d | tar -xf -`），并用 `backup verify` 在隔离沙盒完成解密与双 SHA-256 验真。
-  2. **沙盒预演与自动回滚发版**：用 `scripts/smoke_sandbox.sh` 在隔离真实样本副本上冒烟验真，用 `scripts/deploy_pull.sh --plan` → `--apply --auto-rollback` 无痛同步生产库。
-  3. **稳态运维与四关自证门禁**：内置分源断流探针（`stale_after_hours`）、跨平台原子文件锁（`lever_secondbrain/runtime/filelock.py`）、死信与游标恢复、自定义 `.runtime/privacy_patterns.local.toml` 行业脱敏规则，以及 `release_audit.py` / `cleanroom_e2e.py` / `check_boundaries.py` / 零模型 `bench.py` 四套自证门禁。
+  2. **三平面策略、渐进式 OS 封存与全局 GC（`HARDENING.md`）**：`lever_secondbrain.runtime.planes` 守卫 `immutable`/`curated`/`ephemeral` 边界；可选消费级 `soft` 或专业级 `hard` OS 封存（`lever_secondbrain.runtime.seal`，提权模板见 `templates/hardening/`）在保留回灌宽限期的前提下锁定 `00-原则层/` 与 `01-记忆层/`；`planes suppress` 支持可逆双向门逻辑撤回；`lever_secondbrain.runtime.gc` 免疫不可变与策展平面，执行多代日志轮转、游标 `last_user_sha256` 无损压缩与只读瘦身待办单。
+  3. **沙盒预演与自动回滚发版**：用 `scripts/smoke_sandbox.sh` 在隔离真实样本副本上冒烟验真，用 `scripts/deploy_pull.sh --plan` → `--apply --auto-rollback` 无痛同步生产库。
+  4. **稳态运维与四关自证门禁**：内置分源断流探针（`stale_after_hours`）、跨平台原子文件锁（`lever_secondbrain/runtime/filelock.py`）、死信与游标恢复、自定义 `.runtime/privacy_patterns.local.toml` 行业脱敏规则，以及 `release_audit.py` / `cleanroom_e2e.py` / `check_boundaries.py` / 零模型 `bench.py` 四套自证门禁。
 - **最小命令入口**：
   ```bash
   python3 -m lever_secondbrain.safeguards.cli integrity checkpoint --json
+  python3 -m lever_secondbrain.runtime.seal seal --mode soft --dry-run --json
+  python3 -m lever_secondbrain.runtime.gc status --json
+  python3 -m lever_secondbrain.runtime.gc run --dry-run --json
+  python3 -m lever_secondbrain.runtime.gc checklist --json
+  python3 -m lever_secondbrain.runtime.gc rotate-logs --dry-run --json
   python3 -m lever_secondbrain.backup.cli run --json
   python3 -m lever_secondbrain.backup.cli verify --archive /path/to/snapshot.tar.zst.age --identity /path/to/key.txt --json
   scripts/deploy_pull.sh --plan && scripts/deploy_pull.sh --apply --auto-rollback
   ```
-- **深入文档**：[`BACKUP_DESIGN.md`](BACKUP_DESIGN.md) · [`DEPLOYMENT.md`](DEPLOYMENT.md) · [`INTERFACES.md`](INTERFACES.md)
+- **深入文档**：[`HARDENING.md`](HARDENING.md) · [`BACKUP_DESIGN.md`](BACKUP_DESIGN.md) · [`DEPLOYMENT.md`](DEPLOYMENT.md) · [`INTERFACES.md`](INTERFACES.md)
 
 ### 4.8 面向未来：个人专属模型微调/蒸馏语料底座与个人决策沙盘推演
 

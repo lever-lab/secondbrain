@@ -38,6 +38,9 @@ _PRIMARY_COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("migrate-v1", "lever_secondbrain.capture.migrate_v1", "Convert legacy v1 sb-day-1 daily files into sb-mem-v2"),
     ("watch-once", "lever_secondbrain.capture.watch_once", "Thin alias for `secondbrain capture tick`"),
     ("hook", "lever_secondbrain.runtime.hook", "Strictly read-only SessionStart orientation hook"),
+    ("planes", "lever_secondbrain.runtime.planes", "Inspect three-plane policy and logically suppress 01-memory entries"),
+    ("seal", "lever_secondbrain.runtime.seal", "Manage cross-platform OS sealing and audited extract/redact surgery"),
+    ("gc", "lever_secondbrain.runtime.gc", "Lifecycle garbage collection, log rotation, cursor compaction & slim checklist"),
 )
 
 _ALIASES: dict[str, str] = {

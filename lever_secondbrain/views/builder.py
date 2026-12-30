@@ -12,9 +12,15 @@ All outputs are purely derived and can be rebuilt at any time. Stdlib only, Pyth
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import json
 import os
 import re
+import socket
+import stat
+import tempfile
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -23,9 +29,20 @@ from typing import Callable
 from lever_secondbrain.capture.noise import is_injected_user_noise
 from lever_secondbrain.capture.writer import load_paths, load_paths_config
 from lever_secondbrain.query.reader import list_by_date
+from lever_secondbrain.runtime.filelock import file_lock
+from lever_secondbrain.runtime.paths import memory_dir as runtime_memory_dir
 from lever_secondbrain.runtime.paths import repo_root_of
+from lever_secondbrain.runtime.planes import (
+    PlanePolicy,
+    classify_path,
+    is_entry_suppressed,
+    load_suppressed_entries,
+    resolve_planes,
+    suppressed_state_hash as _planes_suppressed_state_hash,
+)
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 from lever_secondbrain.runtime.toml_compat import load_toml_file
+from lever_secondbrain.views import timeline as _timeline_mod
 from lever_secondbrain.views.timeline import (
     DEFAULT_DOMAIN_TAGS,
     TIMELINE_DIR_NAMES,
@@ -221,16 +238,25 @@ def _entries_under(memory_dir: Path, date: str) -> list:
     return sorted(hits, key=lambda h: (h.date, h.time))
 
 
-def collect_day(date: str, repo_root: Path, vault: Path | None = None) -> tuple[list[dict], dict[str, int]]:
+def collect_day(
+    date: str,
+    repo_root: Path,
+    vault: Path | None = None,
+    *,
+    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
+) -> tuple[list[dict], dict[str, int]]:
     """Return compact bilateral entries for one day and role counts of all entries."""
     root = repo_root_of(repo_root)
     if vault is None:
         hits = list_by_date(date, repo_root=root)
     else:
         hits = _entries_under(memory_dir_for(root, vault), date)
+    active_suppressed = suppressed if suppressed is not None else load_suppressed_entries(root)
     counts: dict[str, int] = {}
     entries = []
     for h in hits:
+        if is_entry_suppressed(h.entry_id, h.coordinate, active_suppressed):
+            continue
         body = _strip_meta(h.content)
         if has_stop_marker(h.content) or has_stop_marker(body):
             continue
@@ -260,7 +286,7 @@ def cutoff_of(entries: list[dict]) -> str:
     return max((e["time"] for e in entries), default="")
 
 
-_COORD_BACKTICK_SPLIT_RE = re.compile(r"(`[^`\s]+\.md#[A-Za-z0-9._:-]+`)")
+_COORD_BACKTICK_SPLIT_RE = re.compile(r"(`[^\s`]+\.md#[A-Za-z0-9._:-]+`)")
 
 
 def _redact_preserving_coords(text: str, root: Path) -> str:
@@ -449,7 +475,193 @@ def _openai_custom_headers(repo_root: Path) -> dict[str, str]:
         raise ViewsError(str(exc)) from None
 
 
-def call_openai_compatible(system: str, user: str, repo_root: Path, timeout: int = 600) -> str:
+_DROP_COORD_SENTINEL = "\x00SB_DROP_COORD\x00"
+_BACKTICK_COORD_RE = re.compile(r"`([^`\r\n]+?\.md#[^`\s\r\n]+)`")
+_PLACEHOLDER_COORD_ID_RE = re.compile(
+    r"(?:^|[-_])(?:none|null|x{2,}|[0-9a-f]*xx+)$|^(?:\.\.\.|unknown|tbd|placeholder)$",
+    re.I,
+)
+_HTTP_ERR_BODY_MAX_BYTES = 4096
+# quota-ok: bounded sanitized HTTP error diagnostic snippet
+_HTTP_ERR_SNIPPET_MAX_CHARS = 300
+# quota-ok: bounded transient HTTP retry count for upstream OpenAI-compatible endpoints
+DEFAULT_MAX_RETRIES = 2
+DEFAULT_RETRY_DELAYS: tuple[float, ...] = (2.0, 5.0)
+
+
+def _is_placeholder_coordinate(coord: str) -> bool:
+    if "#" not in coord:
+        return True
+    rel, eid = coord.split("#", 1)
+    rel = rel.strip()
+    eid = eid.strip()
+    if not rel or not eid:
+        return True
+    if "..." in coord:
+        return True
+    return _PLACEHOLDER_COORD_ID_RE.search(eid) is not None
+
+
+def _target_memory_dir(root: Path, vault: Path | None) -> Path:
+    mdir = runtime_memory_dir(root, vault)
+    if mdir.is_dir() or vault is None:
+        return mdir
+    return memory_dir_for(root, vault)
+
+
+def _collect_valid_coordinates(
+    root: Path,
+    vault: Path | None = None,
+    *,
+    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
+) -> set[str]:
+    from lever_secondbrain.query import reader
+
+    mdir = _target_memory_dir(root, vault)
+    if not mdir.is_dir():
+        return set()
+    active_suppressed = suppressed if suppressed is not None else load_suppressed_entries(root)
+    valid: set[str] = set()
+    for md in reader.iter_memory_files(mdir, repo_root=root):
+        for hit in reader._parse_file(md, mdir):
+            if is_entry_suppressed(hit.entry_id, hit.coordinate, active_suppressed):
+                continue
+            valid.add(hit.coordinate)
+    return valid
+
+
+def _is_valid_coordinate(coord: str, valid_coords: set[str]) -> bool:
+    cleaned = str(coord or "").strip()
+    if not cleaned or _is_placeholder_coordinate(cleaned):
+        return False
+    return cleaned in valid_coords
+
+
+_BACKTICK_SPAN_SPLIT_RE = re.compile(r"(`[^`\r\n]+`)")
+
+
+def _cleanup_dropped_coord_line(line: str) -> str:
+    if _DROP_COORD_SENTINEL not in line:
+        return line
+    indent_len = len(line) - len(line.lstrip(" \t"))
+    indent = line[:indent_len]
+    body = line[indent_len:]
+    tok = re.escape(_DROP_COORD_SENTINEL)
+    # Remove separators or empty parentheses wrapping dropped coordinates.
+    for _ in range(4):
+        prev = body
+        body = re.sub(r"\(\s*(?:coords?:\s*)?" + tok + r"\s*\)", "", body, flags=re.I)
+        body = re.sub(r"\[\s*" + tok + r"\s*\]", "", body)
+        body = re.sub(r"\s*\u00b7\s*" + tok, "", body)
+        body = re.sub(tok + r"\s*\u00b7\s*", "", body)
+        body = re.sub(r"\s*[,;/\u3001]\s*" + tok, "", body)
+        body = re.sub(tok + r"\s*[,;/\u3001]\s*", "", body)
+        if body == prev:
+            break
+    body = body.replace(_DROP_COORD_SENTINEL, "")
+    parts = _BACKTICK_SPAN_SPLIT_RE.split(body)
+    body = "".join(
+        seg if idx % 2 == 1 else re.sub(r"[ \t]{2,}", " ", seg)
+        for idx, seg in enumerate(parts)
+    ).rstrip()
+    return (indent + body) if body else indent.rstrip()
+
+
+def _sanitize_markdown_coordinates(
+    text: str,
+    valid_coords: set[str],
+    dropped_occurrences: list[str],
+) -> str:
+    if not text:
+        return text
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        def _repl(match: re.Match[str]) -> str:
+            coord = match.group(1).strip()
+            if _is_valid_coordinate(coord, valid_coords):
+                return match.group(0)
+            dropped_occurrences.append(coord)
+            return _DROP_COORD_SENTINEL
+
+        replaced = _BACKTICK_COORD_RE.sub(_repl, line)
+        out_lines.append(_cleanup_dropped_coord_line(replaced))
+    return "\n".join(out_lines)
+
+
+def _sanitize_views_payload(
+    data: dict,
+    valid_coords: set[str],
+) -> tuple[dict, int, list[str]]:
+    dropped_occurrences: list[str] = []
+    sanitized = dict(data)
+    for key in ("daily", "event_index", "hot_memory"):
+        sanitized[key] = _sanitize_markdown_coordinates(
+            str(sanitized.get(key) or ""),
+            valid_coords,
+            dropped_occurrences,
+        )
+
+    cleaned_events: list = []
+    for ev in sanitized.get("timeline_events") or []:
+        if not isinstance(ev, dict):
+            cleaned_events.append(ev)
+            continue
+        ev_copy = dict(ev)
+        if "coordinates" in ev_copy:
+            raw_coords = ev_copy.get("coordinates")
+            if isinstance(raw_coords, str):
+                items = [raw_coords]
+            elif isinstance(raw_coords, (list, tuple)):
+                items = list(raw_coords)
+            else:
+                items = []
+            kept_coords: list[str] = []
+            for item in items:
+                c = re.sub(r"[\r\n]+", " ", str(item or "")).replace("`", "").strip()
+                if not c:
+                    continue
+                if _is_valid_coordinate(c, valid_coords):
+                    if c not in kept_coords:
+                        kept_coords.append(c)
+                else:
+                    dropped_occurrences.append(c)
+            ev_copy["coordinates"] = kept_coords
+        cleaned_events.append(ev_copy)
+    sanitized["timeline_events"] = cleaned_events
+
+    unique_dropped: list[str] = []
+    for item in dropped_occurrences:
+        if item not in unique_dropped:
+            unique_dropped.append(item)
+    return sanitized, len(dropped_occurrences), unique_dropped
+
+
+def _sanitize_http_error_body(exc: urllib.error.HTTPError, api_key: str, repo_root: Path) -> str:
+    raw = b""
+    try:
+        raw = exc.read(_HTTP_ERR_BODY_MAX_BYTES) or b""
+    except Exception:
+        raw = b""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace")
+    if api_key:
+        text = text.replace(api_key, "[redacted]")
+    text = redact(text, repo_root)
+    collapsed = " ".join(text.split())
+    if len(collapsed) > _HTTP_ERR_SNIPPET_MAX_CHARS:
+        return collapsed[: _HTTP_ERR_SNIPPET_MAX_CHARS - 3].rstrip() + "..."
+    return collapsed
+
+
+def call_openai_compatible(
+    system: str,
+    user: str,
+    repo_root: Path,
+    timeout: int = 600,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    retry_delays: tuple[float, ...] = DEFAULT_RETRY_DELAYS,
+) -> str:
     base, key, model = _openai_settings(repo_root)
     payload = {
         "model": model,
@@ -465,19 +677,50 @@ def call_openai_compatible(system: str, user: str, repo_root: Path, timeout: int
         "User-Agent": "secondbrain-views/1.0 (OpenAI-compatible)",
     }
     headers.update(_openai_custom_headers(repo_root))
-    req = urllib.request.Request(
-        base + "/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        method="POST",
-        headers=headers,
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise ViewsError(f"model endpoint returned HTTP {exc.code}") from None
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        raise ViewsError(f"model endpoint request failed: {type(exc).__name__}") from None
+    body_bytes = json.dumps(payload).encode("utf-8")
+    total_attempts = max(0, int(max_retries)) + 1
+    body: dict | None = None
+
+    for attempt in range(total_attempts):
+        req = urllib.request.Request(
+            base + "/chat/completions",
+            data=body_bytes,
+            method="POST",
+            headers=headers,
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            status = int(getattr(exc, "code", 0) or 0)
+            is_transient = status == 429 or (500 <= status < 600)
+            if is_transient and attempt + 1 < total_attempts:
+                if retry_delays:
+                    delay = retry_delays[min(attempt, len(retry_delays) - 1)]
+                    if delay > 0:
+                        time.sleep(delay)
+                continue
+            detail = _sanitize_http_error_body(exc, key, repo_root)
+            msg = f"model endpoint returned HTTP {status}"
+            if status == 400:
+                msg += f" (prompt_chars={len(system) + len(user)})"
+            if detail:
+                msg += f": {detail}"
+            raise ViewsError(msg) from None
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+            if attempt + 1 < total_attempts:
+                if retry_delays:
+                    delay = retry_delays[min(attempt, len(retry_delays) - 1)]
+                    if delay > 0:
+                        time.sleep(delay)
+                continue
+            raise ViewsError(f"model endpoint request failed: {type(exc).__name__}") from None
+        except ValueError as exc:
+            raise ViewsError(f"model endpoint request failed: {type(exc).__name__}") from None
+
+    if body is None:
+        raise ViewsError("model endpoint request failed: no response body")
     try:
         content = body["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
@@ -496,23 +739,294 @@ def model_label(repo_root: Path) -> str:
     return f"{model} @ {host}"
 
 
-def _atomic_write(path: Path, text: str) -> None:
+def views_lock_path(repo_root: Path) -> Path:
+    return repo_root / ".runtime" / "locks" / "views.lock"
+
+
+def suppressed_state_hash(repo_root: Path | None = None) -> str | None:
+    return _planes_suppressed_state_hash(repo_root)
+
+
+def _inspect_view_target(
+    path: Path,
+    *,
+    policy: PlanePolicy,
+) -> dict | None:
+    if path.is_symlink():
+        raise ViewsError(f"refusing to write view to symlink: {path}")
+    plane = classify_path(path, policy=policy)
+    if plane == "immutable":
+        raise ViewsError(f"refusing to write view to immutable or protected path: {path}")
+    if not path.exists():
+        return None
+    try:
+        st = path.lstat()
+    except OSError as exc:
+        raise ViewsError(f"cannot stat existing view target {path}: {exc}") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise ViewsError(f"refusing to write view to symlink: {path}")
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError as exc:
+        raise ViewsError(f"cannot inspect existing view target {path}: {exc}") from exc
+    if plane == "curated":
+        try:
+            existing = raw_bytes.decode("utf-8").lstrip("\ufeff")
+        except UnicodeDecodeError as exc:
+            raise ViewsError(f"refusing to overwrite non-UTF-8 curated file: {path} ({exc})") from exc
+        if not (
+            existing.startswith("<!-- sb-views-1 derived")
+            or existing.startswith("<!-- sb-timeline-1")
+        ):
+            raise ViewsError(f"refusing to overwrite non-derived curated file: {path}")
+    return {
+        "stat": (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size),
+        "bytes": raw_bytes,
+        "plane": plane,
+    }
+
+
+def _assert_writable_view_path(
+    path: Path,
+    *,
+    repo_root: Path | None = None,
+    vault: Path | None = None,
+) -> None:
+    root = repo_root_of(repo_root)
+    policy = resolve_planes(root, vault)
+    _inspect_view_target(path, policy=policy)
+
+
+_STAT_UNKNOWN = object()
+_TIMELINE_HOOK_LOCK = threading.Lock()
+
+
+def _stat_tuple(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        raise ViewsError(f"target path is a symlink: {path}")
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _create_new_exclusive(path: Path, payload: bytes) -> tuple[int, int]:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+            st = os.fstat(fh.fileno())
+            staged_id = (st.st_dev, st.st_ino)
+        try:
+            os.link(tmp_path, path)
+            return staged_id
+        except FileExistsError:
+            raise ViewsError(f"conflict: target file was created concurrently: {path}") from None
+        except OSError as exc:
+            if exc.errno not in {
+                errno.EPERM,
+                errno.ENOTSUP,
+                getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+                errno.EACCES,
+                errno.EXDEV,
+            }:
+                raise
+            open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                ex_fd = os.open(str(path), open_flags, 0o644)
+            except FileExistsError:
+                raise ViewsError(f"conflict: target file was created concurrently: {path}") from None
+            fd_owned = True
+            try:
+                efh = os.fdopen(ex_fd, "wb")
+                fd_owned = False
+                with efh:
+                    efh.write(payload)
+                    efh.flush()
+                    os.fsync(efh.fileno())
+                    st_ex = os.fstat(efh.fileno())
+                    return (st_ex.st_dev, st_ex.st_ino)
+            except BaseException:
+                if fd_owned:
+                    try:
+                        os.close(ex_fd)
+                    except OSError:
+                        pass
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                raise
+    finally:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
 
 
-def _header(lang: str, date: str, cutoff: str) -> str:
+def _replace_existing_atomic(path: Path, payload: bytes) -> tuple[int, int]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+            st = os.fstat(fh.fileno())
+            staged_id = (st.st_dev, st.st_ino)
+        os.replace(tmp_path, path)
+        return staged_id
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _commit_view_target(
+    path: Path,
+    text: str,
+    expected_snap: dict | None,
+    *,
+    policy: PlanePolicy,
+    committed: list[tuple[Path, dict | None, object, tuple[int, int] | None]] | None = None,
+) -> tuple[int, int, int, int]:
+    if path.is_symlink():
+        raise ViewsError(f"refusing to write view to symlink: {path}")
+    plane = classify_path(path, policy=policy)
+    if plane == "immutable":
+        raise ViewsError(f"refusing to write view to immutable or protected path: {path}")
+    payload = (text if text.endswith("\n") else text + "\n").encode("utf-8")
+
+    if expected_snap is None:
+        if path.exists() or path.is_symlink():
+            raise ViewsError(f"conflict: target file was created concurrently: {path}")
+        staged_id = _create_new_exclusive(path, payload)
+        commit_idx: int | None = None
+        if committed is not None:
+            commit_idx = len(committed)
+            committed.append((path, expected_snap, _STAT_UNKNOWN, staged_id))
+        post_stat = _stat_tuple(path)
+        if post_stat is None:
+            raise ViewsError(f"conflict: target file disappeared immediately after commit: {path}")
+        if committed is not None and commit_idx is not None:
+            committed[commit_idx] = (path, expected_snap, post_stat, staged_id)
+        return post_stat
+
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        raise ViewsError(f"conflict: target file disappeared before commit: {path}") from None
+    except OSError as exc:
+        raise ViewsError(f"cannot stat target file {path} before commit: {exc}") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise ViewsError(f"conflict: target path became a symlink before commit: {path}")
+    cur_stat = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    if cur_stat != expected_snap["stat"]:
+        raise ViewsError(f"conflict: target file was modified or replaced concurrently: {path}")
+    if plane == "curated":
+        try:
+            existing = path.read_bytes().decode("utf-8").lstrip("\ufeff")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ViewsError(f"conflict: cannot verify curated derived marker before commit: {path} ({exc})") from exc
+        if not (
+            existing.startswith("<!-- sb-views-1 derived")
+            or existing.startswith("<!-- sb-timeline-1")
+        ):
+            raise ViewsError(f"conflict: curated target lost derived marker before commit: {path}")
+    staged_id = _replace_existing_atomic(path, payload)
+    commit_idx = None
+    if committed is not None:
+        commit_idx = len(committed)
+        committed.append((path, expected_snap, _STAT_UNKNOWN, staged_id))
+    post_stat = _stat_tuple(path)
+    if post_stat is None:
+        raise ViewsError(f"conflict: target file disappeared immediately after commit: {path}")
+    if committed is not None and commit_idx is not None:
+        committed[commit_idx] = (path, expected_snap, post_stat, staged_id)
+    return post_stat
+
+
+def _rollback_view_targets(
+    committed: list[tuple[Path, dict | None, object] | tuple[Path, dict | None, object, tuple[int, int] | None]]
+) -> None:
+    errors: list[str] = []
+    for entry in reversed(committed):
+        if len(entry) == 4:
+            path, pre_snap, post_stat, staged_id = entry
+        else:
+            path, pre_snap, post_stat = entry
+            staged_id = None
+        try:
+            cur_stat = _stat_tuple(path)
+        except (OSError, ViewsError) as exc:
+            errors.append(f"rollback unverifiable (stat failed) for {path}: {exc}")
+            continue
+        if post_stat is _STAT_UNKNOWN:
+            if cur_stat is None:
+                if pre_snap is not None:
+                    errors.append(f"rollback conflict: {path} disappeared concurrently")
+                continue
+            if staged_id is None:
+                errors.append(f"rollback conflict: {path} post-write stat indeterminate and staged identity missing")
+                continue
+            if (cur_stat[0], cur_stat[1]) != staged_id:
+                errors.append(
+                    f"rollback conflict: {path} ownership mismatch ({(cur_stat[0], cur_stat[1])} != {staged_id})"
+                )
+                continue
+        elif cur_stat is None:
+            if post_stat is not None:
+                errors.append(f"rollback conflict: {path} disappeared concurrently")
+                continue
+        elif cur_stat != post_stat:
+            errors.append(f"rollback conflict: {path} was modified concurrently")
+            continue
+
+        try:
+            if pre_snap is None:
+                if cur_stat is not None:
+                    path.unlink()
+            else:
+                _replace_existing_atomic(path, pre_snap["bytes"])
+        except OSError as exc:
+            errors.append(f"rollback failed for {path}: {exc}")
+    if errors:
+        raise ViewsError("rollback failed: " + "; ".join(errors))
+
+
+def _atomic_write(
+    path: Path,
+    text: str,
+    *,
+    repo_root: Path | None = None,
+    vault: Path | None = None,
+) -> None:
+    root = repo_root_of(repo_root)
+    policy = resolve_planes(root, vault)
+    with file_lock(views_lock_path(root)):
+        snap = _inspect_view_target(path, policy=policy)
+        _commit_view_target(path, text, snap, policy=policy)
+
+
+def _header(lang: str, date: str, cutoff: str, *, suppressed_hash: str | None = None) -> str:
     stamp = dt.datetime.now().astimezone().isoformat(timespec="minutes")
+    supp_part = f" | suppressed_hash: {suppressed_hash}" if suppressed_hash else ""
     if lang == "zh":
         return (
             f"<!-- sb-views-1 derived: rebuildable from 01-memory + fact files | date: {date} "
-            f"| cutoff: {date} {cutoff} | generated: {stamp} -->\n"
+            f"| cutoff: {date} {cutoff}{supp_part} | generated: {stamp} -->\n"
         )
     return (
         f"<!-- sb-views-1 derived: rebuildable from 01-memory + fact files | date: {date} "
-        f"| cutoff: {date} {cutoff} | generated: {stamp} -->\n"
+        f"| cutoff: {date} {cutoff}{supp_part} | generated: {stamp} -->\n"
     )
 
 
@@ -530,7 +1044,9 @@ def build_views(
     root = repo_root_of(repo_root)
     vdir = views_dir(root, vault)
     language = detect_lang(vdir, lang, repo_root=root)
-    entries, counts = collect_day(date, root, vault)
+    initial_suppressed = load_suppressed_entries(root)
+    initial_supp_hash = _planes_suppressed_state_hash(suppressed=initial_suppressed)
+    entries, counts = collect_day(date, root, vault, suppressed=initial_suppressed)
     cutoff = cutoff_of(entries)
     facts: list[tuple[str, str]] = []
     missing: list[str] = []
@@ -559,6 +1075,7 @@ def build_views(
         "entries_used": len(entries),
         "role_counts": counts,
         "cutoff": f"{date} {cutoff}" if cutoff else None,
+        "suppressed_hash": initial_supp_hash,
         "fact_files": [name for name, _ in facts],
         "missing_fact_files": missing,
         "outputs": {
@@ -568,11 +1085,18 @@ def build_views(
             "timeline": str(tpath),
         },
         "timeline_events_written": 0,
+        "sanitized_coords": 0,
+        "dropped_invalid_coords": [],
         "dry_run": dry_run,
     }
     if dry_run:
         report["ok"] = True
         return report
+
+    policy = resolve_planes(root, vault)
+    for target_p in (dpath, ipath, hpath, tpath):
+        _inspect_view_target(target_p, policy=policy)
+
     system, user = build_prompt(
         date,
         language,
@@ -595,22 +1119,124 @@ def build_views(
             f"Regenerate all three documents and tighten hot_memory so it fits cleanly on one screen."
         )
         data = _extract_json(call(system, retry_user))
-        hot = data["hot_memory"].strip()
-    header = _header(language, date, cutoff)
-    _atomic_write(dpath, header + data["daily"].strip())
-    _atomic_write(ipath, header + data["event_index"].strip())
-    _atomic_write(hpath, header + hot)
-    tl_result = upsert_day_events(
-        date,
-        data.get("timeline_events", []),
-        repo_root=root,
-        vault=vault,
-        lang=language,
-        domain_map=domain_map,
-        refresh_week_metrics=True,
-    )
-    report["outputs"]["timeline"] = tl_result["path"]
-    report["timeline_events_written"] = tl_result["written"]
+    valid_coords = _collect_valid_coordinates(root, vault, suppressed=initial_suppressed)
+    data, sanitized_count, dropped_coords = _sanitize_views_payload(data, valid_coords)
+    hot = data["hot_memory"].strip()
+
+    with file_lock(views_lock_path(root)):
+        current_supp_hash = _planes_suppressed_state_hash(repo_root=root)
+        if current_supp_hash != initial_supp_hash:
+            raise ViewsError(
+                "conflict: logical suppression registry changed mid-generation; aborting view publish"
+            )
+        header = _header(language, date, cutoff, suppressed_hash=initial_supp_hash)
+        daily_text = header + data["daily"].strip()
+        index_text = header + data["event_index"].strip()
+        hot_text = header + hot
+        pre_snaps = [
+            (dpath, _inspect_view_target(dpath, policy=policy), daily_text),
+            (ipath, _inspect_view_target(ipath, policy=policy), index_text),
+            (hpath, _inspect_view_target(hpath, policy=policy), hot_text),
+        ]
+        t_snap = _inspect_view_target(tpath, policy=policy)
+        committed: list[tuple[Path, dict | None, object, tuple[int, int] | None]] = []
+        timeline_written = False
+        tl_write_attempted = False
+        tl_staged_id: tuple[int, int] | None = None
+        try:
+            for target_p, snap, content_str in pre_snaps:
+                _commit_view_target(target_p, content_str, snap, policy=policy, committed=committed)
+            # Re-verify timeline target right before upsert_day_events in case another writer touched it.
+            t_cur = _inspect_view_target(tpath, policy=policy)
+            if (t_snap is None and t_cur is not None) or (
+                t_snap is not None and (t_cur is None or t_cur["stat"] != t_snap["stat"])
+            ):
+                raise ViewsError(f"conflict: timeline target changed concurrently before commit: {tpath}")
+
+            with _TIMELINE_HOOK_LOCK:
+                orig_tl_write = _timeline_mod._atomic_write
+
+                def _observed_tl_write(
+                    target_p: Path,
+                    content_str: str,
+                    *args: object,
+                    **kwargs: object,
+                ) -> None:
+                    nonlocal timeline_written, tl_write_attempted, tl_staged_id
+                    is_target = target_p.resolve(strict=False) == tpath.resolve(strict=False)
+                    if is_target:
+                        tl_write_attempted = True
+                    try:
+                        orig_tl_write(target_p, content_str, *args, **kwargs)
+                    finally:
+                        if is_target:
+                            try:
+                                st_tl = target_p.lstat()
+                                if not stat.S_ISLNK(st_tl.st_mode):
+                                    tl_staged_id = (st_tl.st_dev, st_tl.st_ino)
+                            except OSError:
+                                tl_staged_id = None
+                    if is_target:
+                        timeline_written = True
+
+                _timeline_mod._atomic_write = _observed_tl_write  # type: ignore[assignment]
+                try:
+                    tl_result = upsert_day_events(
+                        date,
+                        data.get("timeline_events", []),
+                        repo_root=root,
+                        vault=vault,
+                        lang=language,
+                        domain_map=domain_map,
+                        refresh_week_metrics=True,
+                    )
+                finally:
+                    _timeline_mod._atomic_write = orig_tl_write  # type: ignore[assignment]
+
+            if timeline_written:
+                tl_idx = len(committed)
+                committed.append((tpath, t_snap, _STAT_UNKNOWN, tl_staged_id))
+                t_post = _stat_tuple(tpath)
+                if t_post is None:
+                    raise ViewsError(f"conflict: timeline target disappeared immediately after commit: {tpath}")
+                committed[tl_idx] = (tpath, t_snap, t_post, tl_staged_id)
+
+            if not isinstance(tl_result, dict):
+                raise ViewsError("timeline upsert returned non-dict result")
+            if "path" not in tl_result or "written" not in tl_result:
+                raise ViewsError("timeline upsert result missing required keys ('path', 'written')")
+            raw_tl_path = tl_result["path"]
+            raw_tl_written = tl_result["written"]
+            if not isinstance(raw_tl_path, (str, Path)) or not str(raw_tl_path).strip():
+                raise ViewsError(f"timeline upsert returned invalid path: {raw_tl_path!r}")
+            if isinstance(raw_tl_written, bool) or not isinstance(raw_tl_written, int) or raw_tl_written < 0:
+                raise ViewsError(f"timeline upsert returned invalid written count: {raw_tl_written!r}")
+            if Path(raw_tl_path).resolve(strict=False) != tpath.resolve(strict=False):
+                raise ViewsError(
+                    f"timeline upsert path mismatch: expected {tpath}, got {raw_tl_path}"
+                )
+            tl_out_path = str(raw_tl_path)
+            tl_written_count = raw_tl_written
+        except BaseException as exc:
+            if (tl_write_attempted or timeline_written) and not any(p == tpath for p, _, _, _ in committed):
+                t_pre_stat = t_snap["stat"] if t_snap is not None else None
+                try:
+                    t_err_stat = _stat_tuple(tpath)
+                except (OSError, ViewsError):
+                    t_err_stat = _STAT_UNKNOWN
+                if t_err_stat is _STAT_UNKNOWN or t_err_stat != t_pre_stat:
+                    committed.append((tpath, t_snap, t_err_stat, tl_staged_id))
+            try:
+                _rollback_view_targets(committed)
+            except ViewsError as rb_exc:
+                raise ViewsError(f"{exc}; {rb_exc}") from exc
+            raise
+
+    report["suppressed_hash"] = initial_supp_hash
+    report["outputs"]["timeline"] = tl_out_path
+    report["timeline_events_written"] = tl_written_count
+    report["sanitized_coords"] = sanitized_count
+    report["dropped_invalid_coords"] = dropped_coords
     report["hot_memory_lines"] = len((header + hot).splitlines())
     report["ok"] = True
     return report

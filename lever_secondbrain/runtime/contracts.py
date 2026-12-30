@@ -10,6 +10,12 @@ from dataclasses import dataclass
 
 CORE_MEMORY_STREAMS: tuple[str, ...] = ("dialogue", "note", "writing", "reference")
 CAPTURE_SOURCE_KINDS: tuple[str, ...] = ("stream", "snapshot_diff", "batch_import", "summary_pointer")
+TRACE_MODES: tuple[str, ...] = ("session", "range", "date", "daily", "get", "timeline")
+PLANE_NAMES: tuple[str, ...] = ("immutable", "curated", "ephemeral")
+SEAL_MODES: tuple[str, ...] = ("off", "soft", "hard")
+CROSS_PLANE_OPERATIONS: tuple[str, ...] = ("promote", "suppress", "extract-out", "redact")
+# quota-ok: physical MCP/HTTP tool-response payload safety cap preventing context overflow
+SB_TRACE_DATE_DEFAULT_LIMIT = 50
 
 
 @dataclass(frozen=True)
@@ -37,12 +43,13 @@ PIPELINES: tuple[PipelineContract, ...] = (
         ("index", "search", "query", "sync-hindsight", "recall", "status", "pref", "live-notes"),
         ("skills/secondbrain/SKILL.md",), ("deterministic", "api"),
         extra_clis=(
-            ("lever_secondbrain.views.cli", ("build", "timeline", "rollup-milestones")),
+            ("lever_secondbrain.views.cli", ("build", "timeline", "rollup-milestones", "promote", "init-curated-git")),
             ("lever_secondbrain.assets.cli", (
                 "mounts", "register", "list", "search", "resolve",
                 "promote", "retire", "pin", "unpin", "check", "gc-plan",
             )),
             ("lever_secondbrain.media.cli", ("resolve", "list", "check")),
+            ("lever_secondbrain.runtime.gc", ("run", "status", "checklist", "rotate-logs")),
         ),
     ),
     PipelineContract(
@@ -74,6 +81,10 @@ PIPELINES: tuple[PipelineContract, ...] = (
         ("init", "record", "close", "checklist-add", "checklist-remove",
          "audit", "daily-review", "monthly-audit", "promote-scan", "integrity", "status"),
         (), ("deterministic", "api"),
+        extra_clis=(
+            ("lever_secondbrain.runtime.planes", ("status", "classify", "suppress")),
+            ("lever_secondbrain.runtime.seal", ("status", "seal", "unseal", "extract-out", "redact")),
+        ),
     ),
     PipelineContract(
         "backup", "lever_secondbrain.backup.cli",

@@ -266,27 +266,45 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "sb_trace",
         "description": (
-            "Read-only exact verbatim or chronological traceback over 01-memory and personal "
-            "timeline (modes: session, range, date, get, timeline). Always preserves coordinates."
+            "Read-only exact verbatim or chronological traceback over 01-memory, daily digests, "
+            "and personal timeline (modes: session, range, date, daily, get, timeline). "
+            "Always preserves coordinates."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "mode": {
                     "type": "string",
-                    "enum": ["session", "range", "date", "get", "timeline"],
-                    "description": "Exact traceback mode (required).",
+                    "enum": ["session", "range", "date", "daily", "get", "timeline"],
+                    "description": (
+                        "Exact traceback mode (required; 'daily' returns daily digest + post-cutoff "
+                        "delta or live fallback when today's digest is absent)."
+                    ),
                 },
-                "session_id": {"type": "string", "description": "Session ID (session/range/date)."},
+                "session_id": {"type": "string", "description": "Session ID (session/range/date/daily)."},
                 "start": {"type": "string", "description": "Start time/date (range/timeline)."},
                 "end": {"type": "string", "description": "End time/date (range/timeline)."},
-                "date": {"type": "string", "description": "Date YYYY-MM-DD (date/range default)."},
+                "date": {
+                    "type": "string",
+                    "description": (
+                        "Date YYYY-MM-DD (required for date; optional for daily defaulting to "
+                        "local today; range default date)."
+                    ),
+                },
+                "include_delta": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": (
+                        "For mode='daily' (default true): include post-cutoff 01-memory entries "
+                        "recorded after the digest cutoff."
+                    ),
+                },
                 "coordinate": {
                     "type": "string",
                     "description": "Exact coordinate '<rel_path>#<entry_id>' (get).",
                 },
-                "source": {"type": "string", "description": "Source platform filter (range/date)."},
-                "stream": {"type": "string", "description": "Memory stream filter (session/range/date)."},
+                "source": {"type": "string", "description": "Source platform filter (range/date/daily)."},
+                "stream": {"type": "string", "description": "Memory stream filter (session/range/date/daily)."},
                 "role": {
                     "type": "string",
                     "description": "Role filter, e.g. 'user' or 'user,assistant'.",
@@ -294,7 +312,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "group_by_session": {
                     "type": "boolean",
                     "default": False,
-                    "description": "Group range hits by session.",
+                    "description": (
+                        "Boolean input parameter to group mode='range' or mode='date' hits by session. "
+                        "Note: 'session_summary' is a read-only output field in truncated/daily "
+                        "responses, NOT an input parameter."
+                    ),
                 },
                 "date_from": {"type": "string", "description": "Timeline start date YYYY-MM-DD."},
                 "date_to": {"type": "string", "description": "Timeline end date YYYY-MM-DD."},
@@ -319,9 +341,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "integer",
                     "minimum": 1,
                     "description": (
-                        "Optional result cap. For mode='range', defaults to 50 (capped at 500) "
-                        "to keep responses bounded; when truncated, use session_summary or narrow "
-                        "start/end/filters instead of retrying the same wide range."
+                        "Optional result cap. For mode='range', mode='date', and mode='daily' "
+                        "(fallback/delta), defaults to 50 and is capped at 500 to keep responses "
+                        "bounded; when truncated, use session_summary or narrow date/start/end/filters "
+                        "instead of retrying the same wide query."
                     ),
                 },
             },
@@ -378,6 +401,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 _KNOWN_TOOLS = frozenset(t["name"] for t in TOOL_DEFINITIONS)
+_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
+    t["name"]: t["inputSchema"] for t in TOOL_DEFINITIONS if isinstance(t.get("inputSchema"), dict)
+}
 
 
 def _duration_ms(t0: float) -> int:
@@ -786,6 +812,7 @@ class SecondBrainMCPServer:
         stream = _opt_str(args, "stream")
         role = _opt_str(args, "role")
         group_by_session = _opt_bool(args, "group_by_session", False)
+        include_delta = _opt_bool(args, "include_delta", True)
         date_from = _opt_str(args, "date_from")
         date_to = _opt_str(args, "date_to")
         raw_year = args.get("year")
@@ -797,6 +824,12 @@ class SecondBrainMCPServer:
             raise _InvalidParamsError("parameter 'level' must be one of: major, normal, all")
         with_metrics = _opt_bool(args, "with_metrics", False)
         limit = _opt_pos_int_or_none(args, "limit")
+
+        if date is not None:
+            try:
+                date = RS.validate_iso_date(date, "date")
+            except ValueError as exc:
+                raise _InvalidParamsError(str(exc)) from None
 
         if mode == "session" and not session_id:
             raise _InvalidParamsError("parameter 'session_id' is required for mode='session'")
@@ -829,6 +862,8 @@ class SecondBrainMCPServer:
                 qparams["domain"] = ",".join(domain) if isinstance(domain, list) else domain
             if group_by_session:
                 qparams["group_by_session"] = "1"
+            if mode == "daily":
+                qparams["include_delta"] = "1" if include_delta else "0"
             if with_metrics:
                 qparams["with_metrics"] = "1"
             if limit is not None:
@@ -850,6 +885,7 @@ class SecondBrainMCPServer:
                 role=role,
                 stream=stream,
                 group_by_session=group_by_session,
+                include_delta=include_delta,
                 coordinate=coordinate,
                 domain=domain,
                 level=level,
@@ -860,7 +896,7 @@ class SecondBrainMCPServer:
         return _json_text(data), {
             "mode": mode,
             "hits": int(data.get("count") or 0),
-            "fallback": "truncated" if data.get("truncated") else None,
+            "fallback": "truncated" if data.get("truncated") else data.get("fallback"),
         }
 
     def _call_sb_capture(self, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -965,6 +1001,12 @@ class SecondBrainMCPServer:
         }
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        schema = _TOOL_SCHEMAS.get(name)
+        if schema is not None and schema.get("additionalProperties") is False:
+            allowed_props = schema.get("properties") or {}
+            unknown = sorted(set(args) - set(allowed_props))
+            if unknown:
+                raise _InvalidParamsError(f"Unknown parameter(s) for {name}: {', '.join(unknown)}")
         # Avoid mutating process-global sys.stdout when redirect_stdout=False (e.g. concurrent HTTP threads).
         cm: contextlib.AbstractContextManager[Any] = (
             contextlib.redirect_stdout(self.err_stream)

@@ -26,6 +26,8 @@ from lever_secondbrain.recall import upper_index as UI
 from lever_secondbrain.runtime import audit as A
 from lever_secondbrain.runtime import contracts as C
 from lever_secondbrain.runtime import jobs as J
+from lever_secondbrain.runtime import planes as PL
+from lever_secondbrain.runtime import seal as SL
 from lever_secondbrain.runtime.paths import _is_installed_wheel, memory_dir, repo_root_of
 from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 from lever_secondbrain.runtime.toml_compat import load_toml_file
@@ -184,6 +186,121 @@ def _contract_job_checks(
     return stale_jobs, dropped_entry_jobs
 
 
+def _collect_planes_health(root: Path, vault: Path | None) -> tuple[dict[str, Any], str | None]:
+    try:
+        policy = PL.resolve_planes(root, vault)
+    except (PL.PlaneViolationError, ValueError, OSError) as exc:
+        return {
+            "overrides_configured": False,
+            "immutable": [],
+            "curated": [],
+            "ephemeral": [],
+            "error": str(exc),
+        }, f"planes policy config error: {exc}"
+
+    def _to_repo_rel(binding: PL.PlaneBinding) -> str:
+        try:
+            rel = binding.path.relative_to(policy.repo_root).as_posix()
+            return rel if rel else "."
+        except ValueError:
+            return binding.rel_path
+
+    grouped: dict[str, list[str]] = {"immutable": [], "curated": [], "ephemeral": []}
+    for binding in policy.bindings:
+        rel = _to_repo_rel(binding)
+        if rel not in grouped[binding.plane]:
+            grouped[binding.plane].append(rel)
+
+    return {
+        "overrides_configured": bool(policy.overrides_configured),
+        "immutable": grouped["immutable"],
+        "curated": grouped["curated"],
+        "ephemeral": grouped["ephemeral"],
+    }, None
+
+
+def _collect_seal_health(root: Path, vault: Path | None) -> tuple[dict[str, Any], str | None]:
+    try:
+        raw = SL.seal_status(root, vault=vault)
+    except (SL.SealError, PL.PlaneViolationError, ValueError, OSError) as exc:
+        configured = False
+        configured_mode = "off"
+        grace_days = 0
+        try:
+            from lever_secondbrain.runtime import config as runtime_config
+
+            scfg = runtime_config.load_seal_config(root)
+            configured = bool(scfg.configured)
+            configured_mode = str(scfg.mode or "off")
+            grace_days = int(scfg.grace_days)
+        except (ValueError, OSError):
+            pass
+        return {
+            "configured": configured,
+            "configured_mode": configured_mode,
+            "effective_level": "off",
+            "grace_days": grace_days,
+            "immutable_files": 0,
+            "sealed_readonly": 0,
+            "sealed_append": 0,
+            "unsealed": 0,
+            "unsealed_outside_grace": 0,
+            "unsupported_fs": False,
+            "unsupported_reason": None,
+            "error": str(exc),
+        }, f"seal status check error: {exc}"
+
+    return {
+        "configured": bool(raw.get("configured")),
+        "configured_mode": str(raw.get("configured_mode") or "off"),
+        "effective_level": str(raw.get("effective_level") or "off"),
+        "grace_days": int(raw.get("grace_days") or 0),
+        "immutable_files": int(raw.get("immutable_files") or 0),
+        "sealed_readonly": int(raw.get("sealed_readonly") or 0),
+        "sealed_append": int(raw.get("sealed_append") or 0),
+        "unsealed": int(raw.get("unsealed") or 0),
+        "unsealed_outside_grace": int(raw.get("unsealed_outside_grace") or 0),
+        "unsupported_fs": bool(raw.get("unsupported_fs")),
+        "unsupported_reason": raw.get("unsupported_reason"),
+    }, None
+
+
+def _collect_gc_health(root: Path, vault: Path | None) -> tuple[dict[str, Any], str | None]:
+    default_gc: dict[str, Any] = {
+        "available": False,
+        "runtime_bytes": 0,
+        "cursor_bytes": 0,
+        "oversized_logs": [],
+        "idle_dirs_over_threshold": [],
+        "temp_items_reclaimable": 0,
+        "checklist_count": 0,
+        "cursor_compactable_entries": 0,
+    }
+    try:
+        from lever_secondbrain.runtime import gc as GC
+
+        raw = GC.collect_gc_status(root, vault=vault)
+    except ImportError as exc:
+        err_gc = dict(default_gc)
+        err_gc["error"] = str(exc)
+        return err_gc, f"gc health unavailable: {exc}"
+    except (OSError, ValueError, RuntimeError) as exc:
+        err_gc = dict(default_gc)
+        err_gc["error"] = str(exc)
+        return err_gc, f"gc status check error: {exc}"
+
+    return {
+        "available": True,
+        "runtime_bytes": int(raw.get("runtime_bytes") or 0),
+        "cursor_bytes": int(raw.get("cursor_bytes") or 0),
+        "oversized_logs": list(raw.get("oversized_logs") or []),
+        "idle_dirs_over_threshold": list(raw.get("idle_dirs_over_threshold") or []),
+        "temp_items_reclaimable": int(raw.get("temp_items_reclaimable") or 0),
+        "checklist_count": int(raw.get("checklist_count") or 0),
+        "cursor_compactable_entries": int(raw.get("cursor_compactable_entries") or 0),
+    }, None
+
+
 def collect_health(
     repo_root: Path | None = None,
     vault: Path | None = None,
@@ -216,6 +333,9 @@ def collect_health(
     ]
     job_alerts = list(jobs_info.get("alerts") or [])
     stale_jobs, dropped_entry_jobs = _contract_job_checks(jobs_dict)
+    planes_info, planes_err = _collect_planes_health(root, vault)
+    seal_info, seal_err = _collect_seal_health(root, vault)
+    gc_info, gc_err = _collect_gc_health(root, vault)
 
     backup_configured = backup_config_path(root).is_file()
     backup_raw = load_backup_status(root)
@@ -344,6 +464,35 @@ def collect_health(
             ig_warned = True
         elif integrity_info.get("error") and not ig_warned:
             warnings.append(f"01-memory integrity error: {integrity_info['error']}")
+    if planes_err:
+        warnings.append(planes_err)
+    if seal_info.get("configured") and seal_info.get("configured_mode") != "off":
+        if seal_err:
+            warnings.append(seal_err)
+        else:
+            if seal_info["unsupported_fs"]:
+                reason = seal_info["unsupported_reason"] or "filesystem does not support OS sealing"
+                warnings.append(f"OS seal unsupported on filesystem: {reason}")
+            if int(seal_info.get("unsealed_outside_grace") or 0) > 0:
+                warnings.append(
+                    f"OS seal: {seal_info['unsealed_outside_grace']} immutable file(s) unsealed outside grace window"
+                )
+    if gc_err:
+        warnings.append(gc_err)
+    else:
+        if gc_info["oversized_logs"]:
+            warnings.append(
+                f"GC: {len(gc_info['oversized_logs'])} oversized log file(s) exceed rotation threshold"
+            )
+        # quota-ok: 5 MiB cursor size alert threshold matching GCConfig.log_max_bytes
+        if int(gc_info.get("cursor_bytes") or 0) > 5 * 1024 * 1024:
+            warnings.append(
+                f"GC: capture_cursor.json size ({gc_info['cursor_bytes']} bytes) exceeds 5 MiB"
+            )
+        if gc_info["idle_dirs_over_threshold"]:
+            warnings.append(
+                f"GC: {len(gc_info['idle_dirs_over_threshold'])} idle .runtime directory(ies) exceed threshold"
+            )
 
     status = "ok"
     if (
@@ -412,6 +561,9 @@ def collect_health(
         },
         "backup": backup_info,
         "integrity": integrity_info,
+        "planes": planes_info,
+        "seal": seal_info,
+        "gc": gc_info,
         "recall_audit": A.summarize_access(root, hours=24, recent_limit=max(0, int(recent_reads))),
         "warnings": warnings,
     }
@@ -481,6 +633,33 @@ def _format_text(rep: dict[str, Any]) -> str:
             f"  integrity : seq={seq_str} files={int(ig.get('files_tracked') or 0)} "
             f"appended={int(ig.get('appended_count') or 0)} new={int(ig.get('new_count') or 0)} "
             f"tampered={tampered_total} deleted={int(ig.get('deleted_count') or 0)} chain={chain_label}"
+        )
+    pl = rep.get("planes") or {}
+    if pl:
+        lines.append(
+            f"  planes  : overrides={str(bool(pl.get('overrides_configured'))).lower()} "
+            f"immutable={len(pl.get('immutable') or [])} "
+            f"curated={len(pl.get('curated') or [])} "
+            f"ephemeral={len(pl.get('ephemeral') or [])}"
+        )
+    sl = rep.get("seal") or {}
+    if sl:
+        lines.append(
+            f"  seal    : configured={str(bool(sl.get('configured'))).lower()} "
+            f"mode={sl.get('configured_mode') or 'off'} effective={sl.get('effective_level') or 'off'} "
+            f"files={int(sl.get('immutable_files') or 0)} ro={int(sl.get('sealed_readonly') or 0)} "
+            f"append={int(sl.get('sealed_append') or 0)} unsealed={int(sl.get('unsealed') or 0)}"
+        )
+    gc = rep.get("gc") or {}
+    if gc:
+        avail_prefix = "available=false " if gc.get("available") is False else ""
+        lines.append(
+            f"  gc      : {avail_prefix}runtime_bytes={int(gc.get('runtime_bytes') or 0)} "
+            f"cursor_bytes={int(gc.get('cursor_bytes') or 0)} "
+            f"oversized_logs={len(gc.get('oversized_logs') or [])} "
+            f"idle_dirs={len(gc.get('idle_dirs_over_threshold') or [])} "
+            f"reclaimable_tmp={int(gc.get('temp_items_reclaimable') or 0)} "
+            f"checklist={int(gc.get('checklist_count') or 0)}"
         )
     ra = rep.get("recall_audit") or {}
     if ra.get("exists") and (ra.get("total_in_window") or ra.get("total_lines_scanned")):

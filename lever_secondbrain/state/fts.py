@@ -21,6 +21,7 @@ from lever_secondbrain.capture.noise import is_injected_user_noise
 from lever_secondbrain.query import reader
 from lever_secondbrain.runtime.filelock import lock_file, unlock_file
 from lever_secondbrain.runtime.paths import memory_dir, repo_root_of
+from lever_secondbrain.runtime.planes import is_entry_suppressed, load_suppressed_entries
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 
 STATE_REL = Path(".runtime") / "state" / "fts5.sqlite"
@@ -120,8 +121,10 @@ def _connect(db: Path, *, ensure_schema: bool = True, journal_mode: str = "WAL")
 def _connect_readonly(db: Path) -> sqlite3.Connection:
     """Open an existing FTS5 database strictly read-only, falling back to immutable=1 on 0555 dirs."""
     base_uri = db.resolve().as_uri()
+    has_wal = (db.parent / f"{db.name}-wal").exists()
+    suffixes = ("?mode=ro", "?mode=ro&immutable=1") if has_wal else ("?mode=ro&immutable=1", "?mode=ro")
     last_exc: sqlite3.Error | None = None
-    for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
+    for suffix in suffixes:
         conn: sqlite3.Connection | None = None
         try:
             conn = sqlite3.connect(f"{base_uri}{suffix}", uri=True, timeout=30.0)
@@ -456,6 +459,7 @@ def _adjacent_context(
     root: Path,
     redact_output: bool,
     file_cache: dict[str, list[reader.MemoryHit]],
+    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
 ) -> dict[str, list[dict]]:
     if window <= 0:
         return {"before": [], "after": []}
@@ -472,7 +476,7 @@ def _adjacent_context(
                 if is_protected_path(target, mdir) or not target.is_file():
                     file_cache[rel_path] = []
                 else:
-                    parsed = reader._parse_file(target, mdir)
+                    parsed = reader._parse_file(target, mdir, suppressed=suppressed)
                     file_cache[rel_path] = [
                         h
                         for h in parsed
@@ -480,6 +484,7 @@ def _adjacent_context(
                             has_stop_marker(h.content)
                             or has_stop_marker(_strip_meta(h.content))
                             or (h.role == "user" and is_injected_user_noise(_strip_meta(h.content)))
+                            or (suppressed is not None and is_entry_suppressed(h.entry_id, h.coordinate, suppressed))
                         )
                     ]
             except (OSError, ValueError):
@@ -637,11 +642,16 @@ def search(
             conn.close()
 
     mdir = memory_dir(root, vault)
+    suppressed = load_suppressed_entries(root)
     fm_stop_cache: dict[str, bool] = {}
 
     def _row_allowed(row: sqlite3.Row) -> bool:
         path_val = str(row["path"] or "")
         body_val = str(row["content"] or "")
+        eid_val = str(row["entry_id"] or "")
+        coord_val = str(row["coordinate"] or "")
+        if is_entry_suppressed(eid_val, coord_val, suppressed):
+            return False
         if path_val and is_protected_path(Path(path_val), mdir):
             return False
         if path_val and _file_frontmatter_has_stop_marker(path_val, mdir, fm_stop_cache):
@@ -721,6 +731,7 @@ def search(
                 root=root,
                 redact_output=redact_output,
                 file_cache=file_cache,
+                suppressed=suppressed,
             )
         hits.append(item)
 

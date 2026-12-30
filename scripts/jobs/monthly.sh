@@ -22,13 +22,16 @@ fi
 LOG_DIR="${SB_LOG_DIR:-.runtime/logs}"
 LOG_FILE="${LOG_DIR}/scheduled_monthly.log"
 MAX_BYTES="${SB_LOG_MAX_BYTES:-5242880}"
+KEEP="${SB_LOG_ROTATIONS:-3}"
+if ! [ "${KEEP}" -ge 1 ] 2>/dev/null; then
+  KEEP=3
+fi
 mkdir -p "${LOG_DIR}"
 
 if [ -f "${LOG_FILE}" ]; then
-  CUR_BYTES="$(wc -c < "${LOG_FILE}" | tr -d ' ')"
-  if [ -n "${CUR_BYTES}" ] && [ "${CUR_BYTES}" -ge "${MAX_BYTES}" ]; then
-    mv -f "${LOG_FILE}" "${LOG_FILE}.1"
-  fi
+  "${PYTHON_BIN}" -m lever_secondbrain.runtime.gc --root "${REPO_ROOT}" rotate-logs \
+    --file "${LOG_FILE}" --max-bytes "${MAX_BYTES}" --keep "${KEEP}" --apply >/dev/null \
+    || echo "WARNING: log rotation failed for ${LOG_FILE}" >&2
 fi
 
 OVERALL=0

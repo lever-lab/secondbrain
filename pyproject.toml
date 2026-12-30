@@ -69,6 +69,8 @@ lever_secondbrain = ["paths.toml"]
   "diy/*",
   "relay/*",
   "launchd/*",
+  "hardening/*",
+  "hardening/*/*",
   "examples/*",
   "ci/*",
 ]

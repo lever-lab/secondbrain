@@ -14,6 +14,8 @@
   2. **Strict language routing & standard root meta-docs:** All body links inside English docs MUST point to English primary docs (never route English readers into `docs/zh-CN/`; only the top-line language toggle and explicit Chinese-toggle column in `docs/README.md` are exempt); all body links inside Chinese docs point to Chinese editions. Standard repository meta-docs (`CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`) remain English-default.
   3. **Automated gate:** `lever_secondbrain/tests/check_boundaries.py` enforces 1:1 filename symmetry (0 orphans across root, `docs/`, and `docs/archive/`), mandatory language-toggle headers, and zero stray `zh-CN/` body links in English docs. Keep both editions in sync whenever a milestone ships.
 - `vault/` and `.runtime/` are local-only and gitignored. Never commit them or copy private data into tracked paths.
+- **Microkernel `PlanePolicy` & Zero Hardcoding (`ADR-13`):** Engine modules MUST resolve storage membership dynamically via `lever_secondbrain.runtime.planes.PlanePolicy` (`immutable`, `curated`, `ephemeral`) and `paths.py`; never hardcode concrete business or localized directory ownership.
+- **Single Clean Code Stream (`ADR-12`):** Maintain one unified open-source code stream with zero private forks; personal overrides (`.runtime/*.toml`), `vault/`, and host schedulers stay strictly local and gitignored.
 
 ## 2. Memory Layer & High-Fidelity Retrieval
 

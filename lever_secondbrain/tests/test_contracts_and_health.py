@@ -7,15 +7,20 @@ All fixtures are synthetic and fully anonymized.
 from __future__ import annotations
 
 import ast
+import builtins
 import datetime as dt
 import importlib
 import json
+import os
 import re
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from lever_secondbrain import cli as CLI
 from lever_secondbrain.runtime import contracts as C
 from lever_secondbrain.runtime import health as H
 
@@ -102,6 +107,13 @@ class ContractRegistryDriftTests(unittest.TestCase):
 
         self.assertEqual(C.CAPTURE_SOURCE_KINDS, adapter_base.SOURCE_KINDS)
 
+    def test_cli_dispatcher_registers_planes_seal_and_gc(self) -> None:
+        for cmd in ("planes", "seal", "gc"):
+            self.assertIn(cmd, CLI._DISPATCH_MAP)
+        help_text = CLI._format_help()
+        for cmd in ("planes", "seal", "gc"):
+            self.assertIn(cmd, help_text)
+
 
 class HealthContractMonitoringTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -130,6 +142,274 @@ class HealthContractMonitoringTests(unittest.TestCase):
         self.assertEqual(rep["jobs"]["stale_jobs"], [])
         self.assertEqual(rep["jobs"]["dropped_entry_jobs"], [])
         self.assertEqual(rep["contracts"]["pipelines"], 6)
+        self.assertIn("planes", rep)
+        self.assertIn("seal", rep)
+        self.assertIn("gc", rep)
+        self.assertFalse(rep["planes"]["overrides_configured"])
+        self.assertIn("vault/00-principles", rep["planes"]["immutable"])
+        self.assertIn("vault/01-memory", rep["planes"]["immutable"])
+        self.assertFalse(rep["seal"]["configured"])
+        self.assertEqual(rep["seal"]["configured_mode"], "off")
+        self.assertEqual(rep["gc"]["oversized_logs"], [])
+        rendered = H._format_text(rep)
+        self.assertIn("planes  :", rendered)
+        self.assertIn("seal    :", rendered)
+        self.assertIn("gc      :", rendered)
+
+    def test_seal_configured_false_invariant_even_with_unsealed_files(self) -> None:
+        from lever_secondbrain.state import fts as F
+
+        mem_file = self.root / "vault" / "01-memory" / "dialogue" / "2020-01-01__agy.md"
+        mem_file.parent.mkdir(parents=True, exist_ok=True)
+        mem_file.write_text(
+            "---\nkind: dialogue\n---\n\n## [10:00] user · id:seal-inv-1\nhello\n",
+            encoding="utf-8",
+        )
+        F.index_memory(repo_root=self.root)
+        rep = H.collect_health(self.root)
+        self.assertFalse(rep["seal"]["configured"])
+        self.assertGreaterEqual(rep["seal"]["immutable_files"], 1)
+        self.assertGreaterEqual(rep["seal"]["unsealed"], 1)
+        self.assertEqual(rep["status"], "ok")
+        self.assertFalse(any("seal" in w.lower() for w in rep["warnings"]))
+
+    def test_seal_configured_soft_emits_warning_when_unsealed_outside_grace(self) -> None:
+        from lever_secondbrain.state import fts as F
+
+        mem_file = self.root / "vault" / "01-memory" / "dialogue" / "2020-01-01__agy.md"
+        mem_file.parent.mkdir(parents=True, exist_ok=True)
+        mem_file.write_text(
+            "---\nkind: dialogue\n---\n\n## [10:00] user · id:seal-warn-1\nhello\n",
+            encoding="utf-8",
+        )
+        F.index_memory(repo_root=self.root)
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[seal]\nmode = \"soft\"\ngrace_days = 7\n",
+            encoding="utf-8",
+        )
+        rep = H.collect_health(self.root)
+        self.assertTrue(rep["seal"]["configured"])
+        self.assertEqual(rep["seal"]["configured_mode"], "soft")
+        self.assertGreaterEqual(rep["seal"]["unsealed_outside_grace"], 1)
+        self.assertEqual(rep["status"], "attention")
+        self.assertTrue(any("OS seal" in w and "outside grace" in w for w in rep["warnings"]))
+
+    def test_gc_health_warnings_when_threshold_exceeded(self) -> None:
+        def fake_collect_gc_status(root: Path, vault: Path | None = None) -> dict:
+            return {
+                "runtime_bytes": 12_000_000,
+                "cursor_bytes": 6 * 1024 * 1024,
+                "oversized_logs": [{"path": ".runtime/logs/jobs.log", "bytes": 6_000_000}],
+                "idle_dirs_over_threshold": [{"name": "hindsight-data", "bytes": 200_000_000}],
+                "temp_items_reclaimable": 2,
+                "checklist_count": 3,
+                "cursor_compactable_entries": 4,
+            }
+
+        with mock.patch("lever_secondbrain.runtime.gc.collect_gc_status", side_effect=fake_collect_gc_status):
+            rep = H.collect_health(self.root)
+
+        self.assertEqual(rep["status"], "attention")
+        self.assertEqual(rep["gc"]["cursor_bytes"], 6 * 1024 * 1024)
+        self.assertEqual(len(rep["gc"]["oversized_logs"]), 1)
+        self.assertEqual(len(rep["gc"]["idle_dirs_over_threshold"]), 1)
+        self.assertEqual(rep["gc"]["temp_items_reclaimable"], 2)
+        self.assertEqual(rep["gc"]["checklist_count"], 3)
+        self.assertTrue(any("oversized log" in w for w in rep["warnings"]))
+        self.assertTrue(any("capture_cursor.json" in w for w in rep["warnings"]))
+        self.assertTrue(any("idle .runtime" in w for w in rep["warnings"]))
+
+    def test_gc_real_module_health_integration(self) -> None:
+        logs_dir = self.root / ".runtime" / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        (logs_dir / "jobs.log").write_text("x" * 128, encoding="utf-8")
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[seal]\nmode = \"off\"\n\n[gc]\nlog_max_bytes = 64\n",
+            encoding="utf-8",
+        )
+        (self.root / ".runtime" / "capture_cursor.json").write_text(
+            json.dumps({
+                "version": 1,
+                "files": {
+                    "agy|/tmp/sample.jsonl": {
+                        "mtime_ns": 1000,
+                        "size": 10,
+                        "last_run_at": "2026-12-30T10:00:00+08:00",
+                        "byte_offset": 10,
+                        "meta": {"last_user_content": "legacy raw text"},
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        rep = H.collect_health(self.root)
+        self.assertEqual(rep["status"], "attention")
+        self.assertTrue(rep["gc"]["available"])
+        self.assertGreater(rep["gc"]["runtime_bytes"], 0)
+        self.assertEqual(len(rep["gc"]["oversized_logs"]), 1)
+        self.assertEqual(rep["gc"]["oversized_logs"][0]["name"], "jobs.log")
+        self.assertEqual(rep["gc"]["cursor_compactable_entries"], 1)
+        self.assertTrue(any("oversized log" in w for w in rep["warnings"]))
+
+    def test_gc_import_error_reports_unavailable_and_attention(self) -> None:
+        import lever_secondbrain.runtime as runtime_pkg
+
+        had_attr = hasattr(runtime_pkg, "gc")
+        orig_attr = getattr(runtime_pkg, "gc", None)
+        if had_attr:
+            delattr(runtime_pkg, "gc")
+        try:
+            with mock.patch.dict(sys.modules, {"lever_secondbrain.runtime.gc": None}):
+                rep = H.collect_health(self.root)
+        finally:
+            if had_attr:
+                setattr(runtime_pkg, "gc", orig_attr)
+
+        self.assertEqual(rep["status"], "attention")
+        self.assertIs(rep["gc"]["available"], False)
+        self.assertIn("error", rep["gc"])
+        self.assertTrue(rep["gc"]["error"])
+        self.assertTrue(any("gc health unavailable" in w for w in rep["warnings"]))
+        self.assertIn("available=false", H._format_text(rep))
+
+    def test_gc_runtime_error_reports_unavailable_and_attention(self) -> None:
+        with mock.patch(
+            "lever_secondbrain.runtime.gc.collect_gc_status",
+            side_effect=OSError("mock gc io failure"),
+        ):
+            rep = H.collect_health(self.root)
+
+        self.assertEqual(rep["status"], "attention")
+        self.assertIs(rep["gc"]["available"], False)
+        self.assertIn("mock gc io failure", rep["gc"]["error"])
+        self.assertTrue(any("gc status check error: mock gc io failure" in w for w in rep["warnings"]))
+
+    def test_gc_oserror_on_import_reports_unavailable_and_attention(self) -> None:
+        import lever_secondbrain.runtime as runtime_pkg
+
+        had_attr = hasattr(runtime_pkg, "gc")
+        orig_attr = getattr(runtime_pkg, "gc", None)
+        orig_import = builtins.__import__
+        if had_attr:
+            delattr(runtime_pkg, "gc")
+
+        def failing_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "lever_secondbrain.runtime" and fromlist and "gc" in fromlist:
+                raise OSError("permission denied reading gc.py")
+            if name == "lever_secondbrain.runtime.gc":
+                raise OSError("permission denied reading gc.py")
+            return orig_import(name, globals, locals, fromlist, level)
+
+        try:
+            with mock.patch.dict(sys.modules), mock.patch("builtins.__import__", side_effect=failing_import):
+                sys.modules.pop("lever_secondbrain.runtime.gc", None)
+                rep = H.collect_health(self.root)
+        finally:
+            if had_attr:
+                setattr(runtime_pkg, "gc", orig_attr)
+
+        self.assertEqual(rep["status"], "attention")
+        self.assertIs(rep["gc"]["available"], False)
+        self.assertIn("permission denied reading gc.py", rep["gc"]["error"])
+        self.assertTrue(any("gc status check error: permission denied reading gc.py" in w for w in rep["warnings"]))
+
+    def test_gc_import_error_inside_collect_gc_status_reports_unavailable(self) -> None:
+        with mock.patch(
+            "lever_secondbrain.runtime.gc.collect_gc_status",
+            side_effect=ImportError("missing transitive dep"),
+        ):
+            rep = H.collect_health(self.root)
+
+        self.assertEqual(rep["status"], "attention")
+        self.assertIs(rep["gc"]["available"], False)
+        self.assertIn("missing transitive dep", rep["gc"]["error"])
+        self.assertTrue(any("gc health unavailable: missing transitive dep" in w for w in rep["warnings"]))
+
+    def test_unconfigured_seal_exception_preserves_error_without_warning(self) -> None:
+        with mock.patch(
+            "lever_secondbrain.runtime.seal.seal_status",
+            side_effect=OSError("mock seal io error"),
+        ):
+            rep_unconfigured = H.collect_health(self.root)
+
+        self.assertEqual(rep_unconfigured["status"], "ok")
+        self.assertIs(rep_unconfigured["seal"]["configured"], False)
+        self.assertEqual(rep_unconfigured["seal"]["configured_mode"], "off")
+        self.assertEqual(rep_unconfigured["seal"]["error"], "mock seal io error")
+        self.assertFalse(any("seal" in w.lower() for w in rep_unconfigured["warnings"]))
+
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[seal]\nmode = \"soft\"\ngrace_days = 7\n",
+            encoding="utf-8",
+        )
+        with mock.patch(
+            "lever_secondbrain.runtime.seal.seal_status",
+            side_effect=OSError("mock seal io error"),
+        ):
+            rep_configured = H.collect_health(self.root)
+
+        self.assertEqual(rep_configured["status"], "attention")
+        self.assertIs(rep_configured["seal"]["configured"], True)
+        self.assertEqual(rep_configured["seal"]["configured_mode"], "soft")
+        self.assertEqual(rep_configured["seal"]["error"], "mock seal io error")
+        self.assertTrue(any("seal status check error: mock seal io error" in w for w in rep_configured["warnings"]))
+
+    def test_readonly_0555_repo_and_vault_collect_health_all_new_sections(self) -> None:
+        from lever_secondbrain.runtime import audit as A
+        from lever_secondbrain.state import fts as F
+
+        pfile = self.root / "vault" / "00-principles" / "00-personal-principles.md"
+        pfile.parent.mkdir(parents=True, exist_ok=True)
+        pfile.write_text("# Principles\n", encoding="utf-8")
+
+        mfile = self.root / "vault" / "01-memory" / "dialogue" / "2026-12-30__agy.md"
+        mfile.parent.mkdir(parents=True, exist_ok=True)
+        mfile.write_text(
+            "---\nkind: dialogue\n---\n\n## [10:00] user · id:ro-1\nreadonly check\n",
+            encoding="utf-8",
+        )
+        F.index_memory(repo_root=self.root)
+        logs_dir = self.root / ".runtime" / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        (logs_dir / "jobs.log").write_text("ok\n", encoding="utf-8")
+
+        before_paths = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
+        all_dirs: list[Path] = []
+        all_files: list[Path] = []
+        for dirpath, _, filenames in os.walk(self.root):
+            all_dirs.append(Path(dirpath))
+            for fn in filenames:
+                all_files.append(Path(dirpath) / fn)
+
+        for fp in all_files:
+            os.chmod(fp, 0o444)
+        for dp in sorted(all_dirs, key=lambda p: len(p.parts), reverse=True):
+            os.chmod(dp, 0o555)
+        try:
+            rep = H.collect_health(self.root)
+        finally:
+            for dp in sorted(all_dirs, key=lambda p: len(p.parts)):
+                try:
+                    os.chmod(dp, 0o755)
+                except OSError:
+                    pass
+            for fp in all_files:
+                try:
+                    os.chmod(fp, 0o644)
+                except OSError:
+                    pass
+
+        after_paths = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
+        self.assertEqual(after_paths, before_paths)
+        self.assertFalse(A.audit_log_path(self.root).exists())
+        self.assertEqual(rep["status"], "ok")
+        self.assertIn("vault/00-principles", rep["planes"]["immutable"])
+        self.assertIn("vault/01-memory", rep["planes"]["immutable"])
+        self.assertFalse(rep["seal"]["configured"])
+        self.assertGreaterEqual(rep["seal"]["immutable_files"], 2)
+        self.assertTrue(rep["gc"]["available"])
+        self.assertGreater(rep["gc"]["runtime_bytes"], 0)
 
     def test_stale_primary_alias_triggers_degraded(self) -> None:
         self._write_jobs({

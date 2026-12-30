@@ -7,7 +7,7 @@
                                             [--stream S] [--context N] [--limit-per-layer N]
                                             [--memory-limit N] [--mode auto|fts|hindsight|hybrid] [--json]
   python3 -m lever_secondbrain.recall.cli preflight TARGET [--limit N] [--json]
-  python3 -m lever_secondbrain.recall.cli trace --mode session|range|date|get|timeline [...] [--json]
+  python3 -m lever_secondbrain.recall.cli trace --mode session|range|date|daily|get|timeline [...] [--json]
   python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
   python3 -m lever_secondbrain.recall.cli index [--reset] [--dry-run] [--status] [--json]
 """
@@ -123,12 +123,24 @@ def main(argv: list[str] | None = None) -> int:
     p_trace.add_argument("--source", default=None, help="Source filter (date/range)")
     p_trace.add_argument("--role", default=None, help="Role filter (session/date/range)")
     p_trace.add_argument("--stream", default=None, help="Stream filter (session/date/range)")
-    p_trace.add_argument("--group-by-session", action="store_true", help="Group range hits by session")
+    p_trace.add_argument("--group-by-session", action="store_true", help="Group range or date hits by session")
+    p_trace.add_argument(
+        "--no-delta",
+        dest="include_delta",
+        action="store_false",
+        default=True,
+        help="For mode='daily', omit post-cutoff delta entries",
+    )
     p_trace.add_argument("--coordinate", default=None, help="Exact coordinate '<rel_path>#<entry_id>' (get)")
     p_trace.add_argument("--domain", action="append", default=[], help="Domain tag filter (timeline)")
     p_trace.add_argument("--level", choices=("major", "normal", "all"), default="all", help="Timeline level")
     p_trace.add_argument("--with-metrics", action="store_true", help="Overlay record metrics (timeline)")
-    p_trace.add_argument("--limit", type=int, default=None, help="Optional result cap (range defaults to 50)")
+    p_trace.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Optional result cap (range/date/daily default to 50, max 500)",
+    )
 
     p_mf = sub.add_parser("manifest", help="Dynamic read-only capability manifest")
     _add_common_flags(p_mf, is_sub=True)
@@ -196,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
                 role=args.role,
                 stream=args.stream,
                 group_by_session=args.group_by_session,
+                include_delta=args.include_delta,
                 coordinate=args.coordinate,
                 domain=args.domain or None,
                 level=args.level,

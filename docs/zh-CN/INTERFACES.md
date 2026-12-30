@@ -10,11 +10,11 @@
 
 | 管线 | 主 CLI | 子命令 | 补充 CLI | 技能 | 执行模式 |
 | --- | --- | --- | --- | --- | --- |
-| `store` | `lever_secondbrain.state.cli` | `index`、`search`、`query`、`sync-hindsight`、`recall`、`status`、`pref`、`live-notes` | `lever_secondbrain.views.cli`（`build`、`timeline`、`rollup-milestones`）、`lever_secondbrain.assets.cli`（`mounts`、`register`、`list`、`search`、`resolve`、`promote`、`retire`、`pin`、`unpin`、`check`、`gc-plan`）、`lever_secondbrain.media.cli`（`resolve`、`list`、`check`） | `skills/secondbrain/SKILL.md` | `deterministic`、`api` |
+| `store` | `lever_secondbrain.state.cli` | `index`、`search`、`query`、`sync-hindsight`、`recall`、`status`、`pref`、`live-notes` | `lever_secondbrain.views.cli`（`build`、`timeline`、`rollup-milestones`、`promote`、`init-curated-git`）、`lever_secondbrain.assets.cli`（`mounts`、`register`、`list`、`search`、`resolve`、`promote`、`retire`、`pin`、`unpin`、`check`、`gc-plan`）、`lever_secondbrain.media.cli`（`resolve`、`list`、`check`）、`lever_secondbrain.runtime.gc`（`run`、`status`、`checklist`、`rotate-logs`） | `skills/secondbrain/SKILL.md` | `deterministic`、`api` |
 | `capture` | `lever_secondbrain.capture.cli` | `list`、`run`、`tick`、`discover`、`append`、`ingest-jsonl`、`check-adapter` | `lever_secondbrain.capture.sync`（`emit`、`ingest`、`flush`） | `skills/secondbrain-memory/SKILL.md` | `deterministic` |
 | `query` | `lever_secondbrain.query.cli` | `date`、`range`、`search`、`get`、`session`、`sessions` | `lever_secondbrain.recall.cli`（`brief`、`recall`、`preflight`、`trace`、`manifest`、`index`）、`lever_secondbrain.mcp.server`（stdio MCP） | `skills/secondbrain-memory/SKILL.md` | `deterministic` |
 | `cognition` | `lever_secondbrain.knowledge.cli` | `init`、`capture`、`capture-scan`、`extract`、`prepare`、`apply`、`remove`、`consolidate`、`confirm`、`supersede`、`feedback`、`unexclude`、`pin`、`unpin`、`list`、`brief`、`status` | — | `skills/cognition-extract/SKILL.md` | `deterministic`、`api`、`agent-hosted` |
-| `safeguards` | `lever_secondbrain.safeguards.cli` | `init`、`record`、`close`、`checklist-add`、`checklist-remove`、`audit`、`daily-review`、`monthly-audit`、`promote-scan`、`integrity`、`status` | — | — | `deterministic`、`api` |
+| `safeguards` | `lever_secondbrain.safeguards.cli` | `init`、`record`、`close`、`checklist-add`、`checklist-remove`、`audit`、`daily-review`、`monthly-audit`、`promote-scan`、`integrity`、`status` | `lever_secondbrain.runtime.planes`（`status`、`classify`、`suppress`）、`lever_secondbrain.runtime.seal`（`status`、`seal`、`unseal`、`extract-out`、`redact`） | — | `deterministic`、`api` |
 | `backup` | `lever_secondbrain.backup.cli` | `run`、`snapshot`、`sync`、`verify`、`status` | — | — | `deterministic` |
 
 ## 核心记忆流与源驱动协议
@@ -68,9 +68,9 @@ python3 -m lever_secondbrain.recall.cli recall [QUERY] [--alt-query Q ...] [--la
     [--stream S] [--context N] [--limit-per-layer N] [--memory-limit N] \
     [--mode auto|fts|hindsight|hybrid] [--vault PATH] [--json]
 python3 -m lever_secondbrain.recall.cli preflight TARGET [--limit N] [--vault PATH] [--json]
-python3 -m lever_secondbrain.recall.cli trace --mode session|range|date|get|timeline \
+python3 -m lever_secondbrain.recall.cli trace --mode session|range|date|daily|get|timeline \
     [--session-id ID] [--from T1] [--to T2] [--date YYYY-MM-DD] [--year YYYY] \
-    [--source SRC] [--role ROLES] [--stream S] [--group-by-session] \
+    [--source SRC] [--role ROLES] [--stream S] [--group-by-session] [--no-delta] \
     [--coordinate COORD] [--domain TAG ...] [--level major|normal|all] [--with-metrics] [--limit N] [--vault PATH] [--json]
 python3 -m lever_secondbrain.recall.cli manifest [--text|--json] [--vault PATH]
 python3 -m lever_secondbrain.recall.cli index [--reset] [--dry-run] [--status] [--vault PATH] [--json]
@@ -81,7 +81,9 @@ python3 -m lever_secondbrain.recall.cli index [--reset] [--dry-run] [--status] [
 - `recall`：严格分栏返回 `sections`（`principles`、`cognition`、`hypotheses`、`safeguards`、`knowledge_and_assets`、`timeline`、`leverage`、`live_notes`、`memory_evidence`），空栏自动省略；`cognition` 内按 `verified > confirmed > pinned 加权 > auto > needs_review` 排序并硬排除 `superseded` 页、已退役/已替代资产及 `_archived/` 归档备忘录；`fts5.sqlite` 缺失时优雅返回 `memory_status = "memory_index_missing"` 而不阻断上层召回。支持全可选 `01-记忆层` 过滤参数（`role`、`source`、`date_from`/`--from-date`、`date_to`/`--to-date`、`stream`、`context` 范围 `0..3` 附脱敏 `{before, after}`）与批量同义关键词变体（`queries`/`--alt-query`，上限 `MAX_RECALL_QUERIES = 6` 组唯一非空变体，服务端本地合并去重，严格维持 `_layer_sort_key` 权威序与底层 `coordinate` 最优 `(exact_priority, score)`）。未指定 `role` 时，`lever_secondbrain/state/fts.py` 在 `exact` 与 `relaxed_2gram` 两阶段均执行「人类原声保护池（`user`/`note`）+ 全局混合池」双池初筛，防止 AI 长回复在加权前饿死短 `user` 原话。
 - `preflight`：行动前避坑检查，返回 `checklist_hits`、`ledger_hits`、`principle_hits` 与 `total_hits`。
 <!-- quota-ok: physical MCP/HTTP tool-response payload safety cap preventing client truncation loops -->
-- `trace`：统一精确回溯路由，转发至 `lever_secondbrain.query.reader` 与 `lever_secondbrain.views.timeline`，完整保留原文 `coordinate`。支持可选 `--limit` / `limit`（`mode="range"` 默认返回 `DEFAULT_RANGE_TRACE_LIMIT = 50` 条、硬顶 `MAX_RANGE_TRACE_LIMIT = 500` 条，防止大跨度时间窗撑爆客户端响应引发重复请求；触发截断时附带 `total_matched`、`truncated: true`、不含正文体的紧凑 `session_summary` 与缩小范围提示 `hint`，并在审计记录中标注 `fallback="truncated"`）。
+- `trace`：统一精确回溯路由，转发至 `lever_secondbrain.query.reader` 与 `lever_secondbrain.views.timeline`，完整保留原文 `coordinate` 并全链过滤已逻辑撤回条目（`capture_suppressed_ids.txt`）。支持可选 `--limit` / `limit`：
+  - `mode="range"` 与 `mode="date"` 默认上限 `50` 条（`DEFAULT_RANGE_TRACE_LIMIT = 50`、`DEFAULT_DATE_TRACE_LIMIT = 50`）、硬顶 `500` 条（`MAX_RANGE_TRACE_LIMIT = 500`、`MAX_DATE_TRACE_LIMIT = 500`），支持 `group_by_session`（`grouped: True/False`），超限时返回 `total_matched`、`truncated: true`、不含正文体的紧凑 `session_summary` 与缩小范围提示 `hint`（`recall_audit.jsonl` 标注 `fallback="truncated"`）。
+  - `mode="daily"` 自动解析每日事记（兼容本地化目录、`is_protected_path` 与 `has_stop_marker`）并附带 `cutoff` 之后的新增 `01-记忆层` 增量（`include_delta=True` / `--no-delta` 可关闭）：摘要缺失时自动返回 `status="live_fallback"`（`fallback="daily_digest_missing"`、有界 `entries` + `session_summary`）；`cutoff < "23:55"` 或存在增量时返回 `status="partial_with_delta"`；覆盖全天时返回 `status="complete"`。
 - `manifest`：纯只读动态能力目录（`streams`、`spaces`、`indexes`、`one_liner`），绝不泄露私有路径或凭据。
 - `index`：在 `.runtime/locks/upper_fts.lock` 下原子重建 `.runtime/state/upper_fts.sqlite`（`chmod 0o600`），已接入 `scripts/jobs/nightly.sh`（`upper-index`）并在 `lever_secondbrain.runtime.health` 中提供纯只读 `upper_index` 摘要。
 
@@ -102,7 +104,7 @@ python3 -m lever_secondbrain.recall.cli index [--reset] [--dry-run] [--status] [
   - 每次 `tools/call` 仅向 `.runtime/logs/recall_audit.jsonl` 追加 1 条无隐私 `module="mcp"` 元数据记录（底层 `service.py` 传入 `record_audit=False` 避免重复记账）。
 - **远端语义召回、快通道与无状态 MCP Streamable HTTP API（`lever_secondbrain.query.server`）**：
   - 100% 向后兼容既有端点（`/health`、`/v1/query`、`/v1/session/<id>`、`/v1/sessions`、`/v1/entry`、`POST /v1/ingest`），并在同一主库进程中零重复业务逻辑同时提供 5 个 REST 语义端点与原生无状态 **MCP Streamable HTTP（`POST /mcp`）**：
-    - 只读 REST 端点（强制 `read_token` Bearer 鉴权，未鉴权或误用 `ingest_token` 返回 `401`；包括 `GET /health` 在内的全部路由均以 `403 forbidden_origin` + `Cache-Control: no-store` 拦截任意 `Origin` 头）：`GET /v1/brief?domain=&topic=&format=text|json`、`GET /v1/recall?q=&queries=&layers=&domain=&role=&source=&date_from=&date_to=&stream=&context=&limit_per_layer=&memory_limit=&mode=`（支持重复 `q`/`queries`，非法日期、越界 `context` 或超过 `MAX_RECALL_QUERIES = 6` 返回 `400`；服务端硬顶 `limit_per_layer <= MAX_RECALL_LIMIT_PER_LAYER = 50`、`memory_limit <= MAX_RECALL_MEMORY_LIMIT = 100`）、`GET /v1/preflight?target=&limit=`（硬顶 `limit <= MAX_PREFLIGHT_LIMIT = 50`）、`GET /v1/trace?mode=&session_id=&start=&end=&date=&coordinate=&level=&limit=&source=&stream=`（同时透传 `role`、`group_by_session`、`date_from`、`date_to`、`year`、`domain`、`with_metrics`）及 `GET /v1/query`（硬顶 `limit <= MAX_QUERY_LIMIT = 500`）。
+    - 只读 REST 端点（强制 `read_token` Bearer 鉴权，未鉴权或误用 `ingest_token` 返回 `401`；包括 `GET /health` 在内的全部路由均以 `403 forbidden_origin` + `Cache-Control: no-store` 拦截任意 `Origin` 头）：`GET /v1/brief?domain=&topic=&format=text|json`、`GET /v1/recall?q=&queries=&layers=&domain=&role=&source=&date_from=&date_to=&stream=&context=&limit_per_layer=&memory_limit=&mode=`（支持重复 `q`/`queries`，非法日期、越界 `context` 或超过 `MAX_RECALL_QUERIES = 6` 返回 `400`；服务端硬顶 `limit_per_layer <= MAX_RECALL_LIMIT_PER_LAYER = 50`、`memory_limit <= MAX_RECALL_MEMORY_LIMIT = 100`）、`GET /v1/preflight?target=&limit=`（硬顶 `limit <= MAX_PREFLIGHT_LIMIT = 50`）、`GET /v1/trace?mode=&session_id=&start=&end=&date=&coordinate=&level=&limit=&source=&stream=`（同时透传 `role`、`group_by_session`、`include_delta`、`date_from`、`date_to`、`year`、`domain`、`with_metrics`）及 `GET /v1/query`（硬顶 `limit <= MAX_QUERY_LIMIT = 500`）。
     - 受控快通道 REST 写端点（`--enable-ingest` 未开启一律返回 `405 read_only`；强制独立 `ingest_token`，用 `read_token` 返回 `401`；请求体上限 `MAX_CAPTURE_BYTES = 256 * 1024`，超限返回 `413`）：`POST /v1/capture` 严格只允许 `kind="thought"`（`text`/`coordinate`、`tags`、`source`、`dry_run`）或 `kind="pref"`（`key`、`value`、`note`、`source`、`dry_run`）。
     - **无状态 MCP Streamable HTTP（`POST /mcp`）**：路由位于 `if not enable_ingest:` 之前，默认只读主库即可提供 4 个只读 MCP 工具并拦截 `sb_capture`。直接委托 `SecondBrainMCPServer(..., audit_module="mcp_http", allow_capture=..., relativize_paths=True)`：
       - **Origin 与双令牌守卫**：带非空 `Origin` 头一律返回 `403 {"error": "forbidden_origin"}`（防 DNS Rebinding）；强校验 `Authorization: Bearer <read_token>`（缺/错/误用 `ingest_token` 返回 `401`）；仅当主库开启 `--enable-ingest` 且请求头 `X-SecondBrain-Ingest-Token` 经 `hmac.compare_digest` 匹配 `ingest_token`（或 loopback `--allow-unauthenticated` 无令牌）时才置 `allow_capture=True`，否则 `sb_capture` 在完成标准 `-32602` 参数校验后返回脱敏 MCP `isError: true`。
@@ -272,6 +274,31 @@ python3 scripts/release_audit.py [--with-tests] [--json]
 - **跨平台终端安全与通用模型头**：核心 CLI 统一调用 `lever_secondbrain.runtime.stdio.ensure_utf8_stdio()` 防止 Windows GBK 控制台编码异常；外置模型自定义请求头统一收口为 `SB_MODEL_DEFAULT_HEADERS` / `SB_MODEL_QUALITY_HEADERS` JSON 字典（支持 `{uuid}` 占位替换），彻底清除个人服务商特判；`lever_secondbrain.query.server` 在启用 `--allow-unauthenticated` 或非 loopback `--host` 时向 `stderr` 打印显式 `WARNING:` 安全告警。
 - **MCP 协议双版本协商与 CLI 体验护栏**：`lever_secondbrain.mcp.server`（含 `stdio` 与 Streamable HTTP `POST /mcp`）在 `initialize` 握手阶段支持 `("2025-03-26", "2024-11-05")` 双版本协商（默认 `"2025-03-26"`）；无 `crontab` 的最小化 Linux 下 `--install-scheduler --dry-run` 正常输出完整预览与安装提示（仅 `--apply` 阻断报错）；`init` / `--install-mcp` 通过 `os.path.abspath()` 规范化 `sys.executable` 去除 `..` 而不解引用虚拟环境软链接；`tick` 在 `config_missing` 时输出友好引导 `hint`。
 - **PyPI 分发、统一 `secondbrain` 总控入口与工作区根路径解析（`pyproject.toml`、`lever_secondbrain/cli.py`、`lever_secondbrain/runtime/paths.py`）**：
-  - **控制台入口（`dependencies = []`）**：统一总控 **`secondbrain`**（`lever_secondbrain.cli:main` 及 `python3 -m lever_secondbrain ...`），支持全部 23 个子命令（`init`、`health`、`capture`、`recall`、`mcp`、`query`、`query-server` [别名 `server`、`http`]、`state`、`views`、`knowledge`、`safeguards`、`integrity`、`backup`、`assets`、`media`、`models`、`jobs`、`sync`、`note`、`dialogue`、`migrate-v1`、`watch-once`、`hook`），并保留 5 个直接快捷命令：`secondbrain-init`、`secondbrain-mcp`、`secondbrain-health`、`secondbrain-capture`、`secondbrain-recall`。
+  - **控制台入口（`dependencies = []`）**：统一总控 **`secondbrain`**（`lever_secondbrain.cli:main` 及 `python3 -m lever_secondbrain ...`），支持全部 26 个子命令（`init`、`health`、`capture`、`recall`、`mcp`、`query`、`query-server` [别名 `server`、`http`]、`state`、`views`、`knowledge`、`safeguards`、`integrity`、`backup`、`assets`、`media`、`models`、`jobs`、`sync`、`note`、`dialogue`、`migrate-v1`、`watch-once`、`hook`、`planes`、`seal`、`gc`），并保留 5 个直接快捷命令：`secondbrain-init`、`secondbrain-mcp`、`secondbrain-health`、`secondbrain-capture`、`secondbrain-recall`。
   - **根目录解析优先级（`repo_root_of`）**：显式 `--root PATH` > `SECONDBRAIN_ROOT` > `SB_REPO_ROOT` > wheel/pipx/uv 安装态下的当前工作目录（`CWD`；含可编辑安装下经 `secondbrain*` 控制台入口在空外部 CWD 调用）> 源码检出根目录。
   - **`--root` 前后置一致与 UTF-8 控制台**：全部 CLI 均支持在子命令**前或后**传 `--root`（及顶层通用参数，含 `state pref`、`state live-notes`、`safeguards integrity`、`assets mounts` 等中间子解析器，以及 `jobs run TASK --root ... -- cmd`），且所有 CLI 入口统一调用 `ensure_utf8_stdio()`。
+
+## 三平面策略、OS 封存、跨平面流转与生命周期 GC（`HARDENING.md`）
+
+完整规范见 [`HARDENING.md`](HARDENING.md)。
+
+```bash
+# 三平面归属检查与双向门逻辑撤回
+python3 -m lever_secondbrain.runtime.planes status|classify|suppress ...
+
+# 渐进式 OS 封存与特权手术（默认 --dry-run）
+python3 -m lever_secondbrain.runtime.seal status
+python3 -m lever_secondbrain.runtime.seal seal [--mode off|soft|hard] [--grace-days N] [--dry-run|--apply]
+python3 -m lever_secondbrain.runtime.seal unseal --path PATH --reason TEXT [--dry-run|--apply]
+python3 -m lever_secondbrain.runtime.seal extract-out --coordinate COORD [--to-dir DIR] --reason TEXT [--dry-run|--apply]
+python3 -m lever_secondbrain.runtime.seal redact --coordinate COORD --reason TEXT [--dry-run|--apply]
+
+# 策展面晋升至不可变记忆层 & 可选 1.5 层策展 Git 初始化
+python3 -m lever_secondbrain.views.cli promote <path> [--stream writing] [--post-action keep|link|archive] [--reason TEXT] [--dry-run] [--json]
+python3 -m lever_secondbrain.views.cli init-curated-git [--dry-run] [--json]
+
+# 安全默认全局生命周期 GC、日志轮转与只读瘦身待办单
+python3 -m lever_secondbrain.runtime.gc status|run|checklist|rotate-logs [--dry-run|--apply] [--json]
+```
+
+- `lever_secondbrain.runtime.health` 以严格只读方式输出 `planes`、`seal` 与 `gc` 摘要（仅当 `.runtime/hardening.toml` 启用 `mode != "off"` 时才发封存告警，保持空白未配置新库 `status == "ok"`）。

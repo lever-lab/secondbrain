@@ -45,7 +45,12 @@ _TRAILING_RUNTIME_RE = re.compile(
     re.DOTALL,
 )
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+_SHA256_HEX_RE = re.compile(r"[0-9a-fA-F]{64}")
 DEFAULT_SETTLE_SECONDS = 180.0
+
+
+def _valid_sha256(value: Any) -> bool:
+    return isinstance(value, str) and bool(_SHA256_HEX_RE.fullmatch(value))
 
 
 def unwrap_user_request(content: str) -> str:
@@ -363,10 +368,22 @@ class AgyAdapter:
         meta = dict(prev_meta or {})
         session = _session_id_for(file)
 
+        def _strip_legacy_user_meta(src_meta: dict[str, Any]) -> dict[str, Any]:
+            cleaned = dict(src_meta)
+            raw_legacy = cleaned.pop("last_user_content", None)
+            existing_sha = cleaned.get("last_user_sha256")
+            if _valid_sha256(existing_sha):
+                cleaned["last_user_sha256"] = existing_sha.lower()
+            else:
+                cleaned.pop("last_user_sha256", None)
+                if isinstance(raw_legacy, str) and raw_legacy:
+                    cleaned["last_user_sha256"] = hashlib.sha256(raw_legacy.encode("utf-8")).hexdigest()
+            return cleaned
+
         if meta.get("is_internal_workflow"):
             result.files_scanned += 1
             result.ignored_files += 1
-            new_meta = dict(meta)
+            new_meta = _strip_legacy_user_meta(meta)
             new_meta["is_internal_workflow"] = True
             return result, _eof_offset(file, start_offset), new_meta
 
@@ -374,13 +391,13 @@ class AgyAdapter:
         if db_status == "child":
             result.files_scanned += 1
             result.ignored_files += 1
-            new_meta = dict(meta)
+            new_meta = _strip_legacy_user_meta(meta)
             new_meta["is_internal_workflow"] = True
             return result, _eof_offset(file, start_offset), new_meta
         if db_status == "hold":
             # Keep files_scanned=0 and offset unchanged so capture holds this fresh
             # unindexed transcript until DB/presence/finish resolves its origin.
-            return result, start_offset, dict(meta)
+            return result, start_offset, _strip_legacy_user_meta(meta)
         if db_status == "db_error":
             result.errors.append(f"{file.name}: agy summary DB unreadable; child filter degraded")
 
@@ -389,12 +406,24 @@ class AgyAdapter:
         rows, next_offset, next_lineno = read_jsonl_from_offset(
             file, result.errors, start_offset=start_offset, start_lineno=start_lineno
         )
-        new_meta = {
+        prev_user_sha: str | None = None
+        if start_offset > 0:
+            raw_sha = meta.get("last_user_sha256")
+            if _valid_sha256(raw_sha):
+                prev_user_sha = raw_sha.lower()
+            else:
+                legacy_text = meta.get("last_user_content")
+                if isinstance(legacy_text, str) and legacy_text:
+                    prev_user_sha = hashlib.sha256(legacy_text.encode("utf-8")).hexdigest()
+
+        new_meta: dict[str, Any] = {
             "lineno": next_lineno,
             "has_user_input": bool(meta.get("has_user_input")) if start_offset > 0 else False,
             "is_internal_workflow": bool(meta.get("is_internal_workflow")) if start_offset > 0 else False,
-            "last_user_content": meta.get("last_user_content") if start_offset > 0 else None,
         }
+        if prev_user_sha is not None:
+            new_meta["last_user_sha256"] = prev_user_sha
+
         if not rows:
             if (not new_meta["has_user_input"] or new_meta["is_internal_workflow"]) and start_offset > 0:
                 result.ignored_files += 1
@@ -420,7 +449,7 @@ class AgyAdapter:
             return result, next_offset, new_meta
 
         seen: set[str] = set()
-        last_user_content: str | None = new_meta.get("last_user_content")
+        last_user_sha256: str | None = prev_user_sha
         filtered_noise = 0
 
         for lineno, row in rows:
@@ -444,7 +473,8 @@ class AgyAdapter:
                 if is_injected_user_noise(content):
                     filtered_noise += 1
                     continue
-                if content == last_user_content:
+                content_sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                if content_sha == last_user_sha256:
                     continue
                 ts = to_local(row.get("created_at", row.get("timestamp")))
                 if ts is None:
@@ -464,7 +494,7 @@ class AgyAdapter:
                     continue
                 seen.add(entry.entry_id or "")
                 result.entries.append(entry)
-                last_user_content = content
+                last_user_sha256 = content_sha
             elif typ == "PLANNER_RESPONSE":
                 raw = row.get("content")
                 if not isinstance(raw, str) or not raw.strip():
@@ -494,9 +524,12 @@ class AgyAdapter:
                     continue
                 seen.add(entry.entry_id or "")
                 result.entries.append(entry)
-                last_user_content = None
+                last_user_sha256 = None
 
-        new_meta["last_user_content"] = last_user_content
+        if last_user_sha256 is not None:
+            new_meta["last_user_sha256"] = last_user_sha256
+        else:
+            new_meta.pop("last_user_sha256", None)
         setattr(result, "filtered_noise", filtered_noise)
         return result, next_offset, new_meta
 

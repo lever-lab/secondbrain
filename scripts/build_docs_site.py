@@ -374,7 +374,7 @@ def _render_mkdocs_yml(
             "Architecture & Specs",
             [
                 ("Architecture Blueprint", "docs/ARCHITECTURE_REDESIGN_DRAFT.md"),
-                ("Evolution & 12 ADRs", "docs/EVOLUTION_AND_ADR.md"),
+                ("Evolution & 13 ADRs", "docs/EVOLUTION_AND_ADR.md"),
                 ("Core Interface Map", "docs/INTERFACES.md"),
                 ("Governance & Dual Channels", "docs/GOVERNANCE_AND_CHANNELS.md"),
                 ("Capture Design", "docs/CAPTURE_DESIGN.md"),
@@ -390,6 +390,7 @@ def _render_mkdocs_yml(
         (
             "Security & Governance",
             [
+                ("Hardening & Lifecycle GC", "docs/HARDENING.md"),
                 ("Security & Privacy Model", "SECURITY.md"),
                 ("Contributing & Microkernel Policy", "CONTRIBUTING.md"),
                 ("Archive: Stage 2 Views", "docs/archive/VIEWS_DESIGN.md"),
@@ -408,8 +409,9 @@ def _render_mkdocs_yml(
                 ("格式规范与 DIY 指南", "docs/zh-CN/ADAPTER_AND_DIY_GUIDE.md"),
                 ("公开工程路线图", "docs/zh-CN/ROADMAP.md"),
                 ("顶层架构蓝图", "docs/zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md"),
-                ("演进脉络与 12 项 ADR", "docs/zh-CN/EVOLUTION_AND_ADR.md"),
+                ("演进脉络与 13 项 ADR", "docs/zh-CN/EVOLUTION_AND_ADR.md"),
                 ("核心接口总表", "docs/zh-CN/INTERFACES.md"),
+                ("安全封存与清理治理", "docs/zh-CN/HARDENING.md"),
                 ("治理与快慢双通道", "docs/zh-CN/GOVERNANCE_AND_CHANNELS.md"),
                 ("采集与存储设计", "docs/zh-CN/CAPTURE_DESIGN.md"),
                 ("检索层与统一读面", "docs/zh-CN/RETRIEVAL_DESIGN.md"),

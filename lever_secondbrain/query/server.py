@@ -9,7 +9,7 @@ GET  /v1/entry?path=<rel_path>&id=<entry_id>
 GET  /v1/brief?domain=&topic=&format=text|json
 GET  /v1/recall?q=&queries=&layers=&domain=&role=&source=&date_from=&date_to=&stream=&context=&limit_per_layer=&memory_limit=&mode=auto|fts|hindsight|hybrid
 GET  /v1/preflight?target=&limit=
-GET  /v1/trace?mode=&session_id=&start=&end=&date=&coordinate=&level=&limit=&source=&stream=
+GET  /v1/trace?mode=&session_id=&start=&end=&date=&include_delta=&coordinate=&level=&limit=&source=&stream=
 POST /v1/ingest   (requires --enable-ingest + distinct ingest token)
 POST /v1/capture  (requires --enable-ingest + distinct ingest token; fast-channel thought|pref only)
 POST /mcp         (stateless MCP Streamable HTTP; read_token for reads, --enable-ingest + X-SecondBrain-Ingest-Token for sb_capture)
@@ -595,6 +595,7 @@ def make_handler(
                 stream = (params.get("stream") or "").strip() or None
                 role = (params.get("role") or "").strip() or None
                 group_by_session = _bool_param(params, "group_by_session", False)
+                include_delta = _bool_param(params, "include_delta", True)
                 domain = _csv_param(qs, "domain")
                 level = (params.get("level") or "all").strip().lower()
                 if level not in _TIMELINE_LEVELS:
@@ -625,6 +626,7 @@ def make_handler(
                     role=role,
                     stream=stream,
                     group_by_session=group_by_session,
+                    include_delta=include_delta,
                     coordinate=coordinate,
                     domain=domain,
                     level=level,
@@ -658,7 +660,7 @@ def make_handler(
             self._audit(
                 cmd="trace",
                 mode=mode,
-                fallback="truncated" if data.get("truncated") else None,
+                fallback="truncated" if data.get("truncated") else data.get("fallback"),
                 hits=int(data.get("count") or 0),
                 ok=True,
                 duration_ms=_duration_ms(t0),

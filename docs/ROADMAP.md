@@ -33,19 +33,22 @@ SecondBrain follows **"minimal, coherent microkernel x open external ecosystem"*
 
 ## 3. Open Evolution Directions for `v0.2+` (Driven by Real Bottlenecks)
 
-1. **Personal Digital Asset Stream Templates (Built for a Whole Person, Not Just AI Chats):**
+1. **Next-Release Maintenance TODO — Automatic Legacy `v0.1.0` (`engine.*`) Config & Scheduler Migration:**
+   - **Problem:** After renaming the Python package from `engine` (`v0.1.0`) to `lever_secondbrain` (`v0.1.1`), previously installed `v0.1.0` host MCP entries (`-m engine.mcp.server`) and background capture schedulers (`-m engine.capture.cli`) fail to find the renamed module (`ModuleNotFoundError`), and on macOS `_is_managed_launchd_plist()` refuses to overwrite or remove the old `io.secondbrain.capture.plist` referencing `engine.capture.cli`.
+   - **Planned Fix:** Update `_is_managed_launchd_plist()` to recognize legacy `v0.1.0` plists under `io.secondbrain.capture` for safe in-place replacement, and extend `secondbrain-init` (`--dry-run` / `--apply`) to detect and migrate legacy `engine.mcp.server` and `engine.capture.cli` configurations automatically with unit-test coverage.
+2. **Personal Digital Asset Stream Templates (Built for a Whole Person, Not Just AI Chats):**
    - Provide ready-to-use `streams.toml` + `ingest-jsonl` templates for objective health, exercise, sleep, and finance streams alongside co-axial timeline visualization best practices.
    - Polish lightweight indexing workflows for audio, video, images, and long-term research under `02-spaces/assets/` (`asset://`) and `media://`.
-2. **Mainstream Autonomous Personal AI Assistants & General Agent Harnesses (Including OpenClaw):**
+3. **Mainstream Autonomous Personal AI Assistants & General Agent Harnesses (Including OpenClaw):**
    - Beyond existing coding IDE/CLI hosts, expand official native capture adapters and `--install-mcp` support to mainstream autonomous personal AI assistants and general Agent Harness ecosystems — including **OpenClaw** — so personal workflows outside coding terminals flow seamlessly into the same sovereign vault.
-3. **External Satellite Adapter Ecosystem & Community Directory:**
+4. **External Satellite Adapter Ecosystem & Community Directory:**
    - Maintain a community directory of `check-adapter`-verified satellite adapters (`secondbrain-adapter-<tool>`), encouraging zero-intrusion community extensions for note apps, readers, web clippers, and emerging AI hosts.
-4. **Optional Derived Local Vector Cache Plugin (Strictly Disposable & Rebuildable):**
+5. **Optional Derived Local Vector Cache Plugin (Strictly Disposable & Rebuildable):**
    - Explore a lightweight, opt-in local semantic vector cache behind the already-reserved `engine: fts | hindsight | hybrid` contract (never entering the zero-dependency microkernel, never replacing `01-memory/` plaintext Markdown as source of truth).
-5. **Cross-Machine Sync & Edge Experience Polish:**
+6. **Cross-Machine Sync & Edge Experience Polish:**
    - Further streamline read-only edge onboarding, offline fallback, and machine migration scripts across mixed Windows / macOS / Linux setups.
    - Evaluate a one-command PyPI package release based on community demand (`pip install git+https://github.com/lever-lab/secondbrain.git` is already supported today).
-6. **Project / Workspace Allowlist & Denylist Filtering for Dialogue Sources:**
+7. **Project / Workspace Allowlist & Denylist Filtering for Dialogue Sources:**
    - Add per-project and per-workspace path allowlist/denylist filters to mainstream AI coding host adapters, improving work-computer isolation and excluding pure maintenance windows.
 
 ---

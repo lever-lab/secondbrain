@@ -6,7 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Planned (Next Release)
+
+- **Automatic Migration for Legacy `v0.1.0` (`engine.*`) MCP & Scheduler Configs**:
+  - **Problem:** Renaming the top-level Python package from `engine` (`v0.1.0`) to `lever_secondbrain` (`v0.1.1`) causes previously installed `v0.1.0` host MCP entries (`-m engine.mcp.server`) and background capture schedulers (`-m engine.capture.cli`) to fail with `ModuleNotFoundError: No module named 'engine'`. On macOS specifically, `lever_secondbrain/runtime/init.py` (`_is_managed_launchd_plist()`) only accepts plists referencing `lever_secondbrain.capture.cli`, so `--install-scheduler` and `--uninstall-scheduler` refuse to replace or remove an existing `v0.1.0` `io.secondbrain.capture.plist`.
+  - **Planned Fix:** Update `_is_managed_launchd_plist()` to recognize legacy `v0.1.0` plists (`Label == "io.secondbrain.capture"` with `engine.capture.cli`) for safe in-place replacement/uninstallation, and extend `secondbrain-init` (`--dry-run` / `--apply`) to detect and migrate legacy `engine.mcp.server` host entries and `engine.capture.cli` scheduler definitions automatically with full unit-test coverage.
+
 ## [0.1.1] - 2026-12-30
+
+### Upgrade Notes (from `v0.1.0`)
+
+Because `v0.1.1` renamed the top-level Python package from `engine` to `lever_secondbrain`, users upgrading from `v0.1.0` must refresh their existing MCP config and background capture scheduler so they point to `lever_secondbrain` instead of `engine`:
+
+1. **macOS users only — remove the old `v0.1.0` background capture plist first** (`v0.1.1` refuses to overwrite the legacy `engine.capture.cli` plist automatically):
+   ```bash
+   launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/io.secondbrain.capture.plist 2>/dev/null \
+     || launchctl unload -w ~/Library/LaunchAgents/io.secondbrain.capture.plist 2>/dev/null || true
+   rm -f ~/Library/LaunchAgents/io.secondbrain.capture.plist
+   ```
+   *(Linux marked crontab blocks and Windows scheduled tasks are replaced in place by Step 2 without manual deletion.)*
+2. **All platforms — re-run `secondbrain-init`** (or `python3 -m lever_secondbrain.runtime.init` if running from a git clone without `pip install lever-secondbrain`):
+   ```bash
+   # Replace HOST_NAME with your host: claude_code, codex, agy, dsh, workbuddy, qwen, or cursor
+   secondbrain-init --install-mcp HOST_NAME --dry-run
+   secondbrain-init --install-mcp HOST_NAME --apply
+
+   # Re-enable the 2-minute background capture scheduler
+   secondbrain-init --install-scheduler --dry-run
+   secondbrain-init --install-scheduler --apply
+   ```
 
 ### Added
 

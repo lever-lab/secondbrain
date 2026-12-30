@@ -853,7 +853,8 @@ def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | No
     for line in lines[:5]:
         s = line.strip()
         if s.startswith("<!--") and "cutoff:" in s:
-            m_seg = re.search(r"cutoff:\s*([^|>\n]*)", s, re.I)
+            header_body = s.split("-->", 1)[0]
+            m_seg = re.search(r"cutoff:\s*([^|\n]*)", header_body, re.I)
             if m_seg:
                 seg = m_seg.group(1).strip()
                 m_dt = re.fullmatch(r"(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2})", seg)

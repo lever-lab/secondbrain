@@ -673,6 +673,80 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual(len(mem_hits), 1)
         self.assertEqual(mem_hits[0]["coordinate"], coord_vis_anchor)
 
+    def test_mcp_rejects_unknown_additional_properties_and_parse_daily_cutoff_comment(self) -> None:
+        # 1. _parse_daily_cutoff handles cutoff as the final field before `-->` without trailing `|`
+        self.assertEqual(
+            RS._parse_daily_cutoff("<!-- sb-views-1 derived | cutoff: 2026-12-30 14:00 -->\n", "2026-12-30"),
+            ("2026-12-30 14:00", "2026-12-30", "14:00"),
+        )
+        self.assertEqual(
+            RS._parse_daily_cutoff("<!-- sb-views-1 derived | cutoff: 2026-12-30  -->\n", "2026-12-30"),
+            (None, None, None),
+        )
+        day = "2026-12-30"
+        _write(
+            self.root / "vault" / "02-spaces" / "state" / "daily" / f"{day}.md",
+            f"<!-- sb-views-1 derived | cutoff: {day} 14:00 -->\n# Daily digest {day}\n\nSummary.\n",
+        )
+        daily_rep = RS.trace(self.root, "daily", date=day)
+        self.assertEqual(daily_rep["cutoff"], f"{day} 14:00")
+        self.assertEqual(daily_rep["status"], "partial_with_delta")
+
+        # 2. All MCP tools enforce additionalProperties=False -> JSON-RPC -32602
+        srv = MCP.SecondBrainMCPServer(repo_root=self.root, caller="unit-schema", err_stream=io.StringIO())
+        unknown_cases = (
+            ("sb_trace", {"mode": "date", "date": "2026-12-30", "session_summary": True}),
+            ("sb_brief", {"unknown_flag": True}),
+            ("sb_recall", {"query": "test", "extra_param": "nope"}),
+            ("sb_preflight", {"target": "deploy", "unexpected": 1}),
+            ("sb_capture", {"kind": "thought", "text": "hello", "bogus": "val"}),
+        )
+        for idx, (tool_name, args) in enumerate(unknown_cases, start=1):
+            resp = srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": idx,
+                    "method": "tools/call",
+                    "params": {"name": tool_name, "arguments": args},
+                }
+            )
+            assert resp is not None
+            self.assertEqual(resp["error"]["code"], MCP.ERR_INVALID_PARAMS, f"expected -32602 for {tool_name}")
+            self.assertIn("Unknown parameter(s)", resp["error"]["message"])
+
+        # Verify over real stdio MCP subprocess pipe as well
+        stdio_reqs = "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "sb_trace",
+                            "arguments": {"mode": "date", "date": "2026-12-30", "session_summary": True},
+                        },
+                    }
+                ),
+            ]
+        ) + "\n"
+        proc = subprocess.run(
+            [sys.executable, "-m", "lever_secondbrain.mcp.server", "--root", str(self.root), "--caller", "pipe-guard"],
+            cwd=str(REPO),
+            input=stdio_reqs,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        frames = [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip()]
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[1]["id"], 2)
+        self.assertEqual(frames[1]["error"]["code"], -32602)
+        self.assertIn("session_summary", frames[1]["error"]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

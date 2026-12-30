@@ -401,6 +401,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 _KNOWN_TOOLS = frozenset(t["name"] for t in TOOL_DEFINITIONS)
+_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
+    t["name"]: t["inputSchema"] for t in TOOL_DEFINITIONS if isinstance(t.get("inputSchema"), dict)
+}
 
 
 def _duration_ms(t0: float) -> int:
@@ -998,6 +1001,12 @@ class SecondBrainMCPServer:
         }
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        schema = _TOOL_SCHEMAS.get(name)
+        if schema is not None and schema.get("additionalProperties") is False:
+            allowed_props = schema.get("properties") or {}
+            unknown = sorted(set(args) - set(allowed_props))
+            if unknown:
+                raise _InvalidParamsError(f"Unknown parameter(s) for {name}: {', '.join(unknown)}")
         # Avoid mutating process-global sys.stdout when redirect_stdout=False (e.g. concurrent HTTP threads).
         cm: contextlib.AbstractContextManager[Any] = (
             contextlib.redirect_stdout(self.err_stream)

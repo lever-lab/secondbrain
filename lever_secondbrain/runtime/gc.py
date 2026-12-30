@@ -85,17 +85,31 @@ def _rel_to_root(path: Path, root: Path) -> str:
         return path.as_posix()
 
 
+def _repo_stop_ancestor(path: Path, repo_root: Path | None) -> Path | None:
+    """Return the ancestor of ``path`` resolving to ``repo_root`` (tolerates OS ancestor symlinks like /var)."""
+    if repo_root is None:
+        return None
+    resolved_root = repo_root.resolve(strict=False)
+    for anc in (path, *path.parents):
+        try:
+            if anc == repo_root or anc.resolve(strict=False) == resolved_root:
+                return anc
+        except OSError:
+            continue
+    return None
+
+
 def _has_symlink_component(path: Path, stop_at: Path | None = None) -> bool:
-    """Check ``path`` and every parent up to ``stop_at`` for symlinks BEFORE calling ``resolve()``."""
+    """Check ``path`` and parents strictly below ``stop_at`` for symlinks BEFORE calling ``resolve()``."""
     cur = path
     while True:
+        if stop_at is not None and cur == stop_at:
+            break
         try:
             if cur.is_symlink():
                 return True
         except OSError:
             return True
-        if stop_at is not None and cur == stop_at:
-            break
         parent = cur.parent
         if parent == cur:
             break
@@ -150,7 +164,7 @@ def _is_protected_target(
     policy: planes.PlanePolicy,
     formal_backup_dir: Path | None,
 ) -> bool:
-    if _has_symlink_component(path, policy.repo_root if _is_under_or_equal(path, policy.repo_root) else None):
+    if _has_symlink_component(path, _repo_stop_ancestor(path, policy.repo_root)):
         return True
     if privacy.is_protected_path(path, policy.vault_dir) or privacy.is_protected_path(path, policy.repo_root):
         return True
@@ -263,7 +277,7 @@ def _inspect_ephemeral_tree(
     Rejects the ENTIRE candidate if any node (or parent) is a symlink, protected path,
     non-ephemeral (immutable/curated), overlaps ``formal_backup_dir``, or is unreadable.
     """
-    stop = policy.repo_root if _is_under_or_equal(target, policy.repo_root) else None
+    stop = _repo_stop_ancestor(target, policy.repo_root)
     if _has_symlink_component(target, stop):
         return False, "symlink_in_path", {}
     if _is_protected_target(target, policy=policy, formal_backup_dir=formal_backup_dir):
@@ -385,11 +399,7 @@ def _assert_ephemeral_log_path(
     policy: planes.PlanePolicy | None,
     formal_backup_dir: Path | None,
 ) -> None:
-    stop = (
-        policy.repo_root
-        if (policy is not None and _is_under_or_equal(cand, policy.repo_root))
-        else None
-    )
+    stop = _repo_stop_ancestor(cand, policy.repo_root) if policy is not None else None
     if _has_symlink_component(cand, stop):
         raise GCError(f"refusing to rotate symlink log path: {cand}")
     if formal_backup_dir is not None and _is_under_or_equal(
@@ -669,7 +679,7 @@ def append_log_with_rotation(
                 f"refusing log operation without established ephemeral plane policy: {target}"
             )
         root_p = repo_root_of(Path(repo_root))
-        if _has_symlink_component(target, root_p if _is_under_or_equal(target, root_p) else None):
+        if _has_symlink_component(target, _repo_stop_ancestor(target, root_p)):
             raise GCError(f"refusing to rotate symlink log path: {target}")
         if privacy.is_protected_path(target, root_p) or privacy.is_protected_path(target):
             raise planes.PlaneViolationError(f"refusing protected log path: {target}")
@@ -1289,7 +1299,7 @@ def _prune_empty_tmp_subdirs(
 ) -> None:
     for item in stale_dirs:
         cur: Path = item["path"]
-        if _has_symlink_component(cur, policy.repo_root if _is_under_or_equal(cur, policy.repo_root) else None):
+        if _has_symlink_component(cur, _repo_stop_ancestor(cur, policy.repo_root)):
             continue
         if not cur.is_dir():
             continue
@@ -1513,7 +1523,7 @@ def run_rotate_logs(
     if file is not None:
         raw_file = Path(file)
         cand = raw_file if raw_file.is_absolute() else (root / raw_file)
-        if _has_symlink_component(cand, root if _is_under_or_equal(cand, root) else None):
+        if _has_symlink_component(cand, _repo_stop_ancestor(cand, root)):
             raise GCError(f"refusing to rotate symlink log path: {cand}")
         planes.assert_not_immutable(cand, action="gc rotate log", policy=policy)
         if _is_protected_target(cand, policy=policy, formal_backup_dir=formal_backup_dir):

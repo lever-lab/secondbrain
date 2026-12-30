@@ -1052,6 +1052,36 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("WARNING: log rotation failed for", proc.stderr)
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlink ancestor test")
+    def test_log_rotation_allows_symlinked_parent_repo_root_and_rejects_internal_symlinks(self) -> None:
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[gc]\nlog_max_bytes = 64\nlog_rotations = 3\n",
+            encoding="utf-8",
+        )
+        parent_link = self.base / "parent_symlink"
+        parent_link.symlink_to(self.root, target_is_directory=True)
+
+        # Unresolved symlinked parent repo root works for both append_log_with_rotation and rotate_log_file.
+        link_log = parent_link / ".runtime" / "logs" / "jobs.log"
+        self.assertTrue(GC.append_log_with_rotation(link_log, b"first-" + (b"x" * 70) + b"\n", repo_root=parent_link))
+        self.assertTrue(GC.append_log_with_rotation(link_log, b"second\n", repo_root=parent_link))
+        self.assertTrue((parent_link / ".runtime" / "logs" / "jobs.log.1").is_file())
+
+        (parent_link / ".runtime" / "logs" / "manual.log").write_text("M" * 100, encoding="utf-8")
+        self.assertTrue(
+            GC.rotate_log_file(parent_link / ".runtime" / "logs" / "manual.log", max_bytes=64, keep=3, repo_root=parent_link)
+        )
+
+        # Symlink inside .runtime/logs/ is still strictly rejected!
+        target_real = self.root / ".runtime" / "logs" / "real_target.log"
+        target_real.write_text("T" * 100, encoding="utf-8")
+        sym_inside = parent_link / ".runtime" / "logs" / "sym_inside.log"
+        sym_inside.symlink_to(target_real)
+        with self.assertRaises(GC.GCError):
+            GC.append_log_with_rotation(sym_inside, b"nope\n", repo_root=parent_link)
+        with self.assertRaises(GC.GCError):
+            GC.rotate_log_file(sym_inside, max_bytes=64, keep=3, repo_root=parent_link)
+
 
 if __name__ == "__main__":
     unittest.main()

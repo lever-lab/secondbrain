@@ -50,7 +50,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=None, help="Path to backup.toml (default: .runtime/backup.toml)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    def common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
+        p.add_argument("--config", type=Path, default=argparse.SUPPRESS, help="Path to backup.toml (default: .runtime/backup.toml)")
+
     p_run = sub.add_parser("run", help="Create encrypted snapshot and mirror to configured remote")
+    common(p_run)
     p_run.add_argument("--vault", type=Path, default=None)
     p_run.add_argument("--date", default=None, help="Snapshot date YYYY-MM-DD (default: today)")
     p_run.add_argument("--skip-sync", action="store_true", help="Create local snapshot only")
@@ -58,16 +63,19 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--json", action="store_true", dest="as_json")
 
     p_snap = sub.add_parser("snapshot", help="Create local encrypted snapshot only")
+    common(p_snap)
     p_snap.add_argument("--vault", type=Path, default=None)
     p_snap.add_argument("--date", default=None)
     p_snap.add_argument("--dry-run", action="store_true")
     p_snap.add_argument("--json", action="store_true", dest="as_json")
 
     p_sync = sub.add_parser("sync", help="Mirror local encrypted snapshots to configured remote")
+    common(p_sync)
     p_sync.add_argument("--dry-run", action="store_true")
     p_sync.add_argument("--json", action="store_true", dest="as_json")
 
     p_ver = sub.add_parser("verify", help="Decrypt and verify an archive inside an isolated sandbox")
+    common(p_ver)
     p_ver.add_argument("--archive", type=Path, required=True, help="Path to .tar.*.age archive")
     p_ver.add_argument("--identity", type=Path, required=True, help="Path to age private identity file (never printed)")
     p_ver.add_argument("--manifest", type=Path, default=None, help="Optional manifest JSON override")
@@ -78,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--json", action="store_true", dest="as_json")
 
     p_st = sub.add_parser("status", help="Show local backup config & last run status")
+    common(p_st)
     p_st.add_argument("--json", action="store_true", dest="as_json")
 
     args = parser.parse_args(argv)

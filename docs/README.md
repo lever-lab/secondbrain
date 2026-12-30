@@ -2,6 +2,8 @@ English | [简体中文](zh-CN/README.md)
 
 # SecondBrain Documentation Hub
 
+> **Hosted Documentation Site:** [https://lever-lab.github.io/secondbrain/](https://lever-lab.github.io/secondbrain/)
+>
 > **Full-repository 1:1 bilingual documentation policy:** Every document across the repository is maintained in **English by default** (at root, `docs/`, and `docs/archive/`) with a 1:1 **Simplified Chinese companion** (`README.zh-CN.md`, `docs/zh-CN/`, and `docs/archive/zh-CN/`), enforced automatically by `lever_secondbrain/tests/check_boundaries.py`. Standard repository meta-docs (`CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`) remain English-default.
 
 ## Unlock Advanced Capabilities by Scenario

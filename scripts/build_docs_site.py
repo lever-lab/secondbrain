@@ -22,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from lever_secondbrain import __version__
 from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 DEFAULT_SITE_URL = "https://lever-lab.github.io/secondbrain/"
@@ -38,6 +39,7 @@ def _rewrite_inline_links_in_line(
     staged_map: dict[str, str],
     repo_root: Path,
     repo_url: str,
+    site_url_map: dict[str, str] | None = None,
 ) -> str:
     """Rewrite Markdown `](target)` destinations outside inline code spans."""
     out: list[str] = []
@@ -75,7 +77,7 @@ def _rewrite_inline_links_in_line(
                 m_dest = re.match(r"^(\s*)(<[^>]+>|\S+)(.*)$", inside)
                 if m_dest:
                     lead, raw_dest, tail = m_dest.group(1), m_dest.group(2), m_dest.group(3)
-                    new_dest = _rewrite_target(raw_dest, orig_rel, staged_map, repo_root, repo_url)
+                    new_dest = _rewrite_target(raw_dest, orig_rel, staged_map, repo_root, repo_url, site_url_map)
                     out.append(f"]({lead}{new_dest}{tail})")
                     i = j + 1
                     continue
@@ -114,14 +116,25 @@ def _rewrite_target(
     staged_map: dict[str, str],
     repo_root: Path,
     repo_url: str,
+    site_url_map: dict[str, str] | None = None,
 ) -> str:
     target = raw_target.strip()
-    if not target or target.startswith("#") or target.startswith(_EXTERNAL_SCHEMES):
+    if not target:
         return raw_target
     if target.startswith("<") and target.endswith(">"):
         inner = target[1:-1]
-        rewritten = _rewrite_target(inner, orig_rel, staged_map, repo_root, repo_url)
+        rewritten = _rewrite_target(inner, orig_rel, staged_map, repo_root, repo_url, site_url_map)
         return f"<{rewritten}>"
+    if site_url_map and target.startswith(("http://", "https://")):
+        base_url, frag_suffix = (target.split("#", 1)[0], "#" + target.split("#", 1)[1]) if "#" in target else (target, "")
+        norm_url = base_url.rstrip("/") + "/"
+        dest = site_url_map.get(norm_url)
+        if dest and dest != "index.md":
+            cur_staged_dir = posixpath.dirname(staged_map[orig_rel])
+            rel = posixpath.relpath(dest, cur_staged_dir or ".")
+            return f"{rel}{frag_suffix}"
+    if target.startswith("#") or target.startswith(_EXTERNAL_SCHEMES):
+        return raw_target
 
     if "#" in target:
         path_part, frag = target.split("#", 1)
@@ -158,8 +171,18 @@ def rewrite_markdown_links(
     staged_map: dict[str, str],
     repo_root: Path,
     repo_url: str,
+    site_url: str = DEFAULT_SITE_URL,
 ) -> str:
     """Rewrite Markdown links while leaving fenced and inline code untouched."""
+    clean_site_url = site_url.rstrip("/") + "/"
+    site_url_map: dict[str, str] = {
+        _staged_page_url(clean_site_url, dest).rstrip("/") + "/": dest
+        for dest in staged_map.values()
+    }
+    if clean_site_url != DEFAULT_SITE_URL:
+        for dest in staged_map.values():
+            site_url_map[_staged_page_url(DEFAULT_SITE_URL, dest).rstrip("/") + "/"] = dest
+
     out_lines: list[str] = []
     in_fence = False
     fence_char = ""
@@ -187,12 +210,12 @@ def rewrite_markdown_links(
 
         ref_match = _REF_LINK_RE.match(stripped)
         if ref_match:
-            new_url = _rewrite_target(ref_match.group(2), orig_rel, staged_map, repo_root, repo_url)
+            new_url = _rewrite_target(ref_match.group(2), orig_rel, staged_map, repo_root, repo_url, site_url_map)
             eol = line[len(stripped):]
             out_lines.append(f"{ref_match.group(1)}{new_url}{ref_match.group(3)}{eol}")
             continue
 
-        out_lines.append(_rewrite_inline_links_in_line(line, orig_rel, staged_map, repo_root, repo_url))
+        out_lines.append(_rewrite_inline_links_in_line(line, orig_rel, staged_map, repo_root, repo_url, site_url_map))
 
     return "".join(out_lines)
 
@@ -252,7 +275,7 @@ def _render_main_override(
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "macOS, Linux, Windows",
             "programmingLanguage": "Python",
-            "softwareVersion": "0.1.1",
+            "softwareVersion": __version__,
             "license": "https://www.gnu.org/licenses/agpl-3.0.en.html",
             "url": clean_site_url,
             "codeRepository": repo_url.rstrip("/"),
@@ -507,7 +530,7 @@ def build_docs_site(
 
     for orig_rel, dest_rel in staged_map.items():
         raw = (repo_root / orig_rel).read_text(encoding="utf-8")
-        rewritten = rewrite_markdown_links(raw, orig_rel, staged_map, repo_root, repo_url)
+        rewritten = rewrite_markdown_links(raw, orig_rel, staged_map, repo_root, repo_url, site_url=site_url)
         dest_path = docs_src / dest_rel
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         dest_path.write_text(rewritten, encoding="utf-8")

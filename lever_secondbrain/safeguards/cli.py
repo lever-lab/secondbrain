@@ -49,11 +49,14 @@ def main(argv: list[str] | None = None) -> int:
     ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Stage 4 safeguards and review layer")
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
+    parser.add_argument("--vault", type=Path, default=None, help="Vault directory override (mainly for tests)")
+    parser.add_argument("--lang", choices=["zh", "en"], default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--vault", type=Path, default=None, help="Vault directory override (mainly for tests)")
-        p.add_argument("--lang", choices=["zh", "en"], default=None)
+        p.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
+        p.add_argument("--vault", type=Path, default=argparse.SUPPRESS, help="Vault directory override (mainly for tests)")
+        p.add_argument("--lang", choices=["zh", "en"], default=argparse.SUPPRESS)
 
     common(sub.add_parser("init", help="Ensure the ledger and live checklist exist; never overwrite"))
 
@@ -126,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--dry-run", action="store_true", help="Report candidates without appending to queue")
 
     ig = sub.add_parser("integrity", help="01-memory plaintext prefix SHA-256 tamper-detection chain")
+    common(ig)
     ig_sub = ig.add_subparsers(dest="integrity_cmd", required=True)
 
     ig_init = ig_sub.add_parser("init", help="Create Genesis (seq 0) integrity baseline for 01-memory")

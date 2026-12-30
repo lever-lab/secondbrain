@@ -4,7 +4,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="${SB_REPO_ROOT:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
+REPO_ROOT="${SB_REPO_ROOT:-${SECONDBRAIN_ROOT:-$(cd "${SCRIPT_DIR}/../.." && pwd)}}"
+export SB_REPO_ROOT="${REPO_ROOT}"
 cd "${REPO_ROOT}" || exit 1
 
 if [ -n "${SB_REQUIRE_MOUNT:-}" ] && [ ! -d "${SB_REQUIRE_MOUNT}" ]; then
@@ -29,8 +30,19 @@ if [ -f "${LOG_FILE}" ]; then
   fi
 fi
 
+RUN_LOCKED_JOB="${REPO_ROOT}/scripts/run_locked_job.sh" # fallback when REPO_ROOT is a separate workspace
+if [ ! -x "${RUN_LOCKED_JOB}" ]; then
+  RUN_LOCKED_JOB="${SCRIPT_DIR}/../run_locked_job.sh" # script-dir fallback
+fi
+
+run_step() {
+  local task="$1"
+  shift
+  "${RUN_LOCKED_JOB}" "${task}" -- "$@" 2>&1
+}
+
 YESTERDAY="${SB_END_DATE:-$("${PYTHON_BIN}" -c 'import datetime as dt; print((dt.date.today() - dt.timedelta(days=1)).isoformat())')}"
-OUT="$("${REPO_ROOT}/scripts/run_locked_job.sh" weekly-extract -- "${PYTHON_BIN}" -m lever_secondbrain.knowledge.cli extract --end "${YESTERDAY}" --days 7 2>&1)"
+OUT="$(run_step "weekly-extract" "${PYTHON_BIN}" -m lever_secondbrain.knowledge.cli --root "${REPO_ROOT}" extract --end "${YESTERDAY}" --days 7)"
 STATUS=$?
 TS="$(date '+%Y-%m-%d %H:%M:%S')"
 {

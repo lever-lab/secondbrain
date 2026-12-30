@@ -26,6 +26,7 @@ from typing import Any
 
 from lever_secondbrain.capture.validator import validate_file
 from lever_secondbrain.capture.writer import CaptureEntry, append_entry, load_paths, sanitize_slug, target_file_path
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 V1_TZ = dt.timezone(dt.timedelta(hours=8))  # legacy daily files render times in UTC+8
 DAY_HEADER = b"<!-- sb-day-1 "
@@ -252,6 +253,7 @@ def migrate(src: Path, repo_root: Path | None = None, dry_run: bool = False) -> 
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Convert legacy v1 sb-day-1 daily files into sb-mem-v2")
     parser.add_argument("--src", type=Path, required=True, help="Legacy daily file or directory (read-only)")
     parser.add_argument("--dry-run", action="store_true", help="Parse and report without writing")

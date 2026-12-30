@@ -5,7 +5,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="${SB_REPO_ROOT:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
+REPO_ROOT="${SB_REPO_ROOT:-${SECONDBRAIN_ROOT:-$(cd "${SCRIPT_DIR}/../.." && pwd)}}"
+export SB_REPO_ROOT="${REPO_ROOT}"
 cd "${REPO_ROOT}" || exit 1
 
 if [ -n "${SB_REQUIRE_MOUNT:-}" ] && [ ! -d "${SB_REQUIRE_MOUNT}" ]; then
@@ -32,11 +33,16 @@ fi
 
 OVERALL=0
 
+RUN_LOCKED_JOB="${REPO_ROOT}/scripts/run_locked_job.sh" # fallback when REPO_ROOT is a separate workspace
+if [ ! -x "${RUN_LOCKED_JOB}" ]; then
+  RUN_LOCKED_JOB="${SCRIPT_DIR}/../run_locked_job.sh" # script-dir fallback
+fi
+
 run_step() {
   local task="$1"
   shift
   local out status ts
-  out="$("${REPO_ROOT}/scripts/run_locked_job.sh" "${task}" -- "$@" 2>&1)"
+  out="$("${RUN_LOCKED_JOB}" "${task}" -- "$@" 2>&1)"
   status=$?
   ts="$(date '+%Y-%m-%d %H:%M:%S')"
   {
@@ -51,11 +57,11 @@ run_step() {
 
 run_step "monthly-audit" "${PYTHON_BIN}" -c '
 import subprocess, sys
-proc = subprocess.run([sys.executable, "-m", "lever_secondbrain.safeguards.cli", "monthly-audit"])
+proc = subprocess.run([sys.executable, "-m", "lever_secondbrain.safeguards.cli", "--root", sys.argv[1], "monthly-audit"])
 sys.exit(0 if proc.returncode in (0, 3) else proc.returncode)
-'
+' "${REPO_ROOT}"
 
-run_step "rollup-milestones" "${PYTHON_BIN}" -m lever_secondbrain.views.cli rollup-milestones --json
+run_step "rollup-milestones" "${PYTHON_BIN}" -m lever_secondbrain.views.cli --root "${REPO_ROOT}" rollup-milestones --json
 
 run_step "assets-audit" "${PYTHON_BIN}" -c '
 import subprocess, sys

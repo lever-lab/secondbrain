@@ -4,9 +4,11 @@
 
 将本指南交给任意编码 Agent（**Claude Code、Codex、Antigravity、DSH、WorkBuddy、Qwen Code 或 Cursor**），即可在守住隐私与确定性红线的前提下，通过确定性自举 CLI 一站式完成个人 SecondBrain 本地冷启动。
 
+- **在线文档站**：[https://lever-lab.github.io/secondbrain/docs/zh-CN/AGENT_ONBOARDING/](https://lever-lab.github.io/secondbrain/docs/zh-CN/AGENT_ONBOARDING/)
 - **公开仓库地址**：`https://github.com/lever-lab/secondbrain.git`
+- **PyPI / `pipx` 安装**：`pip install lever-secondbrain` / `pipx install lever-secondbrain`（提供统一 `secondbrain` 总命令与 5 个快捷命令 `secondbrain-init`、`secondbrain-mcp`、`secondbrain-health`、`secondbrain-capture`、`secondbrain-recall`；默认使用当前工作目录 CWD，或通过 `--root PATH` / `SECONDBRAIN_ROOT` / `SB_REPO_ROOT` 指定）
 - **无 `git` 压缩包下载地址（Windows / 精简环境）**：`https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip`
-- **前置条件**：**Python 3.9+ 标准库**（零第三方 `pip` 包；macOS 为主力原生开发环境并持续运行全量测试与基准，公开 push 自动 CI 覆盖 Linux Python 3.9 / 3.12、Windows Python 3.12 与离线 Docker Cleanroom，另提供独立手动 `.github/workflows/ci-macos.yml`）以及 `git`（或上方压缩包；Linux 极简环境请先确保已安装 `python3` 与 `git`）。
+- **前置条件**：**Python 3.9+ 标准库**（零第三方 `pip` 包；macOS 为主力原生开发环境并持续运行全量测试与基准，公开 push 自动 CI 覆盖 Linux Python 3.9 / 3.12、Windows Python 3.12 与离线 Docker Cleanroom，另提供独立手动 `.github/workflows/ci-macos.yml`）以及 `git`（或上方压缩包；Linux 极简环境请先确保已安装 `python3` 与 `git`）。若需可编辑安装（`pip install -e .`），需 `pip >= 21.3`（PEP 660；老版本 macOS `/usr/bin/python3` 请先运行 `python3 -m pip install --upgrade pip`）。
 - **Cursor 说明**：`--install-mcp cursor` 可直接接入 MCP 读写与闪念捕获；自动对话日志采集目前面向六大主力宿主（`claude_code`、`codex`、`agy`、`dsh`、`workbuddy`、`qwen`）或按格式 DIY 接入。
 
 ## 核心交互协议：「双向门全自动跑到头，单向门只确认 1 次」
@@ -41,7 +43,10 @@
 
 ### 阶段 0：解析 Python 与获取仓库源码
 
-- **macOS / Linux**：确认 `python3 --version`（>= 3.9）与 `git --version` 后直接克隆：
+- **安装包模式（`pip` / `pipx`，无需克隆源码）**：
+  - 执行 `pipx install lever-secondbrain`（或 `pip install lever-secondbrain`），进入你的目标个人库目录（或设置 `SECONDBRAIN_ROOT` / `SB_REPO_ROOT` / 传递 `--root PATH`），下文阶段 1–4 的 `python3 -m lever_secondbrain.<模块>` 均可直接替换为 `secondbrain <子命令>`（`secondbrain init`、`secondbrain capture`、`secondbrain recall`、`secondbrain safeguards`、`secondbrain health`、`secondbrain hook`）。
+  - 注意：在 wheel/`pipx` 安装态下，`secondbrain` 默认操作**当前工作目录（CWD）**，绝不写入 `site-packages/`；若使用 `pip install -e .` 可编辑安装，需先保证 `pip >= 21.3`。
+- **macOS / Linux（`git clone`）**：确认 `python3 --version`（>= 3.9）与 `git --version` 后直接克隆：
   ```bash
   git clone https://github.com/lever-lab/secondbrain.git
   cd secondbrain
@@ -95,26 +100,32 @@ python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run --json
 
 ### 阶段 3：确认后执行落地与全链路验真
 
+> **零历史守卫（`discovered_count == 0`）**：先检查阶段 1 `--discover-summary --json` 返回的 `discovered_count`。**仅当 `discovered_count > 0`（或用户已添加自定义源）时**才执行 `discover --write-config`、`capture tick --with-index` 与 `--install-scheduler --apply`；若新机器 `discovered_count == 0`，跳过 `tick` 与 `--install-scheduler`（否则 `tick` 会因缺少配置返回退出码 `2` `config_missing`），仅执行 `recall index`、`safeguards integrity init`、`--install-mcp` 与 `health`，并引导用户运行 `--demo` 或从下一条 MCP 对话开始积累。
+
 ```bash
-# 1. 生成 .runtime/capture_sources.toml（已有配置默认绝不覆盖；--machine 为可选本机标识，可省略或填如 home-hub / win-home）
-python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID"
+# 1. 若 discovered_count > 0：写入 .runtime/capture_sources.toml 并首次增量采集 + FTS5 索引
+#    （大体积渐进首灌可给 tick 加 --since-days 30；已有配置默认绝不覆盖，除非加 --force）
+if [ "$DISCOVERED_COUNT" -gt 0 ]; then
+  python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID"
+  python3 -m lever_secondbrain.capture.cli tick --with-index --json
+fi
 
-# 2. 真实日志首次增量采集 + FTS5 索引（大体积渐进首灌可加 --since-days 30）
-python3 -m lever_secondbrain.capture.cli tick --with-index --json
-
-# 3. 建立上层空间独立索引 & 01-记忆层创世防篡改指纹基线
+# 2. 建立上层空间独立索引 & 01-记忆层创世防篡改指纹基线
 python3 -m lever_secondbrain.recall.cli index --json
 python3 -m lever_secondbrain.safeguards.cli integrity init --json
 
-# 4. 正式无损写入宿主 MCP 配置（保留首次 .bak 备份不覆盖 + 原子替换；磁盘其他 MCP 密钥原样无损）
+# 3. 正式无损写入宿主 MCP 配置（保留首次 .bak 备份不覆盖 + 原子替换；磁盘其他 MCP 密钥原样无损）
 python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --apply --json
 
-# 5. 开启并验活每 2 分钟后台自动增量采集闭环（除非用户在阶段 2 明确选择跳过）
-python3 -m lever_secondbrain.runtime.init --install-scheduler --apply --json
+# 4. 若 discovered_count > 0（或已存在 capture_sources.toml）且用户阶段 2 未跳过：
+#    开启并验活每 2 分钟后台自动增量采集闭环
 #    （后续随时可干净卸载：python3 -m lever_secondbrain.runtime.init --uninstall-scheduler --apply --json）
+if [ "$DISCOVERED_COUNT" -gt 0 ]; then
+  python3 -m lever_secondbrain.runtime.init --install-scheduler --apply --json
+fi
 
-# 6. 全绿只读体检（无 .runtime/models.env 同样呈绿色 OK）与 SessionStart 钩子验证
-#    （将 REPO_ROOT 替换为克隆下来的 secondbrain 仓库绝对路径）
+# 5. 全绿只读体检（无 .runtime/models.env 同样呈绿色 OK）与 SessionStart 钩子验证
+#    （将 REPO_ROOT 替换为工作区/仓库绝对路径；pip/pipx 安装态可直接运行 `secondbrain hook --format json`）
 python3 -m lever_secondbrain.runtime.health --recent-reads 10
 python3 scripts/hook_session_start.py --root "REPO_ROOT" --format json
 ```

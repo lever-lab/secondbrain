@@ -22,9 +22,15 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
+import fnmatch
+import importlib
+import io
 import json
 import pkgutil
+import posixpath
 import re
+import shlex
 import subprocess
 import sys
 import sysconfig
@@ -36,6 +42,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
+from lever_secondbrain.runtime.toml_compat import load_toml_file
 from lever_secondbrain.tests import check_boundaries as CB
 
 OPTIONAL_STDLIB_FALLBACK_IMPORTS = frozenset({"tomli", "zstandard", "compression"})
@@ -458,12 +465,18 @@ def _strip_fences_and_html_comments(md_text: str) -> str:
 
 
 def _check_md_target(root: Path, md_path: Path, rel: str, raw_target: str, errors: list[str]) -> bool:
-    raw_target = raw_target.strip()
-    if not raw_target or raw_target.startswith(("#", "http://", "https://", "mailto:", "file://", "<")):
+    target = raw_target.strip()
+    if not target:
         return False
-    # Strip optional Markdown link title: path "title"
-    target_no_title = raw_target.split()[0].strip("<>")
-    path_part = target_no_title.split("#", 1)[0].split("?", 1)[0]
+    if target.startswith("<") and ">" in target:
+        target_token = target[1 : target.index(">")].strip()
+    else:
+        target_token = target.split()[0]
+    if not target_token or target_token.startswith(
+        ("#", "http://", "https://", "mailto:", "file://", "tel:", "data:", "media://", "asset://")
+    ):
+        return False
+    path_part = target_token.split("#", 1)[0].split("?", 1)[0]
     if not path_part:
         return False
     if path_part.startswith("/"):
@@ -473,6 +486,454 @@ def _check_md_target(root: Path, md_path: Path, rel: str, raw_target: str, error
     if not resolved.exists():
         errors.append(f"broken relative link in {rel}: ({raw_target}) -> {path_part}")
     return True
+
+
+def _docs_site_urls(root: Path) -> set[str]:
+    base = "https://lever-lab.github.io/secondbrain/"
+    urls: set[str] = set()
+    for name in ("README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md"):
+        if (root / name).is_file():
+            if name == "README.md":
+                urls.add(base)
+            else:
+                urls.add(f"{base}{name[:-3]}/")
+    for sub in ("docs", "docs/zh-CN", "docs/archive", "docs/archive/zh-CN"):
+        sub_dir = root / sub
+        if not sub_dir.is_dir():
+            continue
+        for p in sorted(sub_dir.iterdir()):
+            if not p.is_file() or p.suffix.lower() != ".md":
+                continue
+            rel = p.relative_to(root).as_posix()
+            if rel.endswith("/README.md"):
+                prefix = rel.rsplit("/", 1)[0]
+                urls.add(f"{base}{prefix}/")
+            else:
+                urls.add(f"{base}{rel[:-3]}/")
+    if (root / "llms.txt").is_file():
+        urls.add(f"{base}llms.txt")
+    return urls
+
+
+def _gate_pypi_readme_links(root: Path) -> dict[str, Any]:
+    """Verify every README.md body link (after line 1) is PyPI-safe and resolves to real repo/site targets."""
+    errors: list[str] = []
+    readme_path = root / "README.md"
+    if not readme_path.is_file():
+        return {"ok": False, "links_checked": 0, "errors": ["missing README.md"]}
+
+    lines = readme_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    if len(lines) <= 1:
+        return {"ok": True, "links_checked": 0, "errors": []}
+
+    body = _strip_fences_and_html_comments("\n".join(lines[1:]))
+    raw_targets: list[str] = []
+    for m in _MD_TOKEN_RE.finditer(body):
+        if m.group(2) is not None:
+            raw_targets.append(m.group(2))
+    for m in _MD_REF_DEF_RE.finditer(body):
+        raw_targets.append(m.group(1))
+
+    valid_site_urls = _docs_site_urls(root)
+    gh_blob_prefix = "https://github.com/lever-lab/secondbrain/blob/main/"
+    gh_tree_prefix = "https://github.com/lever-lab/secondbrain/tree/main/"
+    docs_site_prefix = "https://lever-lab.github.io/secondbrain"
+
+    links_checked = 0
+    for raw in raw_targets:
+        links_checked += 1
+        t = raw.strip()
+        if t.startswith("<") and ">" in t:
+            url = t[1 : t.index(">")].strip()
+        else:
+            url = t.split()[0]
+        if not url.startswith(("https://", "http://", "#")):
+            errors.append(f"README.md body link is not PyPI-safe absolute URL or anchor: {url!r}")
+            continue
+        url_no_frag = url.split("#", 1)[0].split("?", 1)[0]
+        if url_no_frag.startswith(gh_blob_prefix):
+            rel = url_no_frag[len(gh_blob_prefix) :].lstrip("/")
+            if not rel or not (root / rel).is_file():
+                errors.append(f"README.md GitHub blob URL target missing in repo: {url!r} -> {rel}")
+        elif url_no_frag.startswith(gh_tree_prefix):
+            rel = url_no_frag[len(gh_tree_prefix) :].strip("/")
+            if not rel or not (root / rel).is_dir():
+                errors.append(f"README.md GitHub tree URL target missing in repo: {url!r} -> {rel}")
+        elif url_no_frag == docs_site_prefix or url_no_frag.startswith(docs_site_prefix + "/"):
+            norm = url_no_frag if url_no_frag.endswith((".txt", ".xml")) else url_no_frag.rstrip("/") + "/"
+            if norm not in valid_site_urls:
+                errors.append(f"README.md Docs Site URL target missing from staged pages: {url!r} (normalized {norm!r})")
+
+    return {"ok": len(errors) == 0, "links_checked": links_checked, "errors": errors}
+
+
+def _match_package_data_glob(rel_posix: str, pattern: str) -> bool:
+    """Match Python glob/setuptools package-data pattern (where `*` never matches leading `.`)."""
+    rel_parts = [p for p in posixpath.normpath(rel_posix).split("/") if p and p != "."]
+    pat_parts = [p for p in posixpath.normpath(pattern).split("/") if p and p != "."]
+
+    def _seg_match(seg: str, pat_seg: str) -> bool:
+        if seg.startswith(".") and not pat_seg.startswith("."):
+            return False
+        return fnmatch.fnmatchcase(seg, pat_seg)
+
+    def _match(ri: int, pi: int) -> bool:
+        while pi < len(pat_parts):
+            if pat_parts[pi] == "**":
+                while pi + 1 < len(pat_parts) and pat_parts[pi + 1] == "**":
+                    pi += 1
+                if pi == len(pat_parts) - 1:
+                    return all(not rel_parts[k].startswith(".") for k in range(ri, len(rel_parts)))
+                for k in range(ri, len(rel_parts) + 1):
+                    if k > ri and rel_parts[k - 1].startswith("."):
+                        break
+                    if _match(k, pi + 1):
+                        return True
+                return False
+            if ri >= len(rel_parts):
+                return False
+            if not _seg_match(rel_parts[ri], pat_parts[pi]):
+                return False
+            ri += 1
+            pi += 1
+        return ri == len(rel_parts)
+
+    return _match(0, 0)
+
+
+def _gate_package_data_completeness(root: Path, files: list[str]) -> dict[str, Any]:
+    """Verify 100% of tracked/non-ignored files in templates/ match pyproject.toml package-data."""
+    errors: list[str] = []
+    pyproj_path = root / "pyproject.toml"
+    if not pyproj_path.is_file():
+        return {"ok": False, "templates_total": 0, "templates_matched": 0, "errors": ["missing pyproject.toml"]}
+
+    try:
+        pyproj = load_toml_file(pyproj_path)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "templates_total": 0, "templates_matched": 0, "errors": [f"failed to parse pyproject.toml: {exc}"]}
+
+    setuptools_cfg = pyproj.get("tool", {}).get("setuptools", {})
+    pkg_data = setuptools_cfg.get("package-data", {})
+    tpl_patterns = list(pkg_data.get("lever_secondbrain._templates") or [])
+    if not tpl_patterns:
+        errors.append("pyproject.toml missing [tool.setuptools.package-data].lever_secondbrain._templates")
+
+    # Verify non-test Python packages under lever_secondbrain/
+    listed_pkgs = set(setuptools_cfg.get("packages") or [])
+    pkg_base = root / "lever_secondbrain"
+    if pkg_base.is_dir():
+        for py_file in sorted(pkg_base.rglob("*.py")):
+            rel_parts = py_file.relative_to(root).parts[:-1]
+            if "tests" in rel_parts or "__pycache__" in rel_parts:
+                continue
+            pkg_name = ".".join(rel_parts)
+            if pkg_name not in listed_pkgs:
+                errors.append(f"lever_secondbrain package missing from pyproject.toml packages: {pkg_name}")
+
+    # Verify lever_secondbrain/paths.toml is covered
+    core_patterns = list(pkg_data.get("lever_secondbrain") or [])
+    if (root / "lever_secondbrain" / "paths.toml").is_file() and not any(
+        _match_package_data_glob("paths.toml", pat) for pat in core_patterns
+    ):
+        errors.append("lever_secondbrain/paths.toml not matched by [tool.setuptools.package-data].lever_secondbrain")
+
+    template_files = [
+        f for f in files if f.startswith("templates/") and Path(f).name != ".DS_Store" and (root / f).is_file()
+    ]
+    if not template_files:
+        errors.append("no template files discovered under templates/")
+
+    matched = 0
+    for rel in template_files:
+        under_tpl = rel[len("templates/") :]
+        if any(_match_package_data_glob(under_tpl, pat) for pat in tpl_patterns):
+            matched += 1
+        else:
+            errors.append(f"template file missing from pyproject.toml package-data patterns: {rel}")
+
+    return {
+        "ok": len(errors) == 0,
+        "templates_total": len(template_files),
+        "templates_matched": matched,
+        "errors": errors,
+    }
+
+
+_SHORTCUT_TO_MODULE: dict[str, str] = {
+    "secondbrain": "lever_secondbrain.cli",
+    "secondbrain-init": "lever_secondbrain.runtime.init",
+    "secondbrain-mcp": "lever_secondbrain.mcp.server",
+    "secondbrain-health": "lever_secondbrain.runtime.health",
+    "secondbrain-capture": "lever_secondbrain.capture.cli",
+    "secondbrain-recall": "lever_secondbrain.recall.cli",
+}
+
+
+def _strip_quoted_segments(cmd_str: str) -> str:
+    return re.sub(r'"[^"]*"|\'[^\']*\'', "", cmd_str)
+
+
+def _strip_unquoted_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or line[idx - 1].isspace():
+                return line[:idx]
+    return line
+
+
+def _extract_doc_cli_commands(doc_path: Path) -> list[dict[str, Any]]:
+    """Extract concrete CLI invocations from a Markdown manual, skipping syntax summaries."""
+    lines = doc_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    in_fence = False
+    fence_char = ""
+    fence_lang = ""
+    buf = ""
+    raw_items: list[tuple[int, bool, str]] = []
+
+    for lineno, raw_line in enumerate(lines, 1):
+        stripped = raw_line.strip()
+        if stripped.startswith(("```", "~~~")):
+            ch = stripped[0]
+            if not in_fence:
+                in_fence = True
+                fence_char = ch
+                fence_lang = stripped[3:].strip().lower()
+                buf = ""
+            elif ch == fence_char:
+                in_fence = False
+                fence_char = ""
+                fence_lang = ""
+                buf = ""
+            continue
+        if in_fence:
+            if fence_lang not in ("", "bash", "sh", "shell", "zsh"):
+                continue
+            cleaned = _strip_unquoted_comment(raw_line).strip()
+            if not cleaned:
+                if buf:
+                    raw_items.append((lineno, True, buf.strip()))
+                    buf = ""
+                continue
+            if cleaned.endswith("\\"):
+                buf += " " + cleaned[:-1].strip()
+                continue
+            full = (buf + " " + cleaned).strip()
+            buf = ""
+            for part in re.split(r"\s*(?:&&|;)\s*", full):
+                if part.strip():
+                    raw_items.append((lineno, True, part.strip()))
+        else:
+            for m in re.finditer(r"`([^`]+)`", raw_line):
+                code = m.group(1).strip()
+                if code:
+                    raw_items.append((lineno, False, code))
+
+    commands: list[dict[str, Any]] = []
+    for lineno, from_fence, cmd_str in raw_items:
+        unquoted = _strip_quoted_segments(cmd_str)
+        if any(tok in cmd_str for tok in ("<mod>", "<subcommand>", "<子命令>", "<模块>")):
+            continue
+        if "|" in unquoted or "..." in unquoted or re.search(r"\[[^\]]*\]", unquoted):
+            continue
+        try:
+            tokens = shlex.split(cmd_str)
+        except ValueError:
+            continue
+        while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+            tokens.pop(0)
+        if not tokens:
+            continue
+
+        if tokens[0] in ("python3", "python") and len(tokens) >= 3 and tokens[1] == "-m" and tokens[2].startswith("lever_secondbrain."):
+            mod_path = tokens[2]
+            rest = tokens[3:]
+        elif tokens[0] in _SHORTCUT_TO_MODULE:
+            mod_path = _SHORTCUT_TO_MODULE[tokens[0]]
+            rest = tokens[1:]
+        else:
+            continue
+
+        if not from_fence and not rest:
+            continue
+
+        norm_rest = [
+            re.sub(
+                r"<([^>]+)>",
+                lambda m: "1" if re.fullmatch(r"(?i)n|num|count|port|days|limit|minutes", m.group(1).strip()) else "dummy",
+                tok,
+            )
+            for tok in rest
+        ]
+        commands.append({
+            "line": lineno,
+            "raw": cmd_str,
+            "from_fence": from_fence,
+            "module": mod_path,
+            "argv": norm_rest,
+        })
+    return commands
+
+
+def _validate_cli_commands_in_process(commands: list[dict[str, Any]]) -> list[str]:
+    class _ParseOk(Exception):
+        pass
+
+    errors: list[str] = []
+    orig_parse_args = argparse.ArgumentParser.parse_args
+
+    def _intercept_parse_args(self: argparse.ArgumentParser, args: Any = None, namespace: Any = None) -> Any:
+        orig_parse_args(self, args=args, namespace=namespace)
+        raise _ParseOk()
+
+    for item in commands:
+        mod_path = item["module"]
+        argv = list(item["argv"])
+        raw = item["raw"]
+        doc_rel = item["doc"]
+        lineno = item["line"]
+        from_fence = bool(item["from_fence"])
+
+        try:
+            mod = importlib.import_module(mod_path)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{doc_rel}:{lineno}: failed to import {mod_path}: {exc} ({raw})")
+            continue
+
+        buf_io = io.StringIO()
+        argparse.ArgumentParser.parse_args = _intercept_parse_args  # type: ignore[method-assign]
+        try:
+            with contextlib.redirect_stdout(buf_io), contextlib.redirect_stderr(buf_io):
+                if hasattr(mod, "_build_parser") and mod_path != "lever_secondbrain.cli":
+                    mod._build_parser().parse_args(argv)
+                else:
+                    rc = int(mod.main(argv))
+                    if rc != 0:
+                        msg = buf_io.getvalue().strip().splitlines()
+                        detail = msg[-1] if msg else f"exit={rc}"
+                        errors.append(f"{doc_rel}:{lineno}: CLI command failed validation ({detail}): {raw}")
+        except _ParseOk:
+            pass
+        except SystemExit as exc:
+            if exc.code != 0:
+                out_txt = buf_io.getvalue().strip()
+                # Inline bare subcommand mention like `secondbrain state` (no sub-subcommand)
+                if (
+                    not from_fence
+                    and mod_path == "lever_secondbrain.cli"
+                    and len(argv) == 1
+                    and "the following arguments are required:" in out_txt
+                ):
+                    continue
+                detail = out_txt.splitlines()[-1] if out_txt else f"exit={exc.code}"
+                errors.append(f"{doc_rel}:{lineno}: invalid CLI syntax/flag ({detail}): {raw}")
+        finally:
+            argparse.ArgumentParser.parse_args = orig_parse_args  # type: ignore[method-assign]
+
+    return errors
+
+
+def _gate_cli_flag_parity(root: Path) -> dict[str, Any]:
+    """Validate runnable CLI commands in USER_MANUAL.md (EN & ZH) against live ArgumentParsers."""
+    errors: list[str] = []
+    all_cmds: list[dict[str, Any]] = []
+    docs_checked = 0
+    for rel in ("docs/USER_MANUAL.md", "docs/zh-CN/USER_MANUAL.md"):
+        doc_path = root / rel
+        if not doc_path.is_file():
+            errors.append(f"missing manual for CLI parity gate: {rel}")
+            continue
+        docs_checked += 1
+        for cmd in _extract_doc_cli_commands(doc_path):
+            cmd["doc"] = rel
+            all_cmds.append(cmd)
+
+    if all_cmds:
+        if root.resolve() == REPO_ROOT.resolve():
+            errors.extend(_validate_cli_commands_in_process(all_cmds))
+        else:
+            runner = (
+                "import argparse, contextlib, importlib, io, json, sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "cmds = json.loads(sys.stdin.read())\n"
+                "class _ParseOk(Exception): pass\n"
+                "orig = argparse.ArgumentParser.parse_args\n"
+                "def fake(self, args=None, namespace=None):\n"
+                "    orig(self, args=args, namespace=namespace)\n"
+                "    raise _ParseOk()\n"
+                "errs = []\n"
+                "for item in cmds:\n"
+                "    mod_path, argv, raw, doc_rel, lineno, from_fence = (\n"
+                "        item['module'], list(item['argv']), item['raw'], item['doc'], item['line'], bool(item['from_fence'])\n"
+                "    )\n"
+                "    try:\n"
+                "        mod = importlib.import_module(mod_path)\n"
+                "    except Exception as exc:\n"
+                "        errs.append(f'{doc_rel}:{lineno}: failed to import {mod_path}: {exc} ({raw})')\n"
+                "        continue\n"
+                "    buf_io = io.StringIO()\n"
+                "    argparse.ArgumentParser.parse_args = fake\n"
+                "    try:\n"
+                "        with contextlib.redirect_stdout(buf_io), contextlib.redirect_stderr(buf_io):\n"
+                "            if hasattr(mod, '_build_parser') and mod_path != 'lever_secondbrain.cli':\n"
+                "                mod._build_parser().parse_args(argv)\n"
+                "            else:\n"
+                "                rc = int(mod.main(argv))\n"
+                "                if rc != 0:\n"
+                "                    msg = buf_io.getvalue().strip().splitlines()\n"
+                "                    errs.append(f\"{doc_rel}:{lineno}: CLI command failed validation ({msg[-1] if msg else rc}): {raw}\")\n"
+                "    except _ParseOk:\n"
+                "        pass\n"
+                "    except SystemExit as exc:\n"
+                "        if exc.code != 0:\n"
+                "            out_txt = buf_io.getvalue().strip()\n"
+                "            if not from_fence and mod_path == 'lever_secondbrain.cli' and len(argv) == 1 and 'the following arguments are required:' in out_txt:\n"
+                "                continue\n"
+                "            detail = out_txt.splitlines()[-1] if out_txt else f'exit={exc.code}'\n"
+                "            errs.append(f'{doc_rel}:{lineno}: invalid CLI syntax/flag ({detail}): {raw}')\n"
+                "    finally:\n"
+                "        argparse.ArgumentParser.parse_args = orig\n"
+                "print(json.dumps(errs))\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-I", "-c", runner, str(root.resolve())],
+                cwd=str(root),
+                input=json.dumps(all_cmds),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=False,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout).strip().splitlines()
+                errors.append(f"CLI parity subprocess failed under {root}: {detail[-1] if detail else proc.returncode}")
+            else:
+                try:
+                    errors.extend(json.loads(proc.stdout))
+                except ValueError as exc:
+                    errors.append(f"invalid CLI parity output under {root}: {exc}")
+
+    return {
+        "ok": len(errors) == 0,
+        "docs_checked": docs_checked,
+        "commands_checked": len(all_cmds),
+        "errors": errors,
+    }
 
 
 def _gate_markdown_links(root: Path, files: list[str]) -> dict[str, Any]:
@@ -508,12 +969,18 @@ def run_release_audit(*, repo_root: Path | None = None, with_tests: bool = False
     g2 = _gate_stdlib_only_ast(root)
     g3 = _gate_capability_doc_sync(root)
     g4 = _gate_markdown_links(root, files)
+    g5 = _gate_pypi_readme_links(root)
+    g6 = _gate_package_data_completeness(root, files)
+    g7 = _gate_cli_flag_parity(root)
 
     gates: dict[str, Any] = {
         "privacy_and_boundaries": g1,
         "stdlib_only_ast": g2,
         "capability_doc_sync": g3,
         "markdown_links": g4,
+        "pypi_readme_links": g5,
+        "package_data_completeness": g6,
+        "cli_flag_parity": g7,
     }
 
     if with_tests:

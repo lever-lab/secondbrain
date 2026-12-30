@@ -23,6 +23,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -620,6 +621,234 @@ def _test_remote_and_streamable_http(base_tmp: Path) -> dict[str, Any]:
         thread.join(timeout=5)
 
 
+def _snapshot_tree(root: Path) -> dict[str, tuple[int, str]]:
+    """Return {rel_posix: (size, sha256)} excluding __pycache__ and .pyc files."""
+    snap: dict[str, tuple[int, str]] = {}
+    if not root.exists():
+        return snap
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        if "__pycache__" in p.parts or p.suffix == ".pyc":
+            continue
+        rel = p.relative_to(root).as_posix()
+        data = p.read_bytes()
+        snap[rel] = (len(data), hashlib.sha256(data).hexdigest())
+    return snap
+
+
+def _test_no_root_cwd_and_env_matrix(base_tmp: Path) -> dict[str, Any]:
+    cell_dir = base_tmp / "cell no-root matrix"
+    home_dir = cell_dir / "home"
+    repo_dir = cell_dir / "clean-repo"
+    outside_cwd = cell_dir / "outside-empty"
+    ws_env_sb = cell_dir / "ws-env-sb"
+    ws_env_repo = cell_dir / "ws-env-repo"
+    ws_cwd = cell_dir / "ws-cwd"
+    for d in (home_dir, outside_cwd, ws_env_sb, ws_env_repo, ws_cwd):
+        d.mkdir(parents=True, exist_ok=True)
+    _copy_clean_repo(REPO_ROOT, repo_dir)
+    repo_before = _snapshot_tree(repo_dir)
+
+    base_env = _clean_env(home_dir)
+    base_env["PYTHONPATH"] = str(repo_dir)
+
+    def run_cli(
+        args: list[str],
+        *,
+        cwd: Path,
+        env_extra: dict[str, str] | None = None,
+        stdin_text: str | None = None,
+    ) -> tuple[str, str]:
+        env = dict(base_env)
+        if env_extra:
+            env.update(env_extra)
+        proc = subprocess.run(
+            [sys.executable, "-m", "lever_secondbrain.cli", *args],
+            cwd=str(cwd),
+            env=env,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(
+                f"cli {args!r} in {cwd} failed (exit={proc.returncode}): stderr={proc.stderr!r} stdout={proc.stdout!r}"
+            )
+        return proc.stdout, proc.stderr
+
+    # 1. SECONDBRAIN_ROOT from outside CWD (without --root)
+    for step_args in (
+        ["init", "--json"],
+        ["note", "--source", "env-sb", "SECONDBRAIN_ROOT matrix note"],
+        ["recall", "index", "--json"],
+        ["health", "--json"],
+    ):
+        out, _ = run_cli(step_args, cwd=outside_cwd, env_extra={"SECONDBRAIN_ROOT": str(ws_env_sb)})
+        if step_args[0] == "health":
+            rep = json.loads(out)
+            assert Path(rep["root"]).resolve() == ws_env_sb.resolve(), rep
+    assert list(outside_cwd.iterdir()) == [], "outside CWD must stay empty when SECONDBRAIN_ROOT is set"
+    assert list((ws_env_sb / "vault" / "01-memory" / "notes").glob("*.md")), "SECONDBRAIN_ROOT note not written"
+
+    # 2. SB_REPO_ROOT from outside CWD (without --root)
+    for step_args in (
+        ["init", "--json"],
+        ["note", "--source", "env-repo", "SB_REPO_ROOT matrix note"],
+        ["recall", "index", "--json"],
+        ["health", "--json"],
+    ):
+        out, _ = run_cli(step_args, cwd=outside_cwd, env_extra={"SB_REPO_ROOT": str(ws_env_repo)})
+        if step_args[0] == "health":
+            rep = json.loads(out)
+            assert Path(rep["root"]).resolve() == ws_env_repo.resolve(), rep
+    assert list(outside_cwd.iterdir()) == [], "outside CWD must stay empty when SB_REPO_ROOT is set"
+    assert list((ws_env_repo / "vault" / "01-memory" / "notes").glob("*.md")), "SB_REPO_ROOT note not written"
+
+    # 3. Initialize ws_cwd, then run all 18 subcommands from CWD=ws_cwd WITHOUT --root or env vars
+    run_cli(["init", "--json"], cwd=ws_cwd, env_extra={"SECONDBRAIN_ROOT": str(ws_cwd)})
+
+    matrix_cmds: list[tuple[str, list[str], str | None]] = [
+        ("init", ["init", "--json"], None),
+        ("note", ["note", "--source", "cwd-note", "CWD matrix note canary"], None),
+        ("dialogue", ["dialogue"], json.dumps({"role": "user", "timestamp": "2026-12-28T09:00:00", "text": "CWD matrix dialogue canary"}) + "\n"),
+        ("capture", ["capture", "append", "--stream", "note", "--source", "cwd-cap", "CWD capture canary"], None),
+        ("state", ["state", "index"], None),
+        ("recall", ["recall", "index", "--json"], None),
+        ("health", ["health", "--json"], None),
+        ("safeguards", ["safeguards", "integrity", "init", "--json"], None),
+        ("views", ["views", "timeline", "--year", "2026", "--json"], None),
+        ("knowledge", ["knowledge", "capture", "CWD knowledge canary"], None),
+        ("backup", ["backup", "status", "--json"], None),
+        ("assets", ["assets", "mounts", "list", "--json"], None),
+        ("media", ["media", "check", "--json"], None),
+        ("query", ["query", "sessions"], None),
+        ("models", ["models"], None),
+        ("jobs", ["jobs", "status", "--locks"], None),
+        ("sync", ["sync", "emit", "--machine", "cwd-edge", "CWD sync canary"], None),
+        ("hook", ["hook", "--format", "json"], None),
+        ("integrity", ["integrity", "status", "--json"], None),
+    ]
+    executed: list[str] = []
+    for label, cmd_args, stdin_payload in matrix_cmds:
+        out, _ = run_cli(cmd_args, cwd=ws_cwd, stdin_text=stdin_payload)
+        if label == "health":
+            rep = json.loads(out)
+            assert Path(rep["root"]).resolve() == ws_cwd.resolve(), rep
+        elif label == "jobs":
+            rep = json.loads(out)
+            assert Path(rep["state_file"]).resolve().is_relative_to(ws_cwd.resolve()) if hasattr(Path, "is_relative_to") else str(ws_cwd.resolve()) in str(Path(rep["state_file"]).resolve()), rep
+        executed.append(label)
+
+    assert list((ws_cwd / "vault" / "01-memory" / "notes").glob("*.md")), "CWD note missing"
+    assert list((ws_cwd / "vault" / "01-memory" / "dialogue").glob("*.md")), "CWD dialogue missing"
+    assert (ws_cwd / ".runtime" / "state" / "fts5.sqlite").is_file(), "CWD fts5.sqlite missing"
+    assert (ws_cwd / ".runtime" / "state" / "upper_fts.sqlite").is_file(), "CWD upper_fts.sqlite missing"
+    assert list((ws_cwd / ".runtime" / "outbox").rglob("*.jsonl")), "CWD outbox packet missing"
+
+    repo_after = _snapshot_tree(repo_dir)
+    assert repo_before == repo_after, "clean source checkout was mutated during no---root CWD/env matrix!"
+    return {"ok": True, "commands_verified": executed, "env_vars_verified": ["SECONDBRAIN_ROOT", "SB_REPO_ROOT"]}
+
+
+def _test_offline_wheel_layout(base_tmp: Path) -> dict[str, Any]:
+    cell_dir = base_tmp / "cell offline wheel"
+    home_dir = cell_dir / "home"
+    site_pkg = cell_dir / "site-packages"
+    bin_dir = cell_dir / "bin"
+    empty_ws = cell_dir / "empty-wheel-ws"
+    for d in (home_dir, site_pkg, bin_dir, empty_ws):
+        d.mkdir(parents=True, exist_ok=True)
+
+    pkg_dst = site_pkg / "lever_secondbrain"
+    shutil.copytree(
+        REPO_ROOT / "lever_secondbrain",
+        pkg_dst,
+        ignore=shutil.ignore_patterns("tests", "__pycache__", "*.pyc"),
+    )
+    shutil.copytree(
+        REPO_ROOT / "templates",
+        pkg_dst / "_templates",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
+    )
+    # Create offline console-script shims so argv[0] matches secondbrain* without pip
+    entry_map = {
+        "secondbrain": ("lever_secondbrain.cli", "main"),
+        "secondbrain-init": ("lever_secondbrain.runtime.init", "main"),
+        "secondbrain-capture": ("lever_secondbrain.capture.cli", "main"),
+        "secondbrain-recall": ("lever_secondbrain.recall.cli", "main"),
+        "secondbrain-health": ("lever_secondbrain.runtime.health", "main"),
+        "secondbrain-mcp": ("lever_secondbrain.mcp.server", "main"),
+    }
+    for script_name, (mod_name, func_name) in entry_map.items():
+        shim = bin_dir / script_name
+        shim.write_text(
+            "import sys\n"
+            f"sys.path.insert(0, {str(site_pkg.resolve())!r})\n"
+            f"from {mod_name} import {func_name}\n"
+            f"raise SystemExit({func_name}())\n",
+            encoding="utf-8",
+        )
+
+    site_before = _snapshot_tree(site_pkg)
+    env = _clean_env(home_dir)
+    env["PYTHONPATH"] = str(site_pkg)
+
+    def run_shim(script_name: str, args: list[str], *, stdin_text: str | None = None) -> str:
+        proc = subprocess.run(
+            [sys.executable, str(bin_dir / script_name), *args],
+            cwd=str(empty_ws),
+            env=env,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(
+                f"wheel shim {script_name} {args!r} failed (exit={proc.returncode}): stderr={proc.stderr!r} stdout={proc.stdout!r}"
+            )
+        return proc.stdout
+
+    init_rep = json.loads(run_shim("secondbrain", ["init", "--json"]))
+    assert Path(init_rep["root"]).resolve() == empty_ws.resolve(), init_rep
+    assert (empty_ws / "vault" / "00-principles" / "00-personal-principles.md").is_file()
+    demo_rep = json.loads(run_shim("secondbrain-init", ["--demo", "--json"]))
+    assert demo_rep.get("ok") is True, demo_rep
+    run_shim("secondbrain-capture", ["append", "--stream", "note", "--source", "wheel-sim", "Wheel layout canary"])
+    run_shim("secondbrain", ["state", "index"])
+    run_shim("secondbrain-recall", ["index", "--json"])
+    brief_rep = json.loads(run_shim("secondbrain-recall", ["brief", "--json"]))
+    assert isinstance(brief_rep.get("manifest_one_liner"), str) and brief_rep["manifest_one_liner"], brief_rep
+    run_shim("secondbrain", ["safeguards", "integrity", "init", "--json"])
+    health_rep = json.loads(run_shim("secondbrain-health", ["--json"]))
+    assert health_rep.get("status") == "ok" and Path(health_rep["root"]).resolve() == empty_ws.resolve(), health_rep
+    hook_rep = json.loads(run_shim("secondbrain", ["hook", "--format", "json"]))
+    assert isinstance(hook_rep.get("additionalContext"), str) and "[Manifest]" in hook_rep["additionalContext"], hook_rep
+
+    mcp_in = "".join([
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}) + "\n",
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n",
+        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sb_brief", "arguments": {}}}) + "\n",
+    ])
+    mcp_out = run_shim("secondbrain-mcp", [], stdin_text=mcp_in)
+    mcp_frames = [json.loads(ln) for ln in mcp_out.splitlines() if ln.strip()]
+    assert len(mcp_frames) == 3, mcp_frames
+    assert {t["name"] for t in mcp_frames[1]["result"]["tools"]} == set(EXPECTED_MCP_TOOLS)
+    assert not mcp_frames[2]["result"].get("isError"), mcp_frames[2]
+
+    site_after = _snapshot_tree(site_pkg)
+    assert site_before == site_after, "simulated site-packages/ was modified during wheel-layout E2E!"
+    return {"ok": True, "scripts_verified": sorted(entry_map.keys()), "site_packages_clean": True}
+
+
 def run_cleanroom() -> dict[str, Any]:
     t0 = time.perf_counter()
     results: dict[str, Any] = {
@@ -627,6 +856,8 @@ def run_cleanroom() -> dict[str, Any]:
         "hosts": {},
         "empty_history_demo": None,
         "remote_and_streamable_http": None,
+        "no_root_cwd_and_env_matrix": None,
+        "offline_wheel_layout": None,
         "errors": [],
     }
     with tempfile.TemporaryDirectory(prefix="sb-cleanroom-") as tmp_str:
@@ -653,6 +884,20 @@ def run_cleanroom() -> dict[str, Any]:
             results["remote_and_streamable_http"] = {"ok": False, "error": str(exc)}
             results["errors"].append(f"remote_and_streamable_http: {exc}")
 
+        try:
+            results["no_root_cwd_and_env_matrix"] = _test_no_root_cwd_and_env_matrix(base_tmp)
+        except Exception as exc:  # noqa: BLE001
+            results["ok"] = False
+            results["no_root_cwd_and_env_matrix"] = {"ok": False, "error": str(exc)}
+            results["errors"].append(f"no_root_cwd_and_env_matrix: {exc}")
+
+        try:
+            results["offline_wheel_layout"] = _test_offline_wheel_layout(base_tmp)
+        except Exception as exc:  # noqa: BLE001
+            results["ok"] = False
+            results["offline_wheel_layout"] = {"ok": False, "error": str(exc)}
+            results["errors"].append(f"offline_wheel_layout: {exc}")
+
     results["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
     return results
 
@@ -673,6 +918,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - host:{host:<12} {'PASS' if item.get('ok') else 'FAIL'}")
         print(f"  - empty_demo      {'PASS' if (rep['empty_history_demo'] or {}).get('ok') else 'FAIL'}")
         print(f"  - remote_http_mcp {'PASS' if (rep['remote_and_streamable_http'] or {}).get('ok') else 'FAIL'}")
+        print(f"  - no_root_matrix  {'PASS' if (rep['no_root_cwd_and_env_matrix'] or {}).get('ok') else 'FAIL'}")
+        print(f"  - wheel_layout    {'PASS' if (rep['offline_wheel_layout'] or {}).get('ok') else 'FAIL'}")
         for err in rep["errors"]:
             print(f"ERROR: {err}", file=sys.stderr)
     return 0 if rep["ok"] else 1

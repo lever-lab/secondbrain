@@ -50,7 +50,7 @@ from lever_secondbrain.recall import upper_index as UI
 from lever_secondbrain.runtime import health as HEALTH
 from lever_secondbrain.runtime import privacy as privacy_mod
 from lever_secondbrain.runtime.filelock import file_lock
-from lever_secondbrain.runtime.paths import repo_root_of, resolve_template_path
+from lever_secondbrain.runtime.paths import _is_installed_wheel, repo_root_of, resolve_template_path
 from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 from lever_secondbrain.runtime.toml_compat import loads as toml_loads
 from lever_secondbrain.state import fts as FTS
@@ -87,8 +87,6 @@ MACOS_LAUNCHD_LABEL = "io.secondbrain.capture"
 CRON_BLOCK_BEGIN = "# BEGIN secondbrain-capture"
 CRON_BLOCK_END = "# END secondbrain-capture"
 WINDOWS_SCHEDULER_TASK_NAME = "SecondBrain-Capture-Tick"
-
-_TOML_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
 
 
 class InitError(RuntimeError):
@@ -370,27 +368,47 @@ def discover_summary(
 
     discovered_count = len(items)
     large_history_hint: str | None = None
+    wheel_mode = _is_installed_wheel()
     if discovered_count > 0:
         recommended_mode = "real_log_first_hydrate"
         if total_files > LARGE_HISTORY_FILES_THRESHOLD or total_bytes > LARGE_HISTORY_BYTES_THRESHOLD:
+            tick_since_cmd = (
+                "secondbrain capture tick --with-index --since-days 30"
+                if wheel_mode
+                else "python3 -m lever_secondbrain.capture.cli tick --with-index --since-days 30"
+            )
             large_history_hint = (
                 f"Detected large local history ({total_files} files, {round(total_bytes / (1024 * 1024), 1)} MiB). "
                 "Consider fast initial hydration with "
-                "`python3 -m lever_secondbrain.capture.cli tick --with-index --since-days 30` "
+                f"`{tick_since_cmd}` "
                 "and backfilling older history later."
             )
-        next_step_hint = (
-            "Review discovered sources and previews, confirm immutable 01-memory vs mutable 02-spaces routing, "
-            "then run `python3 -m lever_secondbrain.capture.cli discover --write-config` and "
-            "`python3 -m lever_secondbrain.capture.cli tick --with-index --json`."
-        )
+        if wheel_mode:
+            next_step_hint = (
+                "Review discovered sources and previews, confirm immutable 01-memory vs mutable 02-spaces routing, "
+                "then run `secondbrain capture discover --write-config` and "
+                "`secondbrain capture tick --with-index --json`."
+            )
+        else:
+            next_step_hint = (
+                "Review discovered sources and previews, confirm immutable 01-memory vs mutable 02-spaces routing, "
+                "then run `python3 -m lever_secondbrain.capture.cli discover --write-config` and "
+                "`python3 -m lever_secondbrain.capture.cli tick --with-index --json`."
+            )
     else:
         recommended_mode = "empty_local_history"
-        next_step_hint = (
-            "No local agent logs found yet. Run `python3 -m lever_secondbrain.runtime.init --demo --json` "
-            "to try SecondBrain in an isolated sandbox (.runtime/demo-vault/), or connect MCP "
-            "with `--install-mcp <host>` to accumulate memories starting from your next chat."
-        )
+        if wheel_mode:
+            next_step_hint = (
+                "No local agent logs found yet. Run `secondbrain init --demo --json` "
+                "to try SecondBrain in an isolated sandbox (.runtime/demo-vault/), or connect MCP "
+                "with `secondbrain init --install-mcp <host>` to accumulate memories starting from your next chat."
+            )
+        else:
+            next_step_hint = (
+                "No local agent logs found yet. Run `python3 -m lever_secondbrain.runtime.init --demo --json` "
+                "to try SecondBrain in an isolated sandbox (.runtime/demo-vault/), or connect MCP "
+                "with `--install-mcp <host>` to accumulate memories starting from your next chat."
+            )
 
     return {
         "ok": True,
@@ -613,7 +631,11 @@ def run_demo(
         "preflight_hits": int(preflight_res.get("total_hits") or 0),
         "ai_stop_leaked": ai_stop_leaked,
         "health_status": health_res.get("status"),
-        "cleanup_command": "python3 -m lever_secondbrain.runtime.init --clean-demo",
+        "cleanup_command": (
+            "secondbrain init --clean-demo"
+            if _is_installed_wheel()
+            else "python3 -m lever_secondbrain.runtime.init --clean-demo"
+        ),
     }
 
 
@@ -742,10 +764,9 @@ def _merge_codex_toml(existing_text: str, entry: dict[str, Any]) -> tuple[str, l
     kept_lines: list[str] = []
     skipping = False
     for line in normalized_existing.splitlines(keepends=True):
-        m = _TOML_HEADER_RE.match(line)
-        if m:
-            section_name = m.group(1).strip()
-            if section_name == "mcp_servers.secondbrain" or section_name.startswith("mcp_servers.secondbrain."):
+        parts = _parse_toml_header_parts(line)
+        if parts is not None:
+            if len(parts) >= 2 and parts[0] == "mcp_servers" and parts[1] == "secondbrain":
                 skipping = True
                 continue
             skipping = False
@@ -827,14 +848,16 @@ _TOML_KEY_EQ_RE = re.compile(r'^(\s*)([A-Za-z0-9_.-]+|"[^"]+"|\'[^\']+\')(\s*=\s
 
 
 def _toml_section_parts(section: str) -> list[str]:
-    """Split a TOML table header into unquoted path segments."""
+    """Split a TOML table header or dotted key into unquoted path segments."""
     parts: list[str] = []
     buf: list[str] = []
+    has_segment = False
     quote: str | None = None
     escaped = False
+    esc_map = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
     for ch in section.strip():
         if escaped:
-            buf.append(ch)
+            buf.append(esc_map.get(ch, ch))
             escaped = False
             continue
         if quote == '"' and ch == "\\":
@@ -848,13 +871,87 @@ def _toml_section_parts(section: str) -> list[str]:
             continue
         if ch in ('"', "'"):
             quote = ch
+            has_segment = True
         elif ch == ".":
-            parts.append("".join(buf).strip())
+            seg = "".join(buf)
+            parts.append(seg if has_segment else seg.strip())
             buf = []
-        else:
+            has_segment = False
+        elif not ch.isspace():
             buf.append(ch)
-    parts.append("".join(buf).strip())
+    seg = "".join(buf)
+    if has_segment or seg.strip():
+        parts.append(seg if has_segment else seg.strip())
     return [p for p in parts if p]
+
+
+def _parse_toml_header_parts(line: str) -> list[str] | None:
+    """Parse `[table.path]` or `[[array.path]]` header into segments, respecting quotes."""
+    s = line.strip()
+    if not s.startswith("["):
+        return None
+    is_array = s.startswith("[[")
+    idx = 2 if is_array else 1
+    quote: str | None = None
+    escaped = False
+    n = len(s)
+    close_pos = -1
+    while idx < n:
+        ch = s[idx]
+        if escaped:
+            escaped = False
+            idx += 1
+            continue
+        if quote == '"' and ch == "\\":
+            escaped = True
+            idx += 1
+            continue
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            idx += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            idx += 1
+            continue
+        if ch == "]":
+            if is_array:
+                if idx + 1 < n and s[idx + 1] == "]":
+                    close_pos = idx
+                    break
+                return None
+            close_pos = idx
+            break
+        idx += 1
+    if close_pos < 0 or quote is not None:
+        return None
+    after_start = close_pos + (2 if is_array else 1)
+    trailing = s[after_start:].strip()
+    if trailing and not trailing.startswith("#"):
+        return None
+    inner = s[2 if is_array else 1 : close_pos].strip()
+    if not inner:
+        return None
+    in_q: str | None = None
+    esc = False
+    for ch in inner:
+        if esc:
+            esc = False
+            continue
+        if in_q == '"' and ch == "\\":
+            esc = True
+            continue
+        if in_q is not None:
+            if ch == in_q:
+                in_q = None
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+        elif ch in (",", "=", "[", "]"):
+            return None
+    parts = _toml_section_parts(inner)
+    return parts if parts else None
 
 
 def _split_toml_value_and_comment(rhs: str) -> tuple[str, str]:
@@ -988,9 +1085,9 @@ def _redact_toml_for_preview(text: str, *, repo_root: Path) -> str:
             continue
 
         stripped = body.strip()
-        m_sec = re.match(r"^\[([^\[\]]+)\]\s*(?:#.*)?$", stripped)
-        if m_sec:
-            cur_parts = _toml_section_parts(m_sec.group(1))
+        header_parts = _parse_toml_header_parts(stripped)
+        if header_parts is not None:
+            cur_parts = header_parts
             out_lines.append(line)
             continue
 
@@ -1368,7 +1465,10 @@ def _is_managed_launchd_plist(plist_path: Path) -> bool:
     if data.get("Label") != MACOS_LAUNCHD_LABEL:
         return False
     prog = data.get("ProgramArguments")
-    return isinstance(prog, list) and any("lever_secondbrain.capture.cli" in str(arg) for arg in prog)
+    return isinstance(prog, list) and any(
+        ("lever_secondbrain.capture.cli" in str(arg) or "engine.capture.cli" in str(arg))
+        for arg in prog
+    )
 
 
 def _macos_launchd_plist_path(home: Path | None = None) -> Path:

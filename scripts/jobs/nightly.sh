@@ -8,7 +8,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="${SB_REPO_ROOT:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
+REPO_ROOT="${SB_REPO_ROOT:-${SECONDBRAIN_ROOT:-$(cd "${SCRIPT_DIR}/../.." && pwd)}}"
+export SB_REPO_ROOT="${REPO_ROOT}"
 cd "${REPO_ROOT}" || exit 1
 
 if [ -n "${SB_REQUIRE_MOUNT:-}" ] && [ ! -d "${SB_REQUIRE_MOUNT}" ]; then
@@ -36,11 +37,16 @@ fi
 TODAY="${SB_DATE:-$(date '+%Y-%m-%d')}"
 OVERALL=0
 
+RUN_LOCKED_JOB="${REPO_ROOT}/scripts/run_locked_job.sh" # fallback when REPO_ROOT is a separate workspace
+if [ ! -x "${RUN_LOCKED_JOB}" ]; then
+  RUN_LOCKED_JOB="${SCRIPT_DIR}/../run_locked_job.sh" # script-dir fallback
+fi
+
 run_step() {
   local task="$1"
   shift
   local out status ts
-  out="$("${REPO_ROOT}/scripts/run_locked_job.sh" "${task}" -- "$@" 2>&1)"
+  out="$("${RUN_LOCKED_JOB}" "${task}" -- "$@" 2>&1)"
   status=$?
   ts="$(date '+%Y-%m-%d %H:%M:%S')"
   {
@@ -52,31 +58,31 @@ run_step() {
   fi
 }
 
-run_step "capture-scan" "${PYTHON_BIN}" -m lever_secondbrain.knowledge.cli capture-scan --date "${TODAY}"
+run_step "capture-scan" "${PYTHON_BIN}" -m lever_secondbrain.knowledge.cli --root "${REPO_ROOT}" capture-scan --date "${TODAY}"
 
 if [ "${SB_SKIP_VIEWS:-0}" != "1" ]; then
-  run_step "daily-digest" "${PYTHON_BIN}" -m lever_secondbrain.views.cli build --date "${TODAY}" --json
+  run_step "daily-digest" "${PYTHON_BIN}" -m lever_secondbrain.views.cli --root "${REPO_ROOT}" build --date "${TODAY}" --json
 fi
 
 # daily-review returns exit 3 when open items require attention (not a process crash).
 run_step "daily-review" "${PYTHON_BIN}" -c '
 import subprocess, sys
-proc = subprocess.run([sys.executable, "-m", "lever_secondbrain.safeguards.cli", "daily-review"])
+proc = subprocess.run([sys.executable, "-m", "lever_secondbrain.safeguards.cli", "--root", sys.argv[1], "daily-review"])
 sys.exit(0 if proc.returncode in (0, 3) else proc.returncode)
-'
+' "${REPO_ROOT}"
 
-run_step "promote-scan" "${PYTHON_BIN}" -m lever_secondbrain.safeguards.cli promote-scan
+run_step "promote-scan" "${PYTHON_BIN}" -m lever_secondbrain.safeguards.cli --root "${REPO_ROOT}" promote-scan
 
-run_step "fts-index" "${PYTHON_BIN}" -m lever_secondbrain.state.cli index
+run_step "fts-index" "${PYTHON_BIN}" -m lever_secondbrain.state.cli --root "${REPO_ROOT}" index
 
-run_step "upper-index" "${PYTHON_BIN}" -m lever_secondbrain.recall.cli index
+run_step "upper-index" "${PYTHON_BIN}" -m lever_secondbrain.recall.cli --root "${REPO_ROOT}" index
 
 if [ -f "${REPO_ROOT}/.runtime/state/memory_integrity.json" ]; then
-  run_step "integrity-check" "${PYTHON_BIN}" -m lever_secondbrain.safeguards.cli integrity checkpoint --json
+  run_step "integrity-check" "${PYTHON_BIN}" -m lever_secondbrain.safeguards.cli --root "${REPO_ROOT}" integrity checkpoint --json
 fi
 
 if [ "${SB_SKIP_BACKUP:-0}" != "1" ] && [ -f "${REPO_ROOT}/.runtime/backup.toml" ]; then
-  run_step "backup" "${PYTHON_BIN}" -m lever_secondbrain.backup.cli run --json
+  run_step "backup" "${PYTHON_BIN}" -m lever_secondbrain.backup.cli --root "${REPO_ROOT}" run --json
 fi
 
 exit "${OVERALL}"

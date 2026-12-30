@@ -862,24 +862,24 @@ def make_handler(
                 hits = query_entries(
                     date=params.get("date"), start=params.get("start"), end=params.get("end"),
                     stream=params.get("stream"), source=params.get("source"), session=params.get("session"),
-                    q=params.get("q"), limit=q_limit, repo_root=repo_root,
+                    q=params.get("q"), limit=q_limit, repo_root=resolved_root,
                 )
                 self._send(200, {"results": [dataclasses.asdict(h) for h in hits]})
                 return
             if url.path.startswith("/v1/session/"):
                 sid = unquote(url.path[len("/v1/session/"):])
-                hits = get_session(sid, stream=params.get("stream"), repo_root=repo_root)
+                hits = get_session(sid, stream=params.get("stream"), repo_root=resolved_root)
                 self._send(200, {"results": [dataclasses.asdict(h) for h in hits]})
                 return
             if url.path == "/v1/sessions":
-                items = list_sessions(params.get("date"), params.get("source"), params.get("stream"), repo_root)
+                items = list_sessions(params.get("date"), params.get("source"), params.get("stream"), resolved_root)
                 self._send(200, {"results": items})
                 return
             if url.path == "/v1/entry":
                 if not params.get("path") or not params.get("id"):
                     self._send(400, {"error": "path and id are required"})
                     return
-                hit = get_by_coordinate(f"{params['path']}#{params['id']}", repo_root=repo_root)
+                hit = get_by_coordinate(f"{params['path']}#{params['id']}", repo_root=resolved_root)
                 if hit is None:
                     self._send(404, {"error": "not_found"})
                     return
@@ -946,13 +946,13 @@ def make_handler(
                 self._send(400, {"error": str(exc)})
                 return
             records = payload["records"]
-            incoming = default_incoming_dir(repo_root)
+            incoming = default_incoming_dir(resolved_root)
             folder = incoming / machine
             folder.mkdir(parents=True, exist_ok=True)
             stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
             packet = folder / f"remote-{stamp}-{uuid.uuid4().hex[:8]}.jsonl"
             packet.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
-            report = ingest_incoming(incoming, repo_root=repo_root)
+            report = ingest_incoming(incoming, repo_root=resolved_root)
             self._send(200 if report["ok"] else 422, {
                 "ok": report["ok"],
                 "received": len(records),

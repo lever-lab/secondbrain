@@ -4,9 +4,11 @@ English | [简体中文](zh-CN/AGENT_ONBOARDING.md)
 
 Hand this document to any coding agent (**Claude Code, Codex, Antigravity, DSH, WorkBuddy, Qwen Code, or Cursor**) to bootstrap a local personal SecondBrain deterministically without hand-editing host configs or blindly scanning private disks.
 
+- **Documentation Site:** [https://lever-lab.github.io/secondbrain/docs/AGENT_ONBOARDING/](https://lever-lab.github.io/secondbrain/docs/AGENT_ONBOARDING/)
 - **Public repository URL:** `https://github.com/lever-lab/secondbrain.git`
+- **PyPI / `pipx` package:** `pip install lever-secondbrain` / `pipx install lever-secondbrain` (provides unified `secondbrain` CLI + 5 direct shortcuts `secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, `secondbrain-recall`; operates on CWD by default, or `--root PATH` / `SECONDBRAIN_ROOT` / `SB_REPO_ROOT`)
 - **No-`git` zip archive URL (Windows/minimal hosts):** `https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip`
-- **Prerequisites:** **Python 3.9+ standard library** (zero third-party `pip` packages; macOS is the primary native development environment with full test & benchmark verification, while automatic push CI verifies Linux Python 3.9 / 3.12, Windows Python 3.12, and offline Docker Cleanroom, plus manual `.github/workflows/ci-macos.yml`) and `git` (or the zip archive above; minimal Linux environments may need `python3` and `git` installed first).
+- **Prerequisites:** **Python 3.9+ standard library** (zero third-party `pip` packages; macOS is the primary native development environment with full test & benchmark verification, while automatic push CI verifies Linux Python 3.9 / 3.12, Windows Python 3.12, and offline Docker Cleanroom, plus manual `.github/workflows/ci-macos.yml`) and `git` (or the zip archive above; minimal Linux environments may need `python3` and `git` installed first). If using editable install (`pip install -e .`), `pip >= 21.3` (PEP 660) is required — upgrade `pip` first on older macOS `/usr/bin/python3` (`python3 -m pip install --upgrade pip`).
 - **Cursor note:** `--install-mcp cursor` configures MCP read/fast-capture seamlessly; automatic chat-log capture currently targets the 6 Tier-1 hosts (`claude_code`, `codex`, `agy`, `dsh`, `workbuddy`, `qwen`) or DIY integrations.
 
 ## Core Interaction Protocol: Two-Way Doors Auto, One Consolidated Confirmation
@@ -41,7 +43,10 @@ Hand this document to any coding agent (**Claude Code, Codex, Antigravity, DSH, 
 
 ### Phase 0: Resolve Python & Repository Source First
 
-- **macOS / Linux:** verify `python3 --version` (>= 3.9) and `git --version`, then clone:
+- **Package install (`pip` / `pipx` — no `git` clone needed):**
+  - Run `pipx install lever-secondbrain` (or `pip install lever-secondbrain`), `cd` into your target vault directory (or set `SECONDBRAIN_ROOT` / `SB_REPO_ROOT` or pass `--root PATH`), and substitute `secondbrain <subcommand>` (`secondbrain init`, `secondbrain capture`, `secondbrain recall`, `secondbrain safeguards`, `secondbrain health`, `secondbrain hook`) for `python3 -m lever_secondbrain.<module>` in Phases 1–4 below.
+  - Note: in wheel/`pipx` installs, `secondbrain` defaults to your current working directory (`CWD`) and never writes into `site-packages/`. For editable installs (`pip install -e .`), ensure `pip >= 21.3` first.
+- **macOS / Linux (`git clone`):** verify `python3 --version` (>= 3.9) and `git --version`, then clone:
   ```bash
   git clone https://github.com/lever-lab/secondbrain.git
   cd secondbrain
@@ -96,26 +101,32 @@ Present a concise half-screen summary covering all 7 items for **one** confirmat
 
 ### Phase 3: Apply & End-to-End Verification (After Confirmation)
 
+> **Zero-history guard (`discovered_count == 0`):** Check `discovered_count` from Phase 1 (`--discover-summary --json`). **Only** run `discover --write-config`, `capture tick --with-index`, and `--install-scheduler --apply` when `discovered_count > 0` (or after the user adds a source). If `discovered_count == 0` on a fresh machine, skip `tick` and `--install-scheduler` (otherwise `tick` exits `2` on `config_missing`), run `recall index`, `safeguards integrity init`, `--install-mcp`, and `health`, and direct the user to `--demo` or their first MCP chat.
+
 ```bash
-# 1. Write capture_sources.toml (never overwrites existing config unless --force; --machine is optional)
-python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID"
+# 1. If discovered_count > 0: write capture_sources.toml and hydrate real logs + FTS5 index
+#    (add --since-days 30 to `tick` if user chose fast first-hydrate; never overwrites existing config unless --force)
+if [ "$DISCOVERED_COUNT" -gt 0 ]; then
+  python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID"
+  python3 -m lever_secondbrain.capture.cli tick --with-index --json
+fi
 
-# 2. Hydrate real logs + incremental FTS5 index (add --since-days 30 if user chose fast first-hydrate)
-python3 -m lever_secondbrain.capture.cli tick --with-index --json
-
-# 3. Build upper-space index & seal 01-memory Genesis integrity chain
+# 2. Build upper-space index & seal 01-memory Genesis integrity chain
 python3 -m lever_secondbrain.recall.cli index --json
 python3 -m lever_secondbrain.safeguards.cli integrity init --json
 
-# 4. Losslessly apply host MCP config (preserves initial .bak backup + atomic replace; disk secrets untouched)
+# 3. Losslessly apply host MCP config (preserves initial .bak backup + atomic replace; disk secrets untouched)
 python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --apply --json
 
-# 5. Enable & verify the 2-minute background auto-capture scheduler (unless user opted out in Phase 2)
-python3 -m lever_secondbrain.runtime.init --install-scheduler --apply --json
+# 4. If discovered_count > 0 (or capture_sources.toml exists) and user did not opt out:
+#    enable & verify the 2-minute background auto-capture scheduler
 #    (Uninstall cleanly anytime: python3 -m lever_secondbrain.runtime.init --uninstall-scheduler --apply --json)
+if [ "$DISCOVERED_COUNT" -gt 0 ]; then
+  python3 -m lever_secondbrain.runtime.init --install-scheduler --apply --json
+fi
 
-# 6. Verify full health (remains green OK even without .runtime/models.env) & SessionStart hook
-#    (replace REPO_ROOT with the absolute path to your cloned secondbrain directory)
+# 5. Verify full health (remains green OK even without .runtime/models.env) & SessionStart hook
+#    (replace REPO_ROOT with the absolute path to your workspace/repo; in pip/pipx installs use `secondbrain hook --format json`)
 python3 -m lever_secondbrain.runtime.health --recent-reads 10
 python3 scripts/hook_session_start.py --root "REPO_ROOT" --format json
 ```

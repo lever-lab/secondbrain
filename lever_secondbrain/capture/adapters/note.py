@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from lever_secondbrain.capture.writer import CaptureEntry, WriteResult, append_entry
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 DEFAULT_SOURCE = "quick-note"
 
@@ -63,6 +64,7 @@ def capture_note(
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdio(include_stdin=True)
     parser = argparse.ArgumentParser(description="Append a quick note into 01-memory/notes/")
     parser.add_argument("text", nargs="*", help="Note text; omit to read from stdin")
     parser.add_argument("--source", default=DEFAULT_SOURCE, help="Source label (default: quick-note)")

@@ -64,6 +64,100 @@ jobs:
       - name: Run cleanroom end-to-end matrix
         run: python scripts/cleanroom_e2e.py --json
 
+      - name: Install build tooling (build-time only, pinned range)
+        run: python -m pip install --no-cache-dir "build>=1.2.2,<2"
+
+      - name: Wheel build & cleanroom wheel-install E2E (no --root, zero site-packages writes)
+        run: |
+          python -c '
+          import hashlib, json, os, pathlib, subprocess, sys, tempfile, venv
+
+          def snap(root):
+              out = {}
+              for p in sorted(root.rglob("*")):
+                  if not p.is_file() or "__pycache__" in p.parts or p.suffix == ".pyc":
+                      continue
+                  data = p.read_bytes()
+                  out[p.relative_to(root).as_posix()] = (len(data), hashlib.sha256(data).hexdigest())
+              return out
+
+          with tempfile.TemporaryDirectory(prefix="sb-wheel-ci-") as td:
+              tmp = pathlib.Path(td).resolve()
+              dist_dir = tmp / "dist"
+              dist_dir.mkdir()
+              subprocess.run([sys.executable, "-m", "build", "--wheel", "--outdir", str(dist_dir)], check=True)
+              wheels = list(dist_dir.glob("*.whl"))
+              assert len(wheels) == 1, f"expected 1 wheel, got {wheels}"
+
+              venv_dir = tmp / "venv"
+              venv.create(venv_dir, with_pip=True)
+              bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+              vpy = bin_dir / ("python.exe" if os.name == "nt" else "python")
+              subprocess.run([str(vpy), "-m", "pip", "install", "--no-deps", str(wheels[0])], check=True)
+
+              sp_str = subprocess.check_output(
+                  [str(vpy), "-c", "import sysconfig; print(sysconfig.get_path(\"purelib\"))"],
+                  text=True,
+              ).strip()
+              sp = pathlib.Path(sp_str).resolve()
+              before = snap(sp)
+
+              def exe(name):
+                  p = bin_dir / (f"{name}.exe" if os.name == "nt" else name)
+                  assert p.is_file(), f"missing console script: {p}"
+                  return str(p)
+
+              ws_en = tmp / "ws_en"
+              ws_zh = tmp / "ws_zh"
+              ws_en.mkdir()
+              ws_zh.mkdir()
+              env = {k: v for k, v in os.environ.items() if k not in ("SECONDBRAIN_ROOT", "SB_REPO_ROOT", "PYTHONPATH")}
+              env["PYTHONUTF8"] = "1"
+
+              def run_ws(cmd, cwd=ws_en, stdin_text=None):
+                  p = subprocess.run(cmd, cwd=str(cwd), env=env, input=stdin_text, capture_output=True, text=True, encoding="utf-8", check=False)
+                  assert p.returncode == 0, f"{cmd} failed ({p.returncode}): stderr={p.stderr!r} stdout={p.stdout!r}"
+                  return p.stdout
+
+              init_rep = json.loads(run_ws([exe("secondbrain-init"), "--json"]))
+              assert pathlib.Path(init_rep["root"]).resolve() == ws_en, init_rep
+              assert (ws_en / "vault" / "00-principles" / "00-personal-principles.md").is_file()
+              demo_rep = json.loads(run_ws([exe("secondbrain-init"), "--demo", "--json"]))
+              assert demo_rep.get("ok") is True, demo_rep
+              run_ws([exe("secondbrain-capture"), "append", "--stream", "note", "--source", "ci-wheel", "Wheel CI canary"])
+              run_ws([exe("secondbrain"), "state", "index"])
+              run_ws([exe("secondbrain-recall"), "index", "--json"])
+              brief_rep = json.loads(run_ws([exe("secondbrain-recall"), "brief", "--json"]))
+              assert isinstance(brief_rep.get("manifest_one_liner"), str) and brief_rep["manifest_one_liner"], brief_rep
+              kb_rep = json.loads(run_ws([exe("secondbrain"), "knowledge", "brief"]))
+              assert pathlib.Path(kb_rep["path"]).resolve().is_relative_to(ws_en), kb_rep
+              assert json.loads(run_ws([exe("secondbrain"), "safeguards", "integrity", "init", "--json"])).get("ok") is True
+              assert json.loads(run_ws([exe("secondbrain"), "safeguards", "integrity", "verify", "--json"])).get("ok") is True
+              health_rep = json.loads(run_ws([exe("secondbrain-health"), "--json"]))
+              assert health_rep.get("status") == "ok" and pathlib.Path(health_rep["root"]).resolve() == ws_en, health_rep
+              ver_out = run_ws([exe("secondbrain"), "--version"]).strip()
+              assert ver_out.startswith("secondbrain "), ver_out
+
+              mcp_in = "\n".join([
+                  json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+                  json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+                  json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sb_brief", "arguments": {}}}),
+              ]) + "\n"
+              mcp_out = run_ws([exe("secondbrain-mcp")], stdin_text=mcp_in)
+              frames = [json.loads(ln) for ln in mcp_out.splitlines() if ln.strip()]
+              assert len(frames) == 3, frames
+              assert {t["name"] for t in frames[1]["result"]["tools"]} == {"sb_brief", "sb_recall", "sb_preflight", "sb_trace", "sb_capture"}
+              assert not frames[2]["result"].get("isError"), frames[2]
+
+              zh_rep = json.loads(run_ws([exe("secondbrain"), "init", "--lang", "zh-CN", "--json"], cwd=ws_zh))
+              assert pathlib.Path(zh_rep["root"]).resolve() == ws_zh, zh_rep
+              assert (ws_zh / ".runtime" / "paths.local.toml").is_file()
+
+              after = snap(sp)
+              assert before == after, "site-packages was mutated during wheel E2E!"
+              print("WHEEL_CLEANROOM_E2E_OK:", ver_out)
+          '
+
   cleanroom-docker:
     name: Linux / Offline Cleanroom Docker (Python 3.12)
     runs-on: ubuntu-latest

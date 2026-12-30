@@ -4,13 +4,37 @@ All notable public releases of **SecondBrain** (`lever-lab/secondbrain`) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.2] - Unreleased
 
-### Planned (Next Release)
+### Added
 
-- **Automatic Migration for Legacy `v0.1.0` (`engine.*`) MCP & Scheduler Configs**:
-  - **Problem:** Renaming the top-level Python package from `engine` (`v0.1.0`) to `lever_secondbrain` (`v0.1.1`) causes previously installed `v0.1.0` host MCP entries (`-m engine.mcp.server`) and background capture schedulers (`-m engine.capture.cli`) to fail with `ModuleNotFoundError: No module named 'engine'`. On macOS specifically, `lever_secondbrain/runtime/init.py` (`_is_managed_launchd_plist()`) only accepts plists referencing `lever_secondbrain.capture.cli`, so `--install-scheduler` and `--uninstall-scheduler` refuse to replace or remove an existing `v0.1.0` `io.secondbrain.capture.plist`.
-  - **Planned Fix:** Update `_is_managed_launchd_plist()` to recognize legacy `v0.1.0` plists (`Label == "io.secondbrain.capture"` with `engine.capture.cli`) for safe in-place replacement/uninstallation, and extend `secondbrain-init` (`--dry-run` / `--apply`) to detect and migrate legacy `engine.mcp.server` host entries and `engine.capture.cli` scheduler definitions automatically with full unit-test coverage.
+- **Unified `secondbrain` Console Dispatcher (`lever_secondbrain/cli.py`, `lever_secondbrain/__main__.py`, `lever_secondbrain/runtime/hook.py`, `pyproject.toml`)**:
+  - Added the top-level `secondbrain` console entrypoint (and `python3 -m lever_secondbrain ...`) covering all 23 subcommands (`init`, `health`, `capture`, `recall`, `mcp`, `query`, `query-server`, `state`, `views`, `knowledge`, `safeguards`, `integrity`, `backup`, `assets`, `media`, `models`, `jobs`, `sync`, `note`, `dialogue`, `migrate-v1`, `watch-once`, `hook`), while preserving all 5 direct shortcuts (`secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, `secondbrain-recall`).
+  - Packaged the strictly read-only `SessionStart` orientation hook inside the wheel (`secondbrain hook`).
+- **Complete Wheel Packaging (`pyproject.toml`)**:
+  - Expanded `[tool.setuptools.package-data]` for `lever_secondbrain._templates` to include all 50/50 template files (`relay/`, `launchd/`, `examples/`, `ci/`, and all `.gitkeep` placeholders under `vault/`), and added the Python 3.13 classifier.
+
+### Fixed
+
+- **Wheel, `pipx`, `uv tool` & `pip install -e .` Root Resolution (`lever_secondbrain/runtime/paths.py`, `lever_secondbrain/capture/writer.py`, `lever_secondbrain/query/server.py`, `scripts/`)**:
+  - Unified workspace resolution around `repo_root_of()`: explicit `--root` > `SECONDBRAIN_ROOT` > `SB_REPO_ROOT` > CWD in wheels (and empty CWDs invoked via `secondbrain*` console scripts under editable installs), eliminating naive `parents[2]` fallbacks across 8+ modules so `site-packages/` never receives runtime writes.
+  - Updated `scripts/jobs/{nightly,monthly,weekly}.sh` and `scripts/capture_tick.sh` to propagate `--root`, honor `SB_REPO_ROOT`/`SECONDBRAIN_ROOT`, and prefer active virtual-environment `python3` via `SB_PYTHON`.
+  - Updated CLI onboarding/diagnostic hints to emit console commands (`secondbrain ...`) inside wheel installs while keeping `python3 -m lever_secondbrain...` in source checkouts.
+- **CLI Flag Ergonomics & Stdio Parity (`lever_secondbrain/*/cli.py`, `lever_secondbrain/runtime/jobs.py`, `lever_secondbrain/runtime/contracts.py`)**:
+  - Supported `--root` (and top-level common flags) both before and after subcommands—including intermediate subparsers (`state pref`, `state live-notes`, `safeguards integrity`, `assets mounts`) and `jobs run TASK --root ... -- cmd`.
+  - Added `ensure_utf8_stdio()` to the remaining 8 CLIs (`assets`, `media`, `jobs`, `sync`, `migrate_v1`, `dialogue`, `note`, `watch_once`), and aligned `contracts.py` `capture` subcommands (`append`, `ingest-jsonl`, `check-adapter`).
+- **Python 3.9/3.10 TOML Fallback & Quote-Aware Codex Config Merge (`lever_secondbrain/runtime/toml_compat.py`, `lever_secondbrain/runtime/init.py`)**:
+  - Replaced regex-based fallback TOML parsing with a pure-stdlib recursive-descent parser supporting quoted dotted table headers (`[projects."/path"]`, `[plugins."name@reg"]`, `[projects."/tmp/a[1]"]`), inline tables, multi-line strings/arrays (literal `#` preserved), boolean arrays, and strict duplicate-key `ValueError` parity with `tomllib`.
+  - Replaced naive `[^\]]+` header matching in `_merge_codex_toml()` and `_redact_toml_for_preview()` with a quote-aware TOML header parser so `[mcp_servers."secondbrain"]` and `[projects."/tmp/a[1]"]` merge cleanly.
+- **Automatic `v0.1.0` (`engine.*`) Upgrade & Cross-Platform Hardening (`lever_secondbrain/runtime/init.py`, `lever_secondbrain/capture/registry.py`, `lever_secondbrain/recall/upper_index.py`, `templates/windows/register_capture_task.ps1`, `scripts/deploy_pull.sh`)**:
+  - Updated `_is_managed_launchd_plist()` so macOS `--install-scheduler` and `--uninstall-scheduler` safely replace or remove legacy `v0.1.0` `io.secondbrain.capture.plist` entries referencing `engine.capture.cli`.
+  - Added explicit migration hints in `load_local_adapter()` and `deploy_pull.sh` when legacy `engine.*` imports or configs are detected.
+  - Added shared read locks (`_upper_read_lock`) around `upper_index.py` reads/status to prevent Windows `os.replace` sharing violations, and updated `register_capture_task.ps1` to accept wheel workspaces (`.runtime` / `vault`) in addition to source checkouts.
+- **MCP `dry_run`, Version Sync & WorkBuddy Probe Accuracy (`lever_secondbrain/knowledge/store.py`, `lever_secondbrain/mcp/server.py`, `lever_secondbrain/capture/adapters/platforms/workbuddy.py`, `lever_secondbrain/capture/cli.py`)**:
+  - Added `dry_run=True` support to `KS.capture_thought()` (zero disk writes) and synced `mcp.server.SERVER_VERSION` to `lever_secondbrain.__version__`.
+  - Incremented `ParseResult.filtered_noise` when WorkBuddy drops system-reminder/automated rows, and carried forward prior `alerts` on `skipped_interval` ticks so `health --json` does not flap.
+- **Documentation & PyPI Link Integrity (`README.md`, `README.zh-CN.md`, `docs/`, `scripts/build_docs_site.py`, `scripts/release_audit.py`)**:
+  - Converted relative links in `README.md` body to canonical GitHub / Docs Site URLs so zero links 404 on PyPI, added a 3-Minute Beginner Quickstart, fixed 5 invalid CLI command examples in `USER_MANUAL.md`, updated `nightly.sh` (8 steps) and `monthly.sh` (4 steps) counts in `DEPLOYMENT.md`, added a `discovered_count > 0` guard in `AGENT_ONBOARDING.md`, and fixed stray `zh-CN` body links in English docs.
 
 ## [0.1.1] - 2026-12-30
 
@@ -62,6 +86,8 @@ Because `v0.1.1` renamed the top-level Python package from `engine` to `lever_se
 - Aligned `pyproject.toml`, `lever_secondbrain/mcp/server.py` (`SERVER_VERSION`), `server.json`, and `templates/plugins/agy-secondbrain/plugin.json` to `0.1.1`.
 
 ## [0.1.0] - 2026-12-29
+
+> *Historical package-name note:* `v0.1.0` originally shipped under the top-level Python package name `engine/` (so historical `engine.*` module paths below reflect `v0.1.0` as tagged). Starting in `v0.1.1`, the package was renamed to `lever_secondbrain/` for collision-free PyPI distribution (`lever-secondbrain`).
 
 Initial public release of **SecondBrain** under **GNU AGPL-3.0** — a local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty microkernel built exclusively on the **Python 3.9+ standard library** (zero third-party runtime dependencies, zero required LLM API keys).
 

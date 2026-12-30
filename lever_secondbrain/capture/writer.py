@@ -46,7 +46,9 @@ def _read_toml(path: Path) -> dict:
 
 def load_paths_config(repo_root: Path | None = None) -> dict:
     """lever_secondbrain/paths.toml merged with optional local .runtime/paths.local.toml (per section)."""
-    root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+    from lever_secondbrain.runtime.paths import repo_root_of
+
+    root = repo_root_of(repo_root)
     paths_toml = root / "lever_secondbrain" / "paths.toml"
     if not paths_toml.is_file():
         pkg_paths = Path(__file__).resolve().parents[1] / "paths.toml"
@@ -134,7 +136,9 @@ class WriteResult:
 
 
 def default_repo_root() -> Path:
-    return Path(__file__).resolve().parents[2]
+    from lever_secondbrain.runtime.paths import repo_root_of
+
+    return repo_root_of(None)
 
 
 def load_paths(repo_root: Path | None = None) -> dict[str, Path]:

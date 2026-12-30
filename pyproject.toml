@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lever-secondbrain"
-version = "0.1.1"
+version = "0.1.2"
 description = "Local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty kernel with 3-channel MCP server (Python 3.9+ stdlib only)"
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -24,6 +24,7 @@ classifiers = [
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Utilities",
 ]
 
@@ -35,6 +36,7 @@ Changelog = "https://github.com/lever-lab/secondbrain/blob/main/CHANGELOG.md"
 Issues = "https://github.com/lever-lab/secondbrain/issues"
 
 [project.scripts]
+secondbrain = "lever_secondbrain.cli:main"
 secondbrain-init = "lever_secondbrain.runtime.init:main"
 secondbrain-mcp = "lever_secondbrain.mcp.server:main"
 secondbrain-health = "lever_secondbrain.runtime.health:main"
@@ -51,4 +53,22 @@ packages = ["lever_secondbrain", "lever_secondbrain.assets", "lever_secondbrain.
 
 [tool.setuptools.package-data]
 lever_secondbrain = ["paths.toml"]
-"lever_secondbrain._templates" = ["paths.zh-CN.toml", "vault/*", "vault/*/*", "vault/*/*/*", "windows/*.ps1", "runtime/*.toml", "runtime/*.env", "plugins/*", "plugins/*/*", "diy/*"]
+"lever_secondbrain._templates" = [
+  "paths.zh-CN.toml",
+  "vault/*",
+  "vault/*/*",
+  "vault/*/*/*",
+  "vault/*/*/*/*",
+  "vault/*/*/.gitkeep",
+  "vault/*/*/*/.gitkeep",
+  "vault/*/*/*/*/.gitkeep",
+  "windows/*",
+  "runtime/*",
+  "plugins/*",
+  "plugins/*/*",
+  "diy/*",
+  "relay/*",
+  "launchd/*",
+  "examples/*",
+  "ci/*",
+]

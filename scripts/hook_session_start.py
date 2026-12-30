@@ -82,7 +82,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--root",
         type=Path,
         default=None,
-        help="Repository root override (default: $SB_REPO_ROOT or checkout root)",
+        help="Repository root override (default: $SECONDBRAIN_ROOT, $SB_REPO_ROOT, or checkout root)",
     )
     parser.add_argument(
         "--vault",
@@ -113,16 +113,23 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = _build_parser().parse_args(argv)
         fmt = args.format
-        env_root = os.environ.get("SB_REPO_ROOT")
-        env_vault = os.environ.get("SB_VAULT")
-        env_mount = os.environ.get("SB_REQUIRE_MOUNT")
+        env_root = (
+            os.environ.get("SECONDBRAIN_ROOT", "").strip()
+            or os.environ.get("SB_REPO_ROOT", "").strip()
+        )
+        env_vault = os.environ.get("SB_VAULT", "").strip()
+        env_mount = os.environ.get("SB_REQUIRE_MOUNT", "").strip()
 
-        root = (args.root or (Path(env_root) if env_root else _SCRIPT_REPO_ROOT)).resolve()
-        vault = args.vault if args.vault is not None else (Path(env_vault) if env_vault else None)
+        root = (args.root or (Path(env_root).expanduser() if env_root else _SCRIPT_REPO_ROOT)).resolve()
+        vault = (
+            args.vault
+            if args.vault is not None
+            else (Path(env_vault).expanduser() if env_vault else None)
+        )
         require_mount = (
             args.require_mount
             if args.require_mount is not None
-            else (Path(env_mount) if env_mount else None)
+            else (Path(env_mount).expanduser() if env_mount else None)
         )
         text = build_session_start_text(root=root, vault=vault, require_mount=require_mount)
         _emit(text, fmt)

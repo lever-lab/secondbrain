@@ -7,9 +7,11 @@ Keys: hub_url, read_token, ingest_token, machine_id.
 from __future__ import annotations
 
 import os
-from .toml_compat import load_toml_file
 from pathlib import Path
 from typing import Mapping
+
+from .paths import repo_root_of
+from .toml_compat import load_toml_file
 
 KEYS = ("hub_url", "read_token", "ingest_token", "machine_id")
 ENV_NAMES = {
@@ -21,7 +23,7 @@ ENV_NAMES = {
 
 
 def config_path(repo_root: Path | None = None) -> Path:
-    root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+    root = repo_root_of(repo_root)
     return root / ".runtime" / "hub.toml"
 
 

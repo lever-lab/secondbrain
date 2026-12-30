@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import lever_secondbrain
 from lever_secondbrain.capture import cli as capture_cli
 from lever_secondbrain.capture.writer import CaptureEntry
 from lever_secondbrain.query import server as query_server
@@ -538,13 +539,13 @@ class ReleaseAuditAndOssArtifactsTests(unittest.TestCase):
         self.assertEqual(examples["qwen"]["mcpServers"]["secondbrain"]["env"]["SB_CALLER"], "qwen")
 
         pyproj = load_toml_file(REPO / "pyproject.toml")
-        self.assertEqual(pyproj["project"]["version"], "0.1.1")
+        self.assertEqual(pyproj["project"]["version"], lever_secondbrain.__version__)
         self.assertEqual(pyproj["project"]["dependencies"], [])
         lic_field = pyproj["project"]["license"]
         lic_val = lic_field.get("text", "") if isinstance(lic_field, dict) else str(lic_field)
         self.assertIn("AGPL-3.0-only", lic_val)
         scripts = pyproj["project"]["scripts"]
-        for cmd in ("secondbrain-init", "secondbrain-mcp", "secondbrain-health", "secondbrain-capture", "secondbrain-recall"):
+        for cmd in ("secondbrain", "secondbrain-init", "secondbrain-mcp", "secondbrain-health", "secondbrain-capture", "secondbrain-recall"):
             self.assertIn(cmd, scripts)
 
         import hashlib

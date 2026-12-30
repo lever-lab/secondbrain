@@ -7,7 +7,9 @@ templates default to English names.
 
 from __future__ import annotations
 
+import json
 import os
+import sys
 from pathlib import Path
 
 from lever_secondbrain.capture.writer import load_paths_config, load_stream_configs
@@ -50,6 +52,68 @@ def _is_installed_wheel() -> bool:
     return not (checkout_root / "templates" / "vault").is_dir() and (pkg_dir / "_templates" / "vault").is_dir()
 
 
+def _is_editable_install() -> bool:
+    """True when running from a source checkout installed in editable mode (PEP 660 or .egg-link)."""
+    if _is_installed_wheel():
+        return False
+    checkout_root = Path(__file__).resolve().parents[2].resolve()
+    try:
+        import importlib.metadata as importlib_metadata
+
+        for dist in importlib_metadata.distributions():
+            try:
+                name = str(dist.metadata["Name"] or "").strip().lower().replace("_", "-")
+            except Exception:
+                name = ""
+            if name != "lever-secondbrain":
+                continue
+            try:
+                raw_direct = dist.read_text("direct_url.json")
+                if raw_direct:
+                    info = json.loads(raw_direct)
+                    if isinstance(info, dict) and isinstance(info.get("dir_info"), dict) and info["dir_info"].get("editable"):
+                        return True
+            except Exception:
+                pass
+            dist_path = getattr(dist, "_path", None)
+            if dist_path is not None:
+                try:
+                    Path(dist_path).resolve().relative_to(checkout_root)
+                except (OSError, ValueError):
+                    return True
+    except Exception:
+        pass
+
+    for entry in sys.path:
+        if not entry:
+            continue
+        try:
+            p = Path(entry)
+            if (p / "lever-secondbrain.egg-link").is_file():
+                return True
+            if any(p.glob("__editable__*lever_secondbrain*")):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _is_initialized_workspace(path: Path) -> bool:
+    return (
+        (path / ".runtime").is_dir()
+        or (path / "vault" / "01-memory").is_dir()
+        or (path / "vault" / "00-principles").is_dir()
+        or (path / "lever_secondbrain" / "paths.toml").is_file()
+    )
+
+
+def _is_console_script_invocation() -> bool:
+    argv0 = sys.argv[0] if sys.argv else ""
+    if not argv0:
+        return False
+    return Path(argv0).name.lower().startswith("secondbrain")
+
+
 def resolve_template_path(repo_root: Path | None, *parts: str) -> Path | None:
     """Resolve a template path across repo checkout, package checkout, and wheel bundle."""
     candidates: list[Path] = []
@@ -67,12 +131,28 @@ def resolve_template_path(repo_root: Path | None, *parts: str) -> Path | None:
 def repo_root_of(root: Path | None = None) -> Path:
     if root is not None:
         return root.resolve()
-    if _is_installed_wheel():
-        env_root = os.environ.get("SECONDBRAIN_ROOT", "").strip()
+    for var in ("SECONDBRAIN_ROOT", "SB_REPO_ROOT"):
+        env_root = os.environ.get(var, "").strip()
         if env_root:
             return Path(env_root).expanduser().resolve()
+    if _is_installed_wheel():
         return Path.cwd().resolve()
-    return Path(__file__).resolve().parents[2].resolve()
+    checkout_root = Path(__file__).resolve().parents[2].resolve()
+    cwd = Path.cwd().resolve()
+    if cwd == checkout_root:
+        return checkout_root
+    try:
+        cwd.relative_to(checkout_root)
+        is_subdir = True
+    except ValueError:
+        is_subdir = False
+    if is_subdir:
+        return cwd if _is_initialized_workspace(cwd) else checkout_root
+    if _is_initialized_workspace(cwd):
+        return cwd
+    if _is_editable_install() and _is_console_script_invocation():
+        return cwd
+    return checkout_root
 
 
 def text_config(repo_root: Path | None = None) -> dict:

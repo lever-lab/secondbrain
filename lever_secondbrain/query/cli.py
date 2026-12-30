@@ -123,7 +123,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--local", action="store_true", help="Force local read even if a hub_url is configured")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    def common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
+        p.add_argument("--remote", default=argparse.SUPPRESS, help="Primary hub read API base URL, e.g. http://127.0.0.1:8765")
+        p.add_argument("--token", default=argparse.SUPPRESS, help="Bearer token for --remote (default: config read_token)")
+        p.add_argument("--local", action="store_true", default=argparse.SUPPRESS, help="Force local read even if a hub_url is configured")
+
     p_date = sub.add_parser("date", help="List entries on YYYY-MM-DD")
+    common(p_date)
     p_date.add_argument("date", help="Date in YYYY-MM-DD format")
     p_date.add_argument("--stream", default=None, help="Optional stream folder filter")
     p_date.add_argument("--source", default=None, help="Optional source filter")
@@ -131,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     p_date.add_argument("--role", default=None, help=ROLE_HELP)
 
     p_range = sub.add_parser("range", help="Slice entries deterministically across a time range (supports cross-midnight)")
+    common(p_range)
     p_range.add_argument("--date", default=None, help="Default YYYY-MM-DD when --from/--to use HH:MM")
     p_range.add_argument("--from", dest="start", required=True, help="Start time ('YYYY-MM-DD HH:MM' or 'HH:MM' with --date)")
     p_range.add_argument("--to", dest="end", required=True, help="End time ('YYYY-MM-DD HH:MM' or 'HH:MM' with --date)")
@@ -141,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     p_range.add_argument("--group-by-session", action="store_true", help="Group output by session id to separate concurrent windows")
 
     p_search = sub.add_parser("search", help="Keyword search across all streams")
+    common(p_search)
     p_search.add_argument("keyword", help="Search keyword")
     p_search.add_argument("--stream", default=None, help="Optional stream folder filter")
     p_search.add_argument("--from", dest="date_from", default=None, help="Start date YYYY-MM-DD")
@@ -151,14 +160,17 @@ def main(argv: list[str] | None = None) -> int:
     p_search.add_argument("--role", default=None, help=ROLE_HELP)
 
     p_get = sub.add_parser("get", help="Fetch exact verbatim entry by coordinate")
+    common(p_get)
     p_get.add_argument("coordinate", help="Coordinate '<rel_path>#<entry_id>'")
 
     p_session = sub.add_parser("session", help="Reconstruct one full session across days, in chronological order")
+    common(p_session)
     p_session.add_argument("session_id", help="Session id")
     p_session.add_argument("--stream", default=None, help="Optional stream folder filter")
     p_session.add_argument("--role", default=None, help=ROLE_HELP)
 
     p_sessions = sub.add_parser("sessions", help="List sessions (optionally for one date and/or source)")
+    common(p_sessions)
     p_sessions.add_argument("--date", default=None, help="Date YYYY-MM-DD")
     p_sessions.add_argument("--source", default=None, help="Source filter")
     p_sessions.add_argument("--stream", default=None, help="Optional stream folder filter")

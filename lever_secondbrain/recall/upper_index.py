@@ -991,6 +991,32 @@ def _upper_write_lock(lpath: Path) -> Iterator[None]:
             os.close(fd)
 
 
+@contextlib.contextmanager
+def _upper_read_lock(root: Path) -> Iterator[None]:
+    """Acquire a shared file lock only when the upper FTS lock file or DB already exists."""
+    lpath = lock_path(root)
+    db = db_path(root)
+    if not lpath.exists() and not db.is_file():
+        yield
+        return
+    try:
+        if not lpath.exists():
+            lpath.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_RDONLY if lpath.exists() else (os.O_CREAT | os.O_RDWR)
+        fd = os.open(str(lpath), flags, 0o600)
+    except OSError:
+        yield
+        return
+    try:
+        lock_file(fd, exclusive=False, blocking=True)
+        yield
+    finally:
+        try:
+            unlock_file(fd)
+        finally:
+            os.close(fd)
+
+
 def _cleanup_sqlite_files(db: Path, *, include_main: bool = True) -> None:
     suffixes = ("", "-wal", "-shm") if include_main else ("-wal", "-shm")
     for suffix in suffixes:
@@ -1102,37 +1128,38 @@ def status(repo_root: Path | None = None, vault: Path | None = None) -> dict[str
     }
     if not db.is_file():
         return out
-    try:
-        out["size_bytes"] = db.stat().st_size
-    except OSError:
-        out["size_bytes"] = 0
-
-    conn: sqlite3.Connection | None = None
-    try:
+    with _upper_read_lock(root):
         try:
-            conn = _connect_readonly_uri(db, immutable=False)
-            meta = _read_meta(conn)
-        except sqlite3.Error:
+            out["size_bytes"] = db.stat().st_size
+        except OSError:
+            out["size_bytes"] = 0
+
+        conn: sqlite3.Connection | None = None
+        try:
+            try:
+                conn = _connect_readonly_uri(db, immutable=False)
+                meta = _read_meta(conn)
+            except sqlite3.Error:
+                if conn is not None:
+                    conn.close()
+                conn = _connect_readonly_uri(db, immutable=True)
+                meta = _read_meta(conn)
+            out["schema_version"] = meta.get("schema_version")
+            out["indexed_at"] = meta.get("indexed_at")
+            try:
+                out["doc_count"] = int(meta.get("doc_count") or 0)
+            except ValueError:
+                out["doc_count"] = 0
+            try:
+                parsed_counts = json.loads(meta.get("layer_counts_json") or "{}")
+                out["layer_counts"] = parsed_counts if isinstance(parsed_counts, dict) else {}
+            except ValueError:
+                out["layer_counts"] = {}
+        except (sqlite3.Error, OSError) as exc:
+            out["error"] = exc.__class__.__name__
+        finally:
             if conn is not None:
                 conn.close()
-            conn = _connect_readonly_uri(db, immutable=True)
-            meta = _read_meta(conn)
-        out["schema_version"] = meta.get("schema_version")
-        out["indexed_at"] = meta.get("indexed_at")
-        try:
-            out["doc_count"] = int(meta.get("doc_count") or 0)
-        except ValueError:
-            out["doc_count"] = 0
-        try:
-            parsed_counts = json.loads(meta.get("layer_counts_json") or "{}")
-            out["layer_counts"] = parsed_counts if isinstance(parsed_counts, dict) else {}
-        except ValueError:
-            out["layer_counts"] = {}
-    except (sqlite3.Error, OSError) as exc:
-        out["error"] = exc.__class__.__name__
-    finally:
-        if conn is not None:
-            conn.close()
     return out
 
 
@@ -1307,130 +1334,32 @@ def search_upper(
             "total_hits": 0,
         }
 
-    conn, source_mode = _open_query_conn(root, vault)
-    try:
-        if not query_list and dom_filter:
-            # Domain-scoped browse without a keyword query.
-            where = ["authority != 'superseded'"]
-            params: list[Any] = []
-            if norm_layers is not None:
-                if not norm_layers:
-                    return {"query": primary_q, "source": source_mode, "by_layer": {}, "total_hits": 0}
-                placeholders = ",".join("?" for _ in norm_layers)
-                where.append(f"layer IN ({placeholders})")
-                params.extend(norm_layers)
-            sql = (
-                "SELECT doc_id, layer, space, authority, pinned, domain, title, path, "
-                "updated_at, snippet, content FROM upper_entries WHERE " + " AND ".join(where)
-            )
-            rows = conn.execute(sql, params).fetchall()
-            grouped: dict[str, list[tuple[tuple[Any, ...], dict[str, Any]]]] = {}
-            for row in rows:
-                if not _domain_matches(dom_filter, str(row["domain"] or ""), str(row["path"] or "")):
-                    continue
-                layer = str(row["layer"])
-                pinned_bool = str(row["pinned"]) in ("1", "true", "True")
-                item: dict[str, Any] = {
-                    "layer": layer,
-                    "authority": str(row["authority"] or ""),
-                    "pinned": pinned_bool,
-                    "title": _redact_upper(str(row["title"] or ""), root),
-                    "path": str(row["path"] or ""),
-                    "updated_at": str(row["updated_at"] or ""),
-                    "snippet": _focused_snippet(
-                        str(row["content"] or ""), str(row["snippet"] or ""), "", root
-                    ),
-                }
-                if str(row["domain"] or ""):
-                    item["domain"] = str(row["domain"])
-                key = _layer_sort_key(layer, item, 1.0, "exact")
-                grouped.setdefault(layer, []).append((key, item))
-            by_layer: dict[str, list[dict[str, Any]]] = {}
-            for layer, entries in grouped.items():
-                entries.sort(key=lambda pair: pair[0])
-                by_layer[layer] = [pair[1] for pair in entries[:lim]]
-            return {
-                "query": primary_q,
-                "source": source_mode,
-                "by_layer": by_layer,
-                "total_hits": sum(len(v) for v in by_layer.values()),
-            }
-
-        target_layers = list(norm_layers) if norm_layers is not None else list(VALID_LAYERS)
-        if not target_layers:
-            return {"query": primary_q, "source": source_mode, "by_layer": {}, "total_hits": 0}
-
-        def run_layer_sql(layer_name: str, match_expr: str) -> list[sqlite3.Row]:
-            # Query per layer without a premature global LIMIT so neither cross-layer
-            # volume nor low-authority BM25 matches can starve verified/domain hits.
-            sql = (
-                "SELECT doc_id, layer, space, authority, pinned, domain, title, path, "
-                "updated_at, snippet, content, "
-                "bm25(upper_entries, 0, 0, 0, 0, 0, 2.0, 3.0, 1.5, 0, 0, 1.0, 1.0) AS rank "
-                "FROM upper_entries "
-                "WHERE upper_entries MATCH ? AND layer = ? AND authority != 'superseded' "
-                "ORDER BY rank"
-            )
-            return conn.execute(sql, [match_expr, layer_name]).fetchall()
-
-        best_by_layer_path: dict[tuple[str, str], tuple[tuple[Any, ...], dict[str, Any]]] = {}
-        for vq in query_list:
-            match = F.build_match(vq)
-            if not match:
-                continue
-            fts_terms, raw_terms = F.build_relaxed_terms(vq)
-            relaxed_match = " OR ".join(fts_terms) if len(fts_terms) >= 2 else ""
-            if relaxed_match == match:
-                relaxed_match = ""
-            min_cov = 2 if len(raw_terms) >= 3 else 1
-
-            for layer in VALID_LAYERS:
-                if layer not in target_layers:
-                    continue
-                exact_rows = run_layer_sql(layer, match)
-                relaxed_rows = run_layer_sql(layer, relaxed_match) if relaxed_match else []
-                if not exact_rows and not relaxed_rows:
-                    continue
-
-                scored: dict[str, tuple[float, str, sqlite3.Row]] = {}
-                for row in exact_rows:
-                    if dom_filter and not _domain_matches(
-                        dom_filter, str(row["domain"] or ""), str(row["path"] or "")
-                    ):
+    best_by_layer_path: dict[tuple[str, str], tuple[tuple[Any, ...], dict[str, Any]]] = {}
+    with _upper_read_lock(root):
+        conn, source_mode = _open_query_conn(root, vault)
+        try:
+            if not query_list and dom_filter:
+                # Domain-scoped browse without a keyword query.
+                where = ["authority != 'superseded'"]
+                params: list[Any] = []
+                if norm_layers is not None:
+                    if not norm_layers:
+                        return {"query": primary_q, "source": source_mode, "by_layer": {}, "total_hits": 0}
+                    placeholders = ",".join("?" for _ in norm_layers)
+                    where.append(f"layer IN ({placeholders})")
+                    params.extend(norm_layers)
+                sql = (
+                    "SELECT doc_id, layer, space, authority, pinned, domain, title, path, "
+                    "updated_at, snippet, content FROM upper_entries WHERE " + " AND ".join(where)
+                )
+                rows = conn.execute(sql, params).fetchall()
+                grouped: dict[str, list[tuple[tuple[Any, ...], dict[str, Any]]]] = {}
+                for row in rows:
+                    if not _domain_matches(dom_filter, str(row["domain"] or ""), str(row["path"] or "")):
                         continue
-                    doc_id = str(row["doc_id"])
-                    base = max(0.001, -float(row["rank"]))
-                    scored[doc_id] = (base * 1.5, "exact", row)
-
-                if relaxed_rows and raw_terms:
-                    for row in relaxed_rows:
-                        doc_id = str(row["doc_id"])
-                        if doc_id in scored:
-                            continue
-                        if dom_filter and not _domain_matches(
-                            dom_filter, str(row["domain"] or ""), str(row["path"] or "")
-                        ):
-                            continue
-                        hay = " ".join(
-                            [
-                                str(row["title"] or ""),
-                                str(row["domain"] or ""),
-                                str(row["path"] or ""),
-                                str(row["content"] or ""),
-                            ]
-                        ).lower()
-                        matched_terms = sum(1 for t in raw_terms if t.lower() in hay)
-                        if matched_terms < min_cov:
-                            continue
-                        cov_ratio = matched_terms / float(len(raw_terms))
-                        base = max(0.001, -float(row["rank"]))
-                        scored[doc_id] = (base * (0.5 + 0.5 * cov_ratio), "relaxed_2gram", row)
-
-                for score, stage, row in scored.values():
-                    if str(row["authority"] or "").lower() == "superseded":
-                        continue
+                    layer = str(row["layer"])
                     pinned_bool = str(row["pinned"]) in ("1", "true", "True")
-                    item = {
+                    item: dict[str, Any] = {
                         "layer": layer,
                         "authority": str(row["authority"] or ""),
                         "pinned": pinned_bool,
@@ -1438,18 +1367,117 @@ def search_upper(
                         "path": str(row["path"] or ""),
                         "updated_at": str(row["updated_at"] or ""),
                         "snippet": _focused_snippet(
-                            str(row["content"] or ""), str(row["snippet"] or ""), vq, root
+                            str(row["content"] or ""), str(row["snippet"] or ""), "", root
                         ),
                     }
                     if str(row["domain"] or ""):
                         item["domain"] = str(row["domain"])
-                    sort_key = _layer_sort_key(layer, item, score, stage)
-                    dedup_key = (layer, item["path"])
-                    prev = best_by_layer_path.get(dedup_key)
-                    if prev is None or sort_key < prev[0]:
-                        best_by_layer_path[dedup_key] = (sort_key, item)
-    finally:
-        conn.close()
+                    key = _layer_sort_key(layer, item, 1.0, "exact")
+                    grouped.setdefault(layer, []).append((key, item))
+                by_layer: dict[str, list[dict[str, Any]]] = {}
+                for layer, entries in grouped.items():
+                    entries.sort(key=lambda pair: pair[0])
+                    by_layer[layer] = [pair[1] for pair in entries[:lim]]
+                return {
+                    "query": primary_q,
+                    "source": source_mode,
+                    "by_layer": by_layer,
+                    "total_hits": sum(len(v) for v in by_layer.values()),
+                }
+
+            target_layers = list(norm_layers) if norm_layers is not None else list(VALID_LAYERS)
+            if not target_layers:
+                return {"query": primary_q, "source": source_mode, "by_layer": {}, "total_hits": 0}
+
+            def run_layer_sql(layer_name: str, match_expr: str) -> list[sqlite3.Row]:
+                # Query per layer without a premature global LIMIT so neither cross-layer
+                # volume nor low-authority BM25 matches can starve verified/domain hits.
+                sql = (
+                    "SELECT doc_id, layer, space, authority, pinned, domain, title, path, "
+                    "updated_at, snippet, content, "
+                    "bm25(upper_entries, 0, 0, 0, 0, 0, 2.0, 3.0, 1.5, 0, 0, 1.0, 1.0) AS rank "
+                    "FROM upper_entries "
+                    "WHERE upper_entries MATCH ? AND layer = ? AND authority != 'superseded' "
+                    "ORDER BY rank"
+                )
+                return conn.execute(sql, [match_expr, layer_name]).fetchall()
+
+            for vq in query_list:
+                match = F.build_match(vq)
+                if not match:
+                    continue
+                fts_terms, raw_terms = F.build_relaxed_terms(vq)
+                relaxed_match = " OR ".join(fts_terms) if len(fts_terms) >= 2 else ""
+                if relaxed_match == match:
+                    relaxed_match = ""
+                min_cov = 2 if len(raw_terms) >= 3 else 1
+
+                for layer in VALID_LAYERS:
+                    if layer not in target_layers:
+                        continue
+                    exact_rows = run_layer_sql(layer, match)
+                    relaxed_rows = run_layer_sql(layer, relaxed_match) if relaxed_match else []
+                    if not exact_rows and not relaxed_rows:
+                        continue
+
+                    scored: dict[str, tuple[float, str, sqlite3.Row]] = {}
+                    for row in exact_rows:
+                        if dom_filter and not _domain_matches(
+                            dom_filter, str(row["domain"] or ""), str(row["path"] or "")
+                        ):
+                            continue
+                        doc_id = str(row["doc_id"])
+                        base = max(0.001, -float(row["rank"]))
+                        scored[doc_id] = (base * 1.5, "exact", row)
+
+                    if relaxed_rows and raw_terms:
+                        for row in relaxed_rows:
+                            doc_id = str(row["doc_id"])
+                            if doc_id in scored:
+                                continue
+                            if dom_filter and not _domain_matches(
+                                dom_filter, str(row["domain"] or ""), str(row["path"] or "")
+                            ):
+                                continue
+                            hay = " ".join(
+                                [
+                                    str(row["title"] or ""),
+                                    str(row["domain"] or ""),
+                                    str(row["path"] or ""),
+                                    str(row["content"] or ""),
+                                ]
+                            ).lower()
+                            matched_terms = sum(1 for t in raw_terms if t.lower() in hay)
+                            if matched_terms < min_cov:
+                                continue
+                            cov_ratio = matched_terms / float(len(raw_terms))
+                            base = max(0.001, -float(row["rank"]))
+                            scored[doc_id] = (base * (0.5 + 0.5 * cov_ratio), "relaxed_2gram", row)
+
+                    for score, stage, row in scored.values():
+                        if str(row["authority"] or "").lower() == "superseded":
+                            continue
+                        pinned_bool = str(row["pinned"]) in ("1", "true", "True")
+                        item = {
+                            "layer": layer,
+                            "authority": str(row["authority"] or ""),
+                            "pinned": pinned_bool,
+                            "title": _redact_upper(str(row["title"] or ""), root),
+                            "path": str(row["path"] or ""),
+                            "updated_at": str(row["updated_at"] or ""),
+                            "snippet": _focused_snippet(
+                                str(row["content"] or ""), str(row["snippet"] or ""), vq, root
+                            ),
+                        }
+                        if str(row["domain"] or ""):
+                            item["domain"] = str(row["domain"])
+                        sort_key = _layer_sort_key(layer, item, score, stage)
+                        dedup_key = (layer, item["path"])
+                        prev = best_by_layer_path.get(dedup_key)
+                        if prev is None or sort_key < prev[0]:
+                            best_by_layer_path[dedup_key] = (sort_key, item)
+        finally:
+            conn.close()
 
     by_layer_out: dict[str, list[dict[str, Any]]] = {}
     for layer in VALID_LAYERS:

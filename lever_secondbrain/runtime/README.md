@@ -17,7 +17,7 @@
 - `capture_sources.toml`: per-machine capture adapter list & cooldowns (template: `templates/runtime/capture_sources.example.toml`)
 - `capture_tick.env`: optional mount check & extra `PATH` for `scripts/capture_tick.sh` (template: `templates/runtime/capture_tick.example.env`)
 - `hub.toml`: optional multi-machine hub URL & tokens (template: `templates/runtime/hub.example.toml`)
-- `models.env`: optional unified external model slots (`default` / `quality`), `chmod 600` (see `docs/zh-CN/MODEL_CONFIG.md`)
+- `models.env`: optional unified external model slots (`default` / `quality`), `chmod 600` (see `docs/MODEL_CONFIG.md`)
 - `backup.toml`: optional encrypted cold backup & NAS mirror config, `chmod 600` (template: `templates/runtime/backup.example.toml`)
 - `media_mounts.toml`: optional `media://` mount table (template: `templates/runtime/media_mounts.example.toml`)
 - `assets_mounts.toml`: optional `asset://` external production assets mount table (template: `templates/runtime/assets_mounts.example.toml`)

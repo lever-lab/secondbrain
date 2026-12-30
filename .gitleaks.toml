@@ -7,10 +7,10 @@ useDefault = true
 description = "Synthetic test-only fixture tokens used to verify redaction and log stripping in unit tests"
 condition = "AND"
 paths = [
-  '''^lever_secondbrain/tests/test_remote_mcp\.py$''',
-  '''^lever_secondbrain/tests/test_wave_o2_bootstrap_and_oss\.py$''',
-  '''^lever_secondbrain/tests/test_security_concurrency_hardening\.py$''',
-  '''^lever_secondbrain/tests/test_observability_and_readonly_health\.py$''',
+  '''^(?:lever_secondbrain|engine)/tests/test_remote_mcp\.py$''',
+  '''^(?:lever_secondbrain|engine)/tests/test_wave_o2_bootstrap_and_oss\.py$''',
+  '''^(?:lever_secondbrain|engine)/tests/test_security_concurrency_hardening\.py$''',
+  '''^(?:lever_secondbrain|engine)/tests/test_observability_and_readonly_health\.py$''',
 ]
 regexes = [
   '''PRIVATE_(?:QUERY|TOPIC|TARGET|COORD|LEGACY)_STR_[0-9]+''',

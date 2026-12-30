@@ -2,6 +2,8 @@
 
 # SecondBrain 文档中心
 
+> **在线托管文档站**：[https://lever-lab.github.io/secondbrain/docs/zh-CN/](https://lever-lab.github.io/secondbrain/docs/zh-CN/)（英文主站：[https://lever-lab.github.io/secondbrain/](https://lever-lab.github.io/secondbrain/)）
+>
 > **全仓 1:1 中英双语对称策略**：仓库内全部文档保持**默认英文主版**（根目录、`docs/` 与 `docs/archive/`）与**1:1 简体中文伴侣版**（`README.zh-CN.md`、`docs/zh-CN/` 与 `docs/archive/zh-CN/`），由 `lever_secondbrain/tests/check_boundaries.py` 自动化守门校验；根目录常规开源元文档（`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md`）保持标准英文默认。
 
 ## 按场景解锁进阶能力

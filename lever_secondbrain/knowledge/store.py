@@ -331,6 +331,7 @@ def capture_thought(
     vault: Path | None = None,
     lang: str | None = None,
     source: str = "quick-note",
+    dry_run: bool = False,
 ) -> dict:
     """Place a casually noted judgment or hypothesis in the pool right away."""
     root = repo_root_of(repo_root)
@@ -345,6 +346,10 @@ def capture_thought(
         body = text.strip() if text and text.strip() else strip_meta(hit.content)
         note_status = "existing"
         date = hit.date or today()
+    elif dry_run:
+        body = (text or "").strip()
+        note_status = "dry_run"
+        date = today()
     else:
         from lever_secondbrain.capture.adapters.note import capture_note
 
@@ -356,6 +361,15 @@ def capture_thought(
     kinds = sensitive_kinds(body, root)
     if kinds:
         raise KnowledgeError("thought looks sensitive (" + ", ".join(kinds) + "); kept in 01-memory, not placed in cognition")
+
+    if dry_run:
+        return {
+            "status": "dry_run",
+            "kind": "thought",
+            "coordinate": coordinate,
+            "source": source,
+            "dry_run": True,
+        }
 
     init_layout(root, vault, lang)
     kdir = knowledge_dir(root, vault)

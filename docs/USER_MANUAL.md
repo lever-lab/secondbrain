@@ -20,8 +20,11 @@ On-demand skills (`skills/secondbrain/` and `skills/secondbrain-memory/`) only a
 
 1. **Layer 1 — Single-Sentence Stable Host Signpost Rule (always loaded):** paste the one-sentence abstract pointer from [`templates/plugins/signpost-rule.md`](../templates/plugins/signpost-rule.md) into each host's global instruction file. Never hardcode private streams (such as specific note apps) and never add legacy 4-state text badge instructions here.
 2. **Layer 2 — Self-Contained Zero-Dependency Plugin Bundle & Lossless MCP Installer (`templates/plugins/`, `lever_secondbrain.runtime.init`):** package `skills/` + MCP server config + `SessionStart` hook into one toggleable unit (`templates/plugins/agy-secondbrain/` for plugin-capable hosts, and `templates/plugins/host-mcp-examples.json` for DSH / Codex / Claude Code / Cursor / WorkBuddy / Qwen Code), or run `python3 -m lever_secondbrain.runtime.init --install-mcp <host> --dry-run|--apply` to losslessly merge `secondbrain` into any existing host config with automatic `.bak` backup.
-3. **Layer 3 — Pure-Stdlib Stdio MCP Server (`lever_secondbrain.mcp.server`):** exposes the 5 unified semantic primitives (`sb_brief`, `sb_recall`, `sb_preflight`, `sb_trace`, `sb_capture`) in a single native tool hop over JSON-RPC 2.0 stdio with zero external Python dependencies and dual MCP protocol version negotiation (`2025-03-26` / `2024-11-05`). Hosts without MCP fall back seamlessly to `python3 -m lever_secondbrain.recall.cli` (or `secondbrain-recall` after `pip install lever-secondbrain`) and the controlled fast-channel CLIs.
-4. **Layer 4 — Lightweight Strictly Read-Only `SessionStart` Hook (`scripts/hook_session_start.py`):** injects only the compact 3-item startup whitelist (dynamic capability one-liner + `live-brief` + `pinned-brief`) into new conversations with zero disk writes and non-blocking fault tolerance (exits `0` silently if `--require-mount`, `--root`, or `vault/` is absent or read-only `0555`).
+3. **Layer 3 — Pure-Stdlib Stdio MCP Server (`lever_secondbrain.mcp.server`):** exposes the 5 unified semantic primitives (`sb_brief`, `sb_recall`, `sb_preflight`, `sb_trace`, `sb_capture`) in a single native tool hop over JSON-RPC 2.0 stdio with zero external Python dependencies and dual MCP protocol version negotiation (`2025-03-26` / `2024-11-05`). Hosts without MCP fall back seamlessly to `python3 -m lever_secondbrain.recall.cli` (or `secondbrain recall` / `secondbrain-recall` after `pip install lever-secondbrain` / `pipx install lever-secondbrain`) and the controlled fast-channel CLIs.
+4. **Layer 4 — Lightweight Strictly Read-Only `SessionStart` Hook (`scripts/hook_session_start.py` / `secondbrain hook`):** injects only the compact 3-item startup whitelist (dynamic capability one-liner + `live-brief` + `pinned-brief`) into new conversations with zero disk writes and non-blocking fault tolerance (exits `0` silently if `--require-mount`, `--root`, or `vault/` is absent or read-only `0555`).
+
+> **Unified `secondbrain` CLI & Workspace Resolution (`CWD` / `--root` / `SECONDBRAIN_ROOT`):**
+> After `pip install lever-secondbrain` or `pipx install lever-secondbrain`, every `python3 -m lever_secondbrain.<mod>` command below has a concise unified form `secondbrain <subcommand>` (`secondbrain init`, `secondbrain health`, `secondbrain capture`, `secondbrain recall`, `secondbrain mcp`, `secondbrain state`, `secondbrain views`, `secondbrain knowledge`, `secondbrain safeguards`, `secondbrain backup`, `secondbrain hook`, etc.), alongside the 5 direct shortcuts (`secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, `secondbrain-recall`). In wheel/`pipx` installs, commands operate on your **current working directory (`CWD`)** by default (never writing into `site-packages/`); override the workspace anywhere with `--root PATH` (accepted both before and after subcommands), `SECONDBRAIN_ROOT`, or `SB_REPO_ROOT`.
 
 #### Single-Sentence Host Signpost Rule Template
 
@@ -35,8 +38,9 @@ Source: [`templates/plugins/signpost-rule.md`](../templates/plugins/signpost-rul
 
 ```bash
 # 1. Preview & losslessly merge MCP config into your host (preserves all other MCPs, creates .bak)
-python3 -m lever_secondbrain.runtime.init --install-mcp <claude_code|codex|agy|dsh|workbuddy|qwen|cursor> --dry-run
-python3 -m lever_secondbrain.runtime.init --install-mcp <host> --apply
+#    Replace `codex` with your host: claude_code | codex | agy | dsh | workbuddy | qwen | cursor
+python3 -m lever_secondbrain.runtime.init --install-mcp codex --dry-run
+python3 -m lever_secondbrain.runtime.init --install-mcp codex --apply
 
 # 2. Or inspect self-contained plugin & multi-host MCP templates manually
 ls templates/plugins/agy-secondbrain/ templates/plugins/host-mcp-examples.json
@@ -182,7 +186,7 @@ Everything below is already shipped in the pure-stdlib kernel and templates. Unl
   # Stdio proxy fallback on hosts without native Streamable HTTP MCP
   python3 -m lever_secondbrain.mcp.server --remote --hub-url https://hub.example.invalid --caller edge-laptop
   # Offline outbox emit & flush
-  python3 -m lever_secondbrain.capture.sync flush --hub-url https://hub.example.invalid
+  python3 -m lever_secondbrain.capture.sync flush --remote https://hub.example.invalid
   ```
 - **Deep reference:** [`DEPLOYMENT.md`](DEPLOYMENT.md) · [`INTERFACES.md`](INTERFACES.md) · [`../SECURITY.md`](../SECURITY.md)
 
@@ -226,8 +230,8 @@ Everything below is already shipped in the pure-stdlib kernel and templates. Unl
   ```bash
   python3 -m lever_secondbrain.state.cli pref set output.style "concise bullets" --source cli
   python3 -m lever_secondbrain.state.cli pref rollback output.style --source cli
-  python3 -m lever_secondbrain.safeguards.cli promote-scan --json
-  python3 -m lever_secondbrain.safeguards.cli audit --from 2026-12-01 --to 2026-12-28 --json
+  python3 -m lever_secondbrain.safeguards.cli promote-scan
+  python3 -m lever_secondbrain.safeguards.cli audit --date 2026-12-28 --days 28 --dry-run
   ```
 - **Deep reference:** [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) · [`ARCHITECTURE_REDESIGN_DRAFT.md`](ARCHITECTURE_REDESIGN_DRAFT.md) · [`DEPLOYMENT.md`](DEPLOYMENT.md)
 
@@ -241,7 +245,7 @@ Everything below is already shipped in the pure-stdlib kernel and templates. Unl
   ```bash
   python3 -m lever_secondbrain.safeguards.cli integrity checkpoint --json
   python3 -m lever_secondbrain.backup.cli run --json
-  python3 -m lever_secondbrain.backup.cli verify --snapshot /path/to/snapshot.tar.zst.age --identity /path/to/key.txt --json
+  python3 -m lever_secondbrain.backup.cli verify --archive /path/to/snapshot.tar.zst.age --identity /path/to/key.txt --json
   scripts/deploy_pull.sh --plan && scripts/deploy_pull.sh --apply --auto-rollback
   ```
 - **Deep reference:** [`BACKUP_DESIGN.md`](BACKUP_DESIGN.md) · [`DEPLOYMENT.md`](DEPLOYMENT.md) · [`INTERFACES.md`](INTERFACES.md)
@@ -255,7 +259,7 @@ Everything below is already shipped in the pure-stdlib kernel and templates. Unl
 - **Minimal entry commands:**
   ```bash
   # Export pure human-voice entries in a time window (user/note only, excluding AI replies and noise)
-  python3 -m lever_secondbrain.query.cli range --from 2026-01-01 --to 2026-12-31 --role user,note --json
+  python3 -m lever_secondbrain.query.cli range --from 2026-01-01 --to 2026-12-31 --role user,note
   # Run a pre-decision historical stress-test query across principles, confirmed cognition, and safeguards
   python3 -m lever_secondbrain.recall.cli preflight "<decision-topic>" --json
   python3 -m lever_secondbrain.recall.cli recall "<decision-topic>" --layers principles,cognition,safeguards --json

@@ -203,11 +203,20 @@ class WheelPackagingAndRegistryTests(unittest.TestCase):
             if importlib.util.find_spec("wheel") is not None:
                 with tempfile.TemporaryDirectory() as td:
                     tmp_proj = Path(td) / "src"
-                    shutil.copytree(
-                        REPO,
-                        tmp_proj,
-                        ignore=shutil.ignore_patterns(".git", ".runtime", "vault", "__pycache__", "*.pyc", "dist", "build"),
+                    repo_resolved = REPO.resolve()
+                    base_ignore = shutil.ignore_patterns(
+                        ".git", ".runtime", "__pycache__", "dist", "build", "*.egg-info", "*.pyc"
                     )
+
+                    def _copy_ignore(directory: str, names: list[str]) -> set[str]:
+                        ignored = set(base_ignore(directory, names))
+                        if Path(directory).resolve() == repo_resolved and "vault" in names:
+                            ignored.add("vault")
+                        return ignored
+
+                    shutil.copytree(REPO, tmp_proj, ignore=_copy_ignore)
+                    self.assertFalse((tmp_proj / "vault").exists())
+                    self.assertTrue((tmp_proj / "templates" / "vault" / "02-spaces" / "cognition" / "formal" / ".gitkeep").is_file())
                     out_dist = Path(td) / "dist"
                     out_dist.mkdir()
                     proc = subprocess.run(

@@ -39,12 +39,12 @@ jobs:
         run: python scripts/cleanroom_e2e.py --json
 
       - name: Install build tooling (build-time only, pinned range)
-        run: python -m pip install --no-cache-dir "build>=1.2.2,<2"
+        run: python -m pip install --no-cache-dir "build>=1.2.2,<2" "twine>=6.1.0,<7"
 
-      - name: Wheel build & cleanroom wheel-install E2E (no --root, zero site-packages writes)
+      - name: Build wheel & sdist, twine check, and packaging E2E (A2-A5)
         run: |
           python -c '
-          import hashlib, json, os, pathlib, subprocess, sys, tempfile, venv
+          import hashlib, json, os, pathlib, shutil, subprocess, sys, tempfile, venv, zipfile
 
           def snap(root):
               out = {}
@@ -55,79 +55,229 @@ jobs:
                   out[p.relative_to(root).as_posix()] = (len(data), hashlib.sha256(data).hexdigest())
               return out
 
-          with tempfile.TemporaryDirectory(prefix="sb-wheel-ci-") as td:
-              tmp = pathlib.Path(td).resolve()
-              dist_dir = tmp / "dist"
-              dist_dir.mkdir()
-              subprocess.run([sys.executable, "-m", "build", "--wheel", "--outdir", str(dist_dir)], check=True)
-              wheels = list(dist_dir.glob("*.whl"))
-              assert len(wheels) == 1, f"expected 1 wheel, got {wheels}"
+          def base_env():
+              env = {k: v for k, v in os.environ.items() if k not in ("SECONDBRAIN_ROOT", "SB_REPO_ROOT", "PYTHONPATH", "VIRTUAL_ENV")}
+              env["PYTHONUTF8"] = "1"
+              return env
 
-              venv_dir = tmp / "venv"
-              venv.create(venv_dir, with_pip=True)
-              bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
-              vpy = bin_dir / ("python.exe" if os.name == "nt" else "python")
-              subprocess.run([str(vpy), "-m", "pip", "install", "--no-deps", str(wheels[0])], check=True)
+          def run_ws(cmd, cwd, env=None, stdin_text=None):
+              use_env = base_env() if env is None else env
+              p = subprocess.run(cmd, cwd=str(cwd), env=use_env, input=stdin_text, capture_output=True, text=True, encoding="utf-8", check=False)
+              assert p.returncode == 0, f"{cmd} failed ({p.returncode}): stderr={p.stderr!r} stdout={p.stdout!r}"
+              return p.stdout
 
-              sp_str = subprocess.check_output(
+          def exe(bdir, name):
+              p = bdir / (f"{name}.exe" if os.name == "nt" else name)
+              assert p.is_file(), f"missing console script: {p}"
+              return str(p)
+
+          def purelib_of(vpy):
+              s = subprocess.check_output(
                   [str(vpy), "-c", "import sysconfig; print(sysconfig.get_path(\"purelib\"))"],
                   text=True,
               ).strip()
-              sp = pathlib.Path(sp_str).resolve()
-              before = snap(sp)
+              return pathlib.Path(s).resolve()
 
-              def exe(name):
-                  p = bin_dir / (f"{name}.exe" if os.name == "nt" else name)
-                  assert p.is_file(), f"missing console script: {p}"
-                  return str(p)
+          with tempfile.TemporaryDirectory(prefix="sb-pkg-ci-") as td:
+              tmp = pathlib.Path(td).resolve()
+              dist_dir = tmp / "dist"
+              dist_dir.mkdir()
+
+              # Build BOTH wheel and sdist + twine check --strict + verify wheel template parity
+              subprocess.run([sys.executable, "-m", "build", "--outdir", str(dist_dir)], check=True)
+              wheels = sorted(dist_dir.glob("*.whl"))
+              sdists = sorted(dist_dir.glob("*.tar.gz"))
+              assert len(wheels) == 1, f"expected 1 wheel, got {wheels}"
+              assert len(sdists) == 1, f"expected 1 sdist, got {sdists}"
+              subprocess.run(
+                  [sys.executable, "-m", "twine", "check", "--strict", str(sdists[0]), str(wheels[0])],
+                  check=True,
+              )
+
+              tpl_dir = pathlib.Path("templates").resolve()
+              expected_tpls = {
+                  p.relative_to(tpl_dir).as_posix()
+                  for p in tpl_dir.rglob("*")
+                  if p.is_file() and p.name != ".DS_Store"
+              }
+              assert len(expected_tpls) >= 50, f"expected >=50 template files, got {len(expected_tpls)}"
+              with zipfile.ZipFile(wheels[0]) as zf:
+                  whl_tpls = {
+                      n[len("lever_secondbrain/_templates/"):]
+                      for n in zf.namelist()
+                      if n.startswith("lever_secondbrain/_templates/") and not n.endswith("/")
+                  }
+              missing_tpls = sorted(expected_tpls - whl_tpls)
+              assert not missing_tpls, f"wheel missing templates: {missing_tpls}"
+              for req_dot in (
+                  "vault/01-memory/dialogue/.gitkeep",
+                  "vault/01-memory/notes/.gitkeep",
+                  "vault/01-memory/references/.gitkeep",
+                  "vault/01-memory/writings/.gitkeep",
+                  "vault/02-spaces/cognition/formal/.gitkeep",
+                  "vault/02-spaces/state/.gitkeep",
+              ):
+                  assert req_dot in whl_tpls, f"wheel missing dotfile template: {req_dot}"
+              assert len(whl_tpls) == len(expected_tpls), f"template count mismatch: {len(whl_tpls)} != {len(expected_tpls)}"
+
+              # A2 (Wheel): fresh venv, --no-deps, empty CWD, no --root, zero site-packages writes, en + zh-CN, MCP sb_capture + sb_brief
+              venv_whl = tmp / "venv_whl"
+              venv.create(venv_whl, with_pip=True)
+              bin_whl = venv_whl / ("Scripts" if os.name == "nt" else "bin")
+              vpy_whl = bin_whl / ("python.exe" if os.name == "nt" else "python")
+              subprocess.run([str(vpy_whl), "-m", "pip", "install", "--no-deps", str(wheels[0])], check=True)
+              sp_whl = purelib_of(vpy_whl)
+              before_whl = snap(sp_whl)
 
               ws_en = tmp / "ws_en"
               ws_zh = tmp / "ws_zh"
               ws_en.mkdir()
               ws_zh.mkdir()
-              env = {k: v for k, v in os.environ.items() if k not in ("SECONDBRAIN_ROOT", "SB_REPO_ROOT", "PYTHONPATH")}
-              env["PYTHONUTF8"] = "1"
 
-              def run_ws(cmd, cwd=ws_en, stdin_text=None):
-                  p = subprocess.run(cmd, cwd=str(cwd), env=env, input=stdin_text, capture_output=True, text=True, encoding="utf-8", check=False)
-                  assert p.returncode == 0, f"{cmd} failed ({p.returncode}): stderr={p.stderr!r} stdout={p.stdout!r}"
-                  return p.stdout
-
-              init_rep = json.loads(run_ws([exe("secondbrain-init"), "--json"]))
+              init_rep = json.loads(run_ws([exe(bin_whl, "secondbrain-init"), "--json"], ws_en))
               assert pathlib.Path(init_rep["root"]).resolve() == ws_en, init_rep
               assert (ws_en / "vault" / "00-principles" / "00-personal-principles.md").is_file()
-              demo_rep = json.loads(run_ws([exe("secondbrain-init"), "--demo", "--json"]))
+              demo_rep = json.loads(run_ws([exe(bin_whl, "secondbrain-init"), "--demo", "--json"], ws_en))
               assert demo_rep.get("ok") is True, demo_rep
-              run_ws([exe("secondbrain-capture"), "append", "--stream", "note", "--source", "ci-wheel", "Wheel CI canary"])
-              run_ws([exe("secondbrain"), "state", "index"])
-              run_ws([exe("secondbrain-recall"), "index", "--json"])
-              brief_rep = json.loads(run_ws([exe("secondbrain-recall"), "brief", "--json"]))
+              run_ws([exe(bin_whl, "secondbrain-capture"), "append", "--stream", "note", "--source", "ci-wheel", "Wheel CI canary"], ws_en)
+              run_ws([exe(bin_whl, "secondbrain"), "state", "index"], ws_en)
+              run_ws([exe(bin_whl, "secondbrain-recall"), "index", "--json"], ws_en)
+              brief_rep = json.loads(run_ws([exe(bin_whl, "secondbrain-recall"), "brief", "--json"], ws_en))
               assert isinstance(brief_rep.get("manifest_one_liner"), str) and brief_rep["manifest_one_liner"], brief_rep
-              kb_rep = json.loads(run_ws([exe("secondbrain"), "knowledge", "brief"]))
+              kb_rep = json.loads(run_ws([exe(bin_whl, "secondbrain"), "knowledge", "brief"], ws_en))
               assert pathlib.Path(kb_rep["path"]).resolve().is_relative_to(ws_en), kb_rep
-              assert json.loads(run_ws([exe("secondbrain"), "safeguards", "integrity", "init", "--json"])).get("ok") is True
-              assert json.loads(run_ws([exe("secondbrain"), "safeguards", "integrity", "verify", "--json"])).get("ok") is True
-              health_rep = json.loads(run_ws([exe("secondbrain-health"), "--json"]))
+              assert json.loads(run_ws([exe(bin_whl, "secondbrain"), "safeguards", "integrity", "init", "--json"], ws_en)).get("ok") is True
+              assert json.loads(run_ws([exe(bin_whl, "secondbrain"), "safeguards", "integrity", "verify", "--json"], ws_en)).get("ok") is True
+              health_rep = json.loads(run_ws([exe(bin_whl, "secondbrain-health"), "--json"], ws_en))
               assert health_rep.get("status") == "ok" and pathlib.Path(health_rep["root"]).resolve() == ws_en, health_rep
-              ver_out = run_ws([exe("secondbrain"), "--version"]).strip()
+              ver_out = run_ws([exe(bin_whl, "secondbrain"), "--version"], ws_en).strip()
               assert ver_out.startswith("secondbrain "), ver_out
 
               mcp_in = "\n".join([
                   json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
                   json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-                  json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sb_brief", "arguments": {}}}),
+                  json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sb_capture", "arguments": {"kind": "thought", "text": "Wheel MCP canary thought", "source": "ci-wheel-mcp", "dry_run": False}}}),
+                  json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "sb_brief", "arguments": {}}}),
               ]) + "\n"
-              mcp_out = run_ws([exe("secondbrain-mcp")], stdin_text=mcp_in)
+              mcp_out = run_ws([exe(bin_whl, "secondbrain-mcp")], ws_en, stdin_text=mcp_in)
               frames = [json.loads(ln) for ln in mcp_out.splitlines() if ln.strip()]
-              assert len(frames) == 3, frames
+              assert len(frames) == 4, frames
               assert {t["name"] for t in frames[1]["result"]["tools"]} == {"sb_brief", "sb_recall", "sb_preflight", "sb_trace", "sb_capture"}
               assert not frames[2]["result"].get("isError"), frames[2]
+              cap_res = json.loads(frames[2]["result"]["content"][0]["text"])
+              assert cap_res.get("status") == "captured" and pathlib.Path(cap_res["incubator"]).resolve().is_relative_to(ws_en), cap_res
+              assert not frames[3]["result"].get("isError"), frames[3]
+              assert "[Manifest]" in frames[3]["result"]["content"][0]["text"], frames[3]
 
-              zh_rep = json.loads(run_ws([exe("secondbrain"), "init", "--lang", "zh-CN", "--json"], cwd=ws_zh))
+              zh_rep = json.loads(run_ws([exe(bin_whl, "secondbrain"), "init", "--lang", "zh-CN", "--json"], ws_zh))
               assert pathlib.Path(zh_rep["root"]).resolve() == ws_zh, zh_rep
               assert (ws_zh / ".runtime" / "paths.local.toml").is_file()
+              assert before_whl == snap(sp_whl), "site-packages was mutated during wheel E2E!"
 
-              after = snap(sp)
-              assert before == after, "site-packages was mutated during wheel E2E!"
-              print("WHEEL_CLEANROOM_E2E_OK:", ver_out)
+              # A3 (Sdist): fresh venv_sdist, install dist/*.tar.gz (--no-deps), empty ws_sdist CWD, zero site-packages writes
+              venv_sdist = tmp / "venv_sdist"
+              venv.create(venv_sdist, with_pip=True)
+              bin_sdist = venv_sdist / ("Scripts" if os.name == "nt" else "bin")
+              vpy_sdist = bin_sdist / ("python.exe" if os.name == "nt" else "python")
+              subprocess.run([str(vpy_sdist), "-m", "pip", "install", "--no-deps", str(sdists[0])], check=True)
+              sp_sdist = purelib_of(vpy_sdist)
+              before_sdist = snap(sp_sdist)
+
+              ws_sdist = tmp / "ws_sdist"
+              ws_sdist.mkdir()
+              sdist_init = json.loads(run_ws([exe(bin_sdist, "secondbrain"), "init", "--json"], ws_sdist))
+              assert pathlib.Path(sdist_init["root"]).resolve() == ws_sdist, sdist_init
+              run_ws([exe(bin_sdist, "secondbrain"), "capture", "append", "--stream", "note", "--source", "ci-sdist", "Sdist canary"], ws_sdist)
+              sdist_health = json.loads(run_ws([exe(bin_sdist, "secondbrain"), "health", "--json"], ws_sdist))
+              assert sdist_health.get("status") == "ok" and pathlib.Path(sdist_health["root"]).resolve() == ws_sdist, sdist_health
+              assert before_sdist == snap(sp_sdist), "site-packages was mutated during sdist E2E!"
+
+              # A4 (Editable): isolated repo_copy in tmp, venv_ed, pip install -e, external ws_ed + SECONDBRAIN_ROOT + SB_REPO_ROOT, zero repo mutations
+              repo_copy = tmp / "repo_copy"
+              shutil.copytree(
+                  pathlib.Path.cwd(),
+                  repo_copy,
+                  ignore=shutil.ignore_patterns(".git", ".runtime", "vault", "__pycache__", "*.pyc", "dist", "build", "*.egg-info"),
+              )
+              venv_ed = tmp / "venv_ed"
+              venv.create(venv_ed, with_pip=True)
+              bin_ed = venv_ed / ("Scripts" if os.name == "nt" else "bin")
+              vpy_ed = bin_ed / ("python.exe" if os.name == "nt" else "python")
+              subprocess.run([str(vpy_ed), "-m", "pip", "install", "--quiet", "--upgrade", "pip>=21.3"], check=True)
+              subprocess.run([str(vpy_ed), "-m", "pip", "install", "--no-deps", "-e", str(repo_copy)], check=True)
+              sp_ed = purelib_of(vpy_ed)
+              before_ed_sp = snap(sp_ed)
+              before_ed_repo = snap(repo_copy)
+
+              ws_ed = tmp / "ws_ed"
+              ws_ed.mkdir()
+              ed_init = json.loads(run_ws([exe(bin_ed, "secondbrain"), "init", "--json"], ws_ed))
+              assert pathlib.Path(ed_init["root"]).resolve() == ws_ed, ed_init
+              run_ws([exe(bin_ed, "secondbrain"), "capture", "append", "--stream", "note", "--source", "ci-editable", "Editable canary"], ws_ed)
+              ed_health = json.loads(run_ws([exe(bin_ed, "secondbrain"), "health", "--json"], ws_ed))
+              assert ed_health.get("status") == "ok" and pathlib.Path(ed_health["root"]).resolve() == ws_ed, ed_health
+
+              ws_ed_env1 = tmp / "ws_ed_env1"
+              ws_ed_env1.mkdir()
+              env_sb1 = base_env()
+              env_sb1["SECONDBRAIN_ROOT"] = str(ws_ed_env1)
+              ed_env1_init = json.loads(run_ws([exe(bin_ed, "secondbrain"), "init", "--json"], repo_copy, env=env_sb1))
+              assert pathlib.Path(ed_env1_init["root"]).resolve() == ws_ed_env1, ed_env1_init
+              run_ws([exe(bin_ed, "secondbrain"), "capture", "append", "--stream", "note", "--source", "ci-ed-env1", "Editable SECONDBRAIN_ROOT canary"], repo_copy, env=env_sb1)
+              ed_env1_health = json.loads(run_ws([exe(bin_ed, "secondbrain"), "health", "--json"], repo_copy, env=env_sb1))
+              assert ed_env1_health.get("status") == "ok" and pathlib.Path(ed_env1_health["root"]).resolve() == ws_ed_env1, ed_env1_health
+
+              ws_ed_env2 = tmp / "ws_ed_env2"
+              ws_ed_env2.mkdir()
+              env_sb2 = base_env()
+              env_sb2["SB_REPO_ROOT"] = str(ws_ed_env2)
+              ed_env2_init = json.loads(run_ws([exe(bin_ed, "secondbrain"), "init", "--json"], repo_copy, env=env_sb2))
+              assert pathlib.Path(ed_env2_init["root"]).resolve() == ws_ed_env2, ed_env2_init
+              run_ws([exe(bin_ed, "secondbrain"), "capture", "append", "--stream", "note", "--source", "ci-ed-env2", "Editable SB_REPO_ROOT canary"], repo_copy, env=env_sb2)
+              ed_env2_health = json.loads(run_ws([exe(bin_ed, "secondbrain"), "health", "--json"], repo_copy, env=env_sb2))
+              assert ed_env2_health.get("status") == "ok" and pathlib.Path(ed_env2_health["root"]).resolve() == ws_ed_env2, ed_env2_health
+
+              assert before_ed_repo == snap(repo_copy), "editable source repo_copy was mutated during editable E2E!"
+              assert before_ed_sp == snap(sp_ed), "site-packages was mutated during editable E2E!"
+
+              # A5 (Isolated PATH / pipx-style): symlink (POSIX) or copied console exe (Windows) with minimal PATH and no PYTHONPATH
+              iso_bin = tmp / "iso_bin"
+              iso_bin.mkdir()
+              ws_iso = tmp / "ws_iso"
+              ws_iso.mkdir()
+              iso_env = base_env()
+              if os.name == "nt":
+                  src_exe = bin_whl / "secondbrain.exe"
+                  assert src_exe.is_file(), f"missing wheel script: {src_exe}"
+                  shutil.copy2(src_exe, iso_bin / "secondbrain.exe")
+                  sys32 = str(pathlib.Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32")
+                  iso_env["PATH"] = f"{iso_bin}{os.pathsep}{sys32}"
+                  resolved_sb = shutil.which("secondbrain", path=iso_env["PATH"])
+                  assert resolved_sb is not None and pathlib.Path(resolved_sb).parent == iso_bin, resolved_sb
+                  def run_iso(args):
+                      return run_ws(["cmd", "/c", "secondbrain"] + args, ws_iso, env=iso_env)
+              else:
+                  src_bin = bin_whl / "secondbrain"
+                  assert src_bin.is_file(), f"missing wheel script: {src_bin}"
+                  (iso_bin / "secondbrain").symlink_to(src_bin)
+                  iso_env["PATH"] = f"{iso_bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
+                  resolved_sb = shutil.which("secondbrain", path=iso_env["PATH"])
+                  assert resolved_sb is not None and pathlib.Path(resolved_sb).parent == iso_bin, resolved_sb
+                  def run_iso(args):
+                      return run_ws(["secondbrain"] + args, ws_iso, env=iso_env)
+
+              iso_ver = run_iso(["--version"]).strip()
+              assert iso_ver.startswith("secondbrain "), iso_ver
+              assert run_iso(["hook"]).strip() == ""
+              iso_init = json.loads(run_iso(["init", "--json"]))
+              assert pathlib.Path(iso_init["root"]).resolve() == ws_iso, iso_init
+              iso_hook_plain = run_iso(["hook"]).strip()
+              assert "[Manifest]" in iso_hook_plain, iso_hook_plain
+              iso_hook_json = json.loads(run_iso(["hook", "--format", "json"]))
+              assert isinstance(iso_hook_json.get("additionalContext"), str) and "[Manifest]" in iso_hook_json["additionalContext"], iso_hook_json
+              iso_health = json.loads(run_iso(["health", "--json"]))
+              assert iso_health.get("status") == "ok" and pathlib.Path(iso_health["root"]).resolve() == ws_iso, iso_health
+              assert before_whl == snap(sp_whl), "site-packages was mutated during isolated PATH E2E!"
+
+              print("PACKAGING_A2_A5_E2E_OK:", ver_out, f"templates={len(whl_tpls)}/{len(expected_tpls)}")
           '

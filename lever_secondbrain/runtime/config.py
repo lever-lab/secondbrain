@@ -7,13 +7,14 @@ Keys: hub_url, read_token, ingest_token, machine_id.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import os
 import stat
 from pathlib import Path
 from typing import Any, Literal, Mapping
 
 from .paths import repo_root_of
-from .toml_compat import load_toml_file
+from .toml_compat import _toml_mod, load_toml_file, parse_toml_fallback
 
 KEYS = ("hub_url", "read_token", "ingest_token", "machine_id")
 ENV_NAMES = {
@@ -83,15 +84,44 @@ def hardening_config_path(repo_root: Path | None = None) -> Path:
 
 
 def _load_toml_dict(path: Path) -> dict[str, Any] | None:
+    if not hasattr(os, "O_NOFOLLOW"):
+        try:
+            lst = os.lstat(path)
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(lst.st_mode):
+            raise ValueError(f"invalid {path.name}: symlink config files are not allowed")
+        if not stat.S_ISREG(lst.st_mode):
+            raise ValueError(f"invalid {path.name}: expected regular file")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        st = os.lstat(path)
+        fd = os.open(path, flags)
     except FileNotFoundError:
         return None
-    if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"invalid {path.name}: symlink config files are not allowed")
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"invalid {path.name}: expected regular file")
-    data = load_toml_file(path)
+    except IsADirectoryError as exc:
+        raise ValueError(f"invalid {path.name}: expected regular file") from exc
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"invalid {path.name}: symlink config files are not allowed") from exc
+        if exc.errno == errno.EISDIR:
+            raise ValueError(f"invalid {path.name}: expected regular file") from exc
+        raise
+
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"invalid {path.name}: expected regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+
+    with os.fdopen(fd, "rb") as fh:
+        if _toml_mod is not None:
+            data = _toml_mod.load(fh)
+        else:
+            data = parse_toml_fallback(fh.read().decode("utf-8"))
+
     if not isinstance(data, dict):
         raise ValueError(f"invalid {path.name}: top-level table expected")
     return data

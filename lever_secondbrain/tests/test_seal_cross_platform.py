@@ -1591,6 +1591,105 @@ class SealCrossPlatformTests(unittest.TestCase):
         expected_key = hashlib.sha256(str(no_nl_mem.resolve()).encode("utf-8")).hexdigest()[:16]
         self.assertTrue(any(lp.name == f"capture-{expected_key}.lock" for lp in lock_paths_seen))
 
+    def test_win_spaced_principals_linux_attrs_perm_vs_unsup_and_dir_symlink_oserror(self) -> None:
+        # 1. Windows icacls with spaced read-only principals (NT AUTHORITY\SYSTEM:(R), BUILTIN\Backup Operators:(RX))
+        def spaced_icacls(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            target = str(Path(cmd[1]).resolve())
+            stdout = (
+                f"{target} BUILTIN\\Administrators:(R)\n"
+                "                  NT AUTHORITY\\SYSTEM:(R)\n"
+                "                  BUILTIN\\Backup Operators:(RX)\n"
+                "Successfully processed 1 files; Failed processing 0 files\n"
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+        st, lvl, unsup, reason = S._inspect_file_seal(
+            self.principle,
+            "nt",
+            "hard",
+            runner=spaced_icacls,  # type: ignore[arg-type]
+            stat_fn=os.stat,
+            chflags_fn=None,
+            win_attrs_fn=lambda _p, _v: False,
+            win_owner_fn=lambda _p: "BUILTIN\\Administrators",
+        )
+        self.assertEqual(st, "readonly")
+        self.assertEqual(lvl, "hard")
+        self.assertFalse(unsup)
+        self.assertIsNone(reason)
+
+        # Spaced principal with write right (M) must still fail verification
+        def spaced_write_icacls(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            target = str(Path(cmd[1]).resolve())
+            stdout = (
+                f"{target} BUILTIN\\Administrators:(R)\n"
+                "                  BUILTIN\\Backup Operators:(M)\n"
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+        st_w, lvl_w, _uw, reason_w = S._inspect_file_seal(
+            self.principle,
+            "nt",
+            "hard",
+            runner=spaced_write_icacls,  # type: ignore[arg-type]
+            stat_fn=os.stat,
+            chflags_fn=None,
+            win_attrs_fn=lambda _p, _v: False,
+            win_owner_fn=lambda _p: "BUILTIN\\Administrators",
+        )
+        self.assertEqual(st_w, "unverified")
+        self.assertEqual(lvl_w, "none")
+        self.assertIn("Backup Operators", reason_w or "")
+
+        # 2. _linux_read_attrs distinguishes permission-denied (unsupported_fs=False) from unsupported FS (unsupported_fs=True)
+        attrs_p, unsup_p, reason_p = S._linux_read_attrs(
+            self.principle,
+            lambda _cmd: subprocess.CompletedProcess(_cmd, 1, "", "lsattr: Permission denied while trying to open file"),
+        )
+        self.assertIsNone(attrs_p)
+        self.assertFalse(unsup_p)
+        self.assertIn("Permission denied", reason_p or "")
+
+        def raise_perm(_cmd: object) -> subprocess.CompletedProcess[str]:
+            raise PermissionError(errno.EACCES, "denied")
+
+        attrs_pe, unsup_pe, _rp = S._linux_read_attrs(self.principle, raise_perm)  # type: ignore[arg-type]
+        self.assertIsNone(attrs_pe)
+        self.assertFalse(unsup_pe)
+
+        attrs_u, unsup_u, reason_u = S._linux_read_attrs(
+            self.principle,
+            lambda _cmd: subprocess.CompletedProcess(_cmd, 1, "", "lsattr: Operation not supported While reading flags"),
+        )
+        self.assertIsNone(attrs_u)
+        self.assertTrue(unsup_u)
+        self.assertIn("Operation not supported", reason_u or "")
+
+        def raise_enotty(_cmd: object) -> subprocess.CompletedProcess[str]:
+            raise OSError(errno.ENOTTY, "Inappropriate ioctl for device")
+
+        attrs_tty, unsup_tty, _rtty = S._linux_read_attrs(self.principle, raise_enotty)  # type: ignore[arg-type]
+        self.assertIsNone(attrs_tty)
+        self.assertTrue(unsup_tty)
+
+        # 3. cand_d.is_symlink() OSError recorded into discovery_errors and surfaced by _collect_immutable_targets
+        bad_sub = self.root / "vault" / "01-memory" / "bad-sub"
+        bad_sub.mkdir(parents=True)
+        orig_is_symlink = Path.is_symlink
+
+        def bad_dir_is_symlink(self_p: Path) -> bool:
+            if self_p.resolve(strict=False) == bad_sub.resolve():
+                raise PermissionError(errno.EACCES, "lstat failed on subdir")
+            return orig_is_symlink(self_p)
+
+        with mock.patch.object(Path, "is_symlink", bad_dir_is_symlink):
+            targets, d_errs = S._discover_immutable_targets(self.root, None)
+            self.assertTrue(any("bad-sub" in e["path"] for e in d_errs))
+            self.assertTrue(targets)
+            with self.assertRaises(S.SealError) as col_ctx:
+                S._collect_immutable_targets(self.root, None)
+            self.assertIn("bad-sub", str(col_ctx.exception))
+
     def test_no_circular_imports_with_seal_and_writer(self) -> None:
         env = dict(os.environ)
         env["PYTHONPATH"] = str(REPO)

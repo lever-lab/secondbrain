@@ -852,7 +852,7 @@ def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | No
     for line in (raw_digest or "").splitlines():
         s = line.strip()
         if s.startswith("<!--"):
-            header_body = s.split("-->", 1)[0]
+            header_body = s[4:].split("-->", 1)[0]
             if re.search(r"(?:^|\||\s)cutoff\s*:", header_body, re.I):
                 m_seg = re.search(r"(?:^|\||\s)cutoff\s*:\s*([^|\n]*)", header_body, re.I)
                 if m_seg:
@@ -893,7 +893,7 @@ def _parse_digest_suppressed_hash(raw_digest: str) -> str | None:
         s = line.strip()
         if not s.startswith("<!--"):
             continue
-        header_body = s.split("-->", 1)[0]
+        header_body = s[4:].split("-->", 1)[0]
         if not re.search(r"(?:^|\||\s)suppressed_hash\s*:", header_body, re.I):
             continue
         matches = re.findall(r"(?:^|\||\s)suppressed_hash\s*:\s*([^\s|>]+)", header_body, re.I)
@@ -917,13 +917,27 @@ def _is_after_cutoff(hit: QR.MemoryHit, cutoff_date: str, cutoff_hhmm: str) -> b
     if hit.ts:
         try:
             parsed = dt.datetime.fromisoformat(hit.ts.replace("Z", "+00:00"))
-            if parsed.tzinfo is not None:
-                if parsed.strftime("%Y-%m-%d %H:%M") == f"{hit.date} {hit.time}":
-                    entry_dt = parsed.replace(tzinfo=None, microsecond=0)
-                else:
-                    entry_dt = parsed.astimezone().replace(tzinfo=None, microsecond=0)
-            else:
+            if parsed.tzinfo is None:
                 entry_dt = parsed.replace(microsecond=0)
+            elif parsed.strftime("%Y-%m-%d %H:%M") == f"{hit.date} {hit.time}":
+                entry_dt = parsed.replace(tzinfo=None, microsecond=0)
+            elif hit.date and hit.time:
+                try:
+                    wall_hm = dt.datetime.fromisoformat(f"{hit.date}T{hit.time}:00")
+                    parsed_utc_hm = parsed.astimezone(dt.timezone.utc).replace(
+                        tzinfo=None, second=0, microsecond=0
+                    )
+                    implied_offset = wall_hm - parsed_utc_hm
+                    if dt.timedelta(hours=-12) <= implied_offset <= dt.timedelta(hours=14):
+                        entry_dt = parsed.astimezone(dt.timezone(implied_offset)).replace(
+                            tzinfo=None, microsecond=0
+                        )
+                    else:
+                        entry_dt = wall_hm
+                except ValueError:
+                    entry_dt = parsed.replace(tzinfo=None, microsecond=0)
+            else:
+                entry_dt = parsed.replace(tzinfo=None, microsecond=0)
             return entry_dt > cutoff_end
         except ValueError:
             pass

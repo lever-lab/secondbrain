@@ -601,14 +601,14 @@ ephemeral = ["vault/01-memory"]
 
         # Simulated PermissionError raises PlaneError
         supp_file.write_text("id-1\n", encoding="utf-8")
-        orig_read_text = Path.read_text
+        orig_open = os.open
 
-        def fail_on_supp(path_self: Path, *args, **kwargs):
-            if path_self == supp_file:
+        def fail_on_supp(path_arg, *args, **kwargs):
+            if Path(path_arg) == supp_file:
                 raise PermissionError("denied")
-            return orig_read_text(path_self, *args, **kwargs)
+            return orig_open(path_arg, *args, **kwargs)
 
-        with mock.patch.object(Path, "read_text", autospec=True, side_effect=fail_on_supp):
+        with mock.patch("os.open", side_effect=fail_on_supp):
             with self.assertRaises(P.PlaneError):
                 P.load_suppressed_entries(self.root)
         supp_file.unlink()
@@ -687,6 +687,118 @@ ephemeral = ["vault/01-memory"]
                 P.suppress_entry("id-sym-1", "symlink check", repo_root=self.root, dry_run=dry)
         self.assertEqual(real_target.read_text(encoding="utf-8"), "# external\n")
 
+    def test_suppress_entry_refuses_non_regular_registry_dir_and_fifo(self) -> None:
+        supp_file = self.root / ".runtime" / "capture_suppressed_ids.txt"
+        supp_file.mkdir()
+        for dry in (True, False):
+            with self.assertRaises(P.PlaneError):
+                P.suppress_entry("id-dir-1", "dir check", repo_root=self.root, dry_run=dry)
+        supp_file.rmdir()
+
+        if hasattr(os, "mkfifo"):
+            try:
+                os.mkfifo(supp_file)
+            except OSError:
+                pass
+            else:
+                try:
+                    for dry in (True, False):
+                        with self.assertRaises(P.PlaneError):
+                            P.suppress_entry("id-fifo-1", "fifo check", repo_root=self.root, dry_run=dry)
+                    with self.assertRaises(P.PlaneError):
+                        P.load_suppressed_entries(self.root)
+                finally:
+                    supp_file.unlink()
+
+    def test_runtime_root_logs_dot_and_overlapping_data_vault_prefix_round_trip(self) -> None:
+        # (a) runtime.logs = "." when repo_root != vault_dir must not emit "."
+        self._init_en_vault()
+        (self.root / ".runtime" / "paths.local.toml").write_text(
+            '[runtime]\nlogs = "."\n',
+            encoding="utf-8",
+        )
+        pol_logs_dot = P.resolve_planes(self.root)
+        logs_binding = next(b for b in pol_logs_dot.bindings if b.path == self.root.resolve())
+        self.assertNotEqual(logs_binding.rel_path, ".")
+        self.assertEqual(logs_binding.rel_path, self.root.resolve().as_posix())
+        for b in pol_logs_dot.bindings:
+            self.assertEqual(P._target_candidate(b.rel_path, pol_logs_dot).resolve(), b.path, b.rel_path)
+            self.assertEqual(P.classify_path(b.rel_path, policy=pol_logs_dot), b.plane, b.rel_path)
+
+        # (b) Overlapping text.vault = "data/vault" & runtime.root = "data" with explicit external vault
+        ext_vault = (Path(self.tmp.name) / "ext_overlap_vault").resolve()
+        for rel in (
+            "00-principles",
+            "01-memory/dialogue",
+            "02-spaces/cognition/formal",
+            "02-spaces/knowledge",
+            "02-spaces/assets",
+            "02-spaces/leverage",
+            "02-spaces/safeguards",
+            "02-spaces/state/live-notes",
+            "02-spaces/state/daily",
+            "02-spaces/state/timeline",
+            "vault/archive",
+        ):
+            (ext_vault / rel).mkdir(parents=True, exist_ok=True)
+        (self.root / ".runtime" / "paths.local.toml").write_text(
+            '[text]\nvault = "data/vault"\n'
+            'principles_layer = "data/vault/00-principles"\n'
+            'memory = "data/vault/01-memory"\n'
+            'spaces = "data/vault/02-spaces"\n'
+            'state = "data/vault/02-spaces/state"\n'
+            'cognition = "data/vault/02-spaces/cognition"\n'
+            'knowledge = "data/vault/02-spaces/knowledge"\n'
+            'safeguards = "data/vault/02-spaces/safeguards"\n'
+            'leverage = "data/vault/02-spaces/leverage"\n'
+            'assets = "data/vault/02-spaces/assets"\n'
+            'views = "data/vault/02-spaces/state"\n'
+            'changelog = "data/vault/evolution-log.md"\n'
+            '[runtime]\nroot = "data"\nlogs = "data/logs"\ncache = "data/cache"\n',
+            encoding="utf-8",
+        )
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            '[planes]\nephemeral = ["data/vault/vault/archive"]\n',
+            encoding="utf-8",
+        )
+        pol_overlap = P.resolve_planes(self.root, vault=ext_vault)
+        ext_arch_path = (ext_vault / "vault" / "archive").resolve()
+        ext_arch_binding = next(b for b in pol_overlap.bindings if b.path == ext_arch_path)
+        self.assertEqual(P._target_candidate(ext_arch_binding.rel_path, pol_overlap).resolve(), ext_arch_path)
+        self.assertEqual(P.classify_path(ext_arch_binding.rel_path, policy=pol_overlap), "ephemeral")
+        for b in pol_overlap.bindings:
+            self.assertEqual(P._target_candidate(b.rel_path, pol_overlap).resolve(), b.path, b.rel_path)
+            self.assertEqual(P.classify_path(b.rel_path, policy=pol_overlap), b.plane, b.rel_path)
+
+        # (c) When runtime_prefix equals vault_prefix ("data"), ambiguous relative paths fall back
+        # to binding.path.as_posix() via the round-trip guard.
+        (self.root / ".runtime" / "paths.local.toml").write_text(
+            '[text]\nvault = "data"\n'
+            'principles_layer = "data/00-principles"\n'
+            'memory = "data/01-memory"\n'
+            'spaces = "data/02-spaces"\n'
+            'state = "data/02-spaces/state"\n'
+            'cognition = "data/02-spaces/cognition"\n'
+            'knowledge = "data/02-spaces/knowledge"\n'
+            'safeguards = "data/02-spaces/safeguards"\n'
+            'leverage = "data/02-spaces/leverage"\n'
+            'assets = "data/02-spaces/assets"\n'
+            'views = "data/02-spaces/state"\n'
+            'changelog = "data/evolution-log.md"\n'
+            '[runtime]\nroot = "data"\nlogs = "data/logs"\ncache = "data/cache"\n',
+            encoding="utf-8",
+        )
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            f'[planes]\nephemeral = ["{ext_arch_path.as_posix()}"]\n',
+            encoding="utf-8",
+        )
+        pol_same = P.resolve_planes(self.root, vault=ext_vault)
+        same_arch_binding = next(b for b in pol_same.bindings if b.path == ext_arch_path)
+        self.assertEqual(same_arch_binding.rel_path, ext_arch_path.as_posix())
+        for b in pol_same.bindings:
+            self.assertEqual(P._target_candidate(b.rel_path, pol_same).resolve(), b.path, b.rel_path)
+            self.assertEqual(P.classify_path(b.rel_path, policy=pol_same), b.plane, b.rel_path)
+
     def test_suppressed_state_hash(self) -> None:
         # Empty on disk and empty explicit tuple -> None
         self.assertIsNone(P.suppressed_state_hash(self.root))
@@ -762,9 +874,11 @@ ephemeral = ["vault/01-memory"]
             with self.assertRaises(ValueError):
                 CFG.load_seal_config(self.root) if "[seal]" in bad_toml else CFG.load_gc_config(self.root)
 
-        # Directory or symlink hardening.toml must fail closed rather than looking absent
+        # Directory, symlink, or FIFO hardening.toml must fail closed rather than looking absent
         hpath.unlink()
         hpath.mkdir()
+        with self.assertRaises(ValueError):
+            CFG._load_toml_dict(hpath)
         with self.assertRaises(ValueError):
             CFG.load_seal_config(self.root)
         with self.assertRaises(ValueError):
@@ -779,8 +893,24 @@ ephemeral = ["vault/01-memory"]
             pass
         else:
             with self.assertRaises(ValueError):
+                CFG._load_toml_dict(hpath)
+            with self.assertRaises(ValueError):
                 CFG.load_seal_config(self.root)
             hpath.unlink()
+
+        if hasattr(os, "mkfifo"):
+            try:
+                os.mkfifo(hpath)
+            except OSError:
+                pass
+            else:
+                try:
+                    with self.assertRaises(ValueError):
+                        CFG._load_toml_dict(hpath)
+                    with self.assertRaises(ValueError):
+                        CFG.load_seal_config(self.root)
+                finally:
+                    hpath.unlink()
 
         # _rel_posix with vault_prefix="." never emits "./..."
         rel_dot = P._rel_posix(

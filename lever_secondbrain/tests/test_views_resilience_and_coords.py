@@ -713,6 +713,84 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
                 VB._create_new_exclusive(exdev_target, b"partial-content")
         self.assertFalse(exdev_target.exists())
 
+        # 8. Malformed/mismatched tl_result triggers full rollback (including written timeline)
+        tpath.write_text("<!-- sb-timeline-1 derived -->\n# Timeline 2026\n", encoding="utf-8")
+        for bad_tl_result in (
+            {"path": str(tpath), "file_updated": True},  # missing 'written'
+            {"path": str(tpath), "written": True, "file_updated": True},  # bool 'written'
+            {"path": str(vdir / "timeline" / "2099.md"), "written": 1, "file_updated": True},  # mismatched path
+            "not-a-dict",
+        ):
+            def bad_tl_upsert(*args, _ret=bad_tl_result, **kwargs):
+                orig_upsert(*args, **kwargs)
+                return _ret
+
+            with mock.patch.object(VB, "upsert_day_events", side_effect=bad_tl_upsert):
+                with self.assertRaises(VB.ViewsError):
+                    VB.build_views("2026-12-25", repo_root=self.root, llm=ok_llm)
+            self.assertIn("# Base Daily", dpath.read_text(encoding="utf-8"))
+            self.assertIn("# Base Index", ipath.read_text(encoding="utf-8"))
+            self.assertIn("# Base Hot", hpath.read_text(encoding="utf-8"))
+            self.assertEqual(tpath.read_text(encoding="utf-8"), "<!-- sb-timeline-1 derived -->\n# Timeline 2026\n")
+
+        # 9. Concurrent timeline edit when upsert fails BEFORE writing must NOT be overwritten
+        def fail_before_tl_write(*args, **kwargs):
+            tpath.write_text("<!-- sb-timeline-1 derived -->\n# Unrelated concurrent TL\n", encoding="utf-8")
+            raise VB.ViewsError("pre-write metric error")
+
+        with mock.patch.object(VB, "upsert_day_events", side_effect=fail_before_tl_write):
+            with self.assertRaises(VB.ViewsError):
+                VB.build_views("2026-12-25", repo_root=self.root, llm=ok_llm)
+        self.assertIn("# Base Daily", dpath.read_text(encoding="utf-8"))
+        self.assertIn("# Base Index", ipath.read_text(encoding="utf-8"))
+        self.assertIn("# Base Hot", hpath.read_text(encoding="utf-8"))
+        self.assertEqual(tpath.read_text(encoding="utf-8"), "<!-- sb-timeline-1 derived -->\n# Unrelated concurrent TL\n")
+        tpath.write_text("<!-- sb-timeline-1 derived -->\n# Timeline 2026\n", encoding="utf-8")
+
+        # 10. Missing post-write target (_stat_tuple returns None on ipath) triggers rollback
+        ipath_stat_calls = {"count": 0}
+
+        def vanish_once_after_ipath_commit(path: Path):
+            if path == ipath:
+                ipath_stat_calls["count"] += 1
+                if ipath_stat_calls["count"] == 1:
+                    return None
+            return orig_stat_tuple(path)
+
+        with mock.patch.object(VB, "_stat_tuple", side_effect=vanish_once_after_ipath_commit):
+            with self.assertRaises(VB.ViewsError) as ctx_post_none:
+                VB.build_views("2026-12-25", repo_root=self.root, llm=ok_llm)
+        self.assertIn("disappeared immediately after commit", str(ctx_post_none.exception))
+        self.assertIn("# Base Daily", dpath.read_text(encoding="utf-8"))
+        self.assertIn("# Base Index", ipath.read_text(encoding="utf-8"))
+
+        # Persistent missing post-write target rolls back dpath and reports ipath disappearance conflict
+        with mock.patch.object(
+            VB,
+            "_stat_tuple",
+            side_effect=lambda p: None if p == ipath else orig_stat_tuple(p),
+        ):
+            with self.assertRaises(VB.ViewsError) as ctx_post_perm_none:
+                VB.build_views("2026-12-25", repo_root=self.root, llm=ok_llm)
+        self.assertIn("disappeared immediately after commit", str(ctx_post_perm_none.exception))
+        self.assertIn("disappeared concurrently", str(ctx_post_perm_none.exception))
+        self.assertIn("# Base Daily", dpath.read_text(encoding="utf-8"))
+        ipath.write_text("<!-- sb-views-1 derived: base -->\n# Base Index\n", encoding="utf-8")
+
+        # 11. Indeterminate _STAT_UNKNOWN ownership conflict refuses blind deletion/overwrite
+        unverified_new = vdir / "daily" / "2026-12-28.md"
+        unverified_new.write_text("# Concurrent file\n", encoding="utf-8")
+        with self.assertRaises(VB.ViewsError) as ctx_no_id:
+            VB._rollback_view_targets([(unverified_new, None, VB._STAT_UNKNOWN, None)])
+        self.assertIn("staged identity missing", str(ctx_no_id.exception))
+        self.assertTrue(unverified_new.is_file())
+
+        with self.assertRaises(VB.ViewsError) as ctx_bad_id:
+            VB._rollback_view_targets([(unverified_new, None, VB._STAT_UNKNOWN, (0, -1))])
+        self.assertIn("ownership mismatch", str(ctx_bad_id.exception))
+        self.assertTrue(unverified_new.is_file())
+        self.assertEqual(unverified_new.read_text(encoding="utf-8"), "# Concurrent file\n")
+
     def test_promote_to_immutable_keep_link_archive_and_guards(self) -> None:
         kdir = self.root / "vault" / "02-spaces" / "knowledge"
 

@@ -53,6 +53,7 @@ _UNSUPPORTED_ERRNOS = frozenset(
     for e in (
         getattr(errno, "ENOTSUP", None),
         getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "ENOTTY", None),
         getattr(errno, "ENOSYS", None),
     )
     if e is not None
@@ -70,11 +71,7 @@ _PRIV_ERROR_FRAGMENTS = (
 )
 _EXCLUDED_WALK_NAMES = frozenset({".DS_Store", ".git", ".runtime"})
 _TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-_WIN_ADMIN_ACE_RE = re.compile(
-    r"(?:^|\s)(?:BUILTIN\\)?Administrators:((?:\([^)]+\))+)",
-    re.IGNORECASE,
-)
-_WIN_ANY_ACE_RE = re.compile(r"(?:^|\s)([^\s:]+):((?:\([^)]+\))+)")
+_WIN_ANY_ACE_RE = re.compile(r"^([^:\r\n]+?):((?:\([^)]+\))+)$")
 _WIN_OWNER_LINE_RE = re.compile(r"^\s*Owner\s*:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 _TOMBSTONE_MARKERS = ("<!-- sb-extracted", "<!-- sb-redacted")
 _TOMBSTONE_LINE_RE = re.compile(r"^(?:\[extracted to |\[redacted \|)")
@@ -484,7 +481,12 @@ def _discover_immutable_targets(
                 if d in _EXCLUDED_WALK_NAMES:
                     continue
                 cand_d = cur_path / d
-                if cand_d.is_symlink():
+                try:
+                    is_sym_d = cand_d.is_symlink()
+                except OSError as exc:
+                    discovery_errors.append({"path": _rel_error_path(cand_d), "error": str(exc)})
+                    continue
+                if is_sym_d:
                     continue
                 if privacy.is_protected_path(cand_d, vdir) or privacy.is_protected_path(cand_d, policy.repo_root):
                     continue
@@ -505,7 +507,10 @@ def _collect_immutable_targets(
     *,
     explicit_paths: Iterable[Path | str] | None = None,
 ) -> list[_SealTarget]:
-    targets, _errors = _discover_immutable_targets(root, vault, explicit_paths=explicit_paths)
+    targets, errors = _discover_immutable_targets(root, vault, explicit_paths=explicit_paths)
+    if errors:
+        first = errors[0]
+        raise SealError(f"failed to discover immutable target {first['path']}: {first['error']}")
     return targets
 
 
@@ -686,11 +691,17 @@ def _linux_read_attrs(
         proc = runner(["lsattr", "-d", str(path)])
     except FileNotFoundError:
         return None, True, "lsattr command not found"
+    except PermissionError as exc:
+        return None, False, str(exc)
     except OSError as exc:
+        if exc.errno in (errno.EPERM, errno.EACCES):
+            return None, False, str(exc)
         return None, _is_unsupported_oserror(exc), str(exc)
     if proc.returncode != 0:
         msg = (proc.stderr or proc.stdout).strip() or f"lsattr exited {proc.returncode}"
-        if _is_unsupported_cmd_output(proc) or _is_priv_cmd_output(proc):
+        if _is_priv_cmd_output(proc):
+            return None, False, msg
+        if _is_unsupported_cmd_output(proc):
             return None, True, msg
         return None, False, msg
     lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
@@ -737,7 +748,7 @@ def _parse_win_icacls(
     # Strip the target path prefix so special characters in the path (like "(R)") never match ACEs
     path_str = str(path)
     resolved_str = str(path.resolve(strict=False))
-    ace_lines: list[str] = []
+    parsed_aces: list[tuple[str, str]] = []
     for raw_ln in (stdout or "").splitlines():
         ln = raw_ln.strip()
         if not ln or ln.lower().startswith("successfully processed") or _WIN_OWNER_LINE_RE.match(ln):
@@ -748,24 +759,32 @@ def _parse_win_icacls(
                 break
         if not ln:
             continue
-        # Every non-empty ACE line must parse cleanly as principal:(token)...
-        if not _WIN_ANY_ACE_RE.fullmatch(ln):
+        # Every non-empty ACE line must parse cleanly as <principal>:(token)... (principals may contain spaces)
+        m_ace = _WIN_ANY_ACE_RE.fullmatch(ln)
+        if m_ace is None:
             return "unverified", "none", f"ambiguous icacls ACE line: {ln!r}"
-        ace_lines.append(ln)
+        principal = m_ace.group(1).strip()
+        rights = m_ace.group(2)
+        if not principal or "(" in principal or ")" in principal:
+            return "unverified", "none", f"ambiguous icacls ACE line: {ln!r}"
+        parsed_aces.append((principal, rights))
 
-    if not ace_lines:
+    if not parsed_aces:
         return "unverified", "none", "empty icacls ACL output"
 
-    ace_blob = " ".join(ace_lines)
-    admin_aces = _WIN_ADMIN_ACE_RE.findall(ace_blob)
+    admin_aces = [
+        rights
+        for principal, rights in parsed_aces
+        if principal.lower() in ("administrators", "builtin\\administrators")
+    ]
     if not admin_aces:
         return "unsealed", "none", None
 
     # Validate every ACE principal and permission token consistently
     _KNOWN_ACL_TOKENS = frozenset({"R", "X", "RX", "W", "M", "F", "AD", "WD", "WO", "DC", "D", "DE", "I", "OI", "CI", "IO", "NP", "GR", "GW", "GE", "GA"})
     _WRITE_ACL_TOKENS = frozenset({"F", "M", "W", "WD", "WO", "AD", "DC", "D", "DE", "GW", "GA"})
-    for principal, rights in _WIN_ANY_ACE_RE.findall(ace_blob):
-        p_norm = principal.strip().lower()
+    for principal, rights in parsed_aces:
+        p_norm = principal.lower()
         tokens = [tok.strip("()").upper() for tok in re.findall(r"\([^)]+\)", rights)]
         ace_parts: set[str] = set()
         for tok in tokens:

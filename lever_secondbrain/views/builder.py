@@ -19,6 +19,7 @@ import re
 import socket
 import stat
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -41,6 +42,7 @@ from lever_secondbrain.runtime.planes import (
 )
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 from lever_secondbrain.runtime.toml_compat import load_toml_file
+from lever_secondbrain.views import timeline as _timeline_mod
 from lever_secondbrain.views.timeline import (
     DEFAULT_DOMAIN_TAGS,
     TIMELINE_DIR_NAMES,
@@ -796,6 +798,7 @@ def _assert_writable_view_path(
 
 
 _STAT_UNKNOWN = object()
+_TIMELINE_HOOK_LOCK = threading.Lock()
 
 
 def _stat_tuple(path: Path) -> tuple[int, int, int, int] | None:
@@ -808,7 +811,7 @@ def _stat_tuple(path: Path) -> tuple[int, int, int, int] | None:
     return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
 
 
-def _create_new_exclusive(path: Path, payload: bytes) -> None:
+def _create_new_exclusive(path: Path, payload: bytes) -> tuple[int, int]:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
@@ -817,8 +820,11 @@ def _create_new_exclusive(path: Path, payload: bytes) -> None:
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
+            st = os.fstat(fh.fileno())
+            staged_id = (st.st_dev, st.st_ino)
         try:
             os.link(tmp_path, path)
+            return staged_id
         except FileExistsError:
             raise ViewsError(f"conflict: target file was created concurrently: {path}") from None
         except OSError as exc:
@@ -843,6 +849,8 @@ def _create_new_exclusive(path: Path, payload: bytes) -> None:
                     efh.write(payload)
                     efh.flush()
                     os.fsync(efh.fileno())
+                    st_ex = os.fstat(efh.fileno())
+                    return (st_ex.st_dev, st_ex.st_ino)
             except BaseException:
                 if fd_owned:
                     try:
@@ -861,7 +869,7 @@ def _create_new_exclusive(path: Path, payload: bytes) -> None:
             pass
 
 
-def _replace_existing_atomic(path: Path, payload: bytes) -> None:
+def _replace_existing_atomic(path: Path, payload: bytes) -> tuple[int, int]:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
@@ -870,7 +878,10 @@ def _replace_existing_atomic(path: Path, payload: bytes) -> None:
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
+            st = os.fstat(fh.fileno())
+            staged_id = (st.st_dev, st.st_ino)
         os.replace(tmp_path, path)
+        return staged_id
     except BaseException:
         try:
             tmp_path.unlink()
@@ -885,8 +896,8 @@ def _commit_view_target(
     expected_snap: dict | None,
     *,
     policy: PlanePolicy,
-    committed: list[tuple[Path, dict | None, object]] | None = None,
-) -> tuple[int, int, int, int] | None:
+    committed: list[tuple[Path, dict | None, object, tuple[int, int] | None]] | None = None,
+) -> tuple[int, int, int, int]:
     if path.is_symlink():
         raise ViewsError(f"refusing to write view to symlink: {path}")
     plane = classify_path(path, policy=policy)
@@ -897,14 +908,16 @@ def _commit_view_target(
     if expected_snap is None:
         if path.exists() or path.is_symlink():
             raise ViewsError(f"conflict: target file was created concurrently: {path}")
-        _create_new_exclusive(path, payload)
+        staged_id = _create_new_exclusive(path, payload)
         commit_idx: int | None = None
         if committed is not None:
             commit_idx = len(committed)
-            committed.append((path, expected_snap, _STAT_UNKNOWN))
+            committed.append((path, expected_snap, _STAT_UNKNOWN, staged_id))
         post_stat = _stat_tuple(path)
+        if post_stat is None:
+            raise ViewsError(f"conflict: target file disappeared immediately after commit: {path}")
         if committed is not None and commit_idx is not None:
-            committed[commit_idx] = (path, expected_snap, post_stat)
+            committed[commit_idx] = (path, expected_snap, post_stat, staged_id)
         return post_stat
 
     try:
@@ -928,28 +941,47 @@ def _commit_view_target(
             or existing.startswith("<!-- sb-timeline-1")
         ):
             raise ViewsError(f"conflict: curated target lost derived marker before commit: {path}")
-    _replace_existing_atomic(path, payload)
+    staged_id = _replace_existing_atomic(path, payload)
     commit_idx = None
     if committed is not None:
         commit_idx = len(committed)
-        committed.append((path, expected_snap, _STAT_UNKNOWN))
+        committed.append((path, expected_snap, _STAT_UNKNOWN, staged_id))
     post_stat = _stat_tuple(path)
+    if post_stat is None:
+        raise ViewsError(f"conflict: target file disappeared immediately after commit: {path}")
     if committed is not None and commit_idx is not None:
-        committed[commit_idx] = (path, expected_snap, post_stat)
+        committed[commit_idx] = (path, expected_snap, post_stat, staged_id)
     return post_stat
 
 
-def _rollback_view_targets(committed: list[tuple[Path, dict | None, object]]) -> None:
+def _rollback_view_targets(
+    committed: list[tuple[Path, dict | None, object] | tuple[Path, dict | None, object, tuple[int, int] | None]]
+) -> None:
     errors: list[str] = []
-    for path, pre_snap, post_stat in reversed(committed):
+    for entry in reversed(committed):
+        if len(entry) == 4:
+            path, pre_snap, post_stat, staged_id = entry
+        else:
+            path, pre_snap, post_stat = entry
+            staged_id = None
         try:
             cur_stat = _stat_tuple(path)
         except (OSError, ViewsError) as exc:
             errors.append(f"rollback unverifiable (stat failed) for {path}: {exc}")
             continue
         if post_stat is _STAT_UNKNOWN:
-            # Post-write stat was indeterminate, but rollback stat succeeded and verified non-symlink.
-            pass
+            if cur_stat is None:
+                if pre_snap is not None:
+                    errors.append(f"rollback conflict: {path} disappeared concurrently")
+                continue
+            if staged_id is None:
+                errors.append(f"rollback conflict: {path} post-write stat indeterminate and staged identity missing")
+                continue
+            if (cur_stat[0], cur_stat[1]) != staged_id:
+                errors.append(
+                    f"rollback conflict: {path} ownership mismatch ({(cur_stat[0], cur_stat[1])} != {staged_id})"
+                )
+                continue
         elif cur_stat is None:
             if post_stat is not None:
                 errors.append(f"rollback conflict: {path} disappeared concurrently")
@@ -1107,8 +1139,9 @@ def build_views(
             (hpath, _inspect_view_target(hpath, policy=policy), hot_text),
         ]
         t_snap = _inspect_view_target(tpath, policy=policy)
-        committed: list[tuple[Path, dict | None, object]] = []
-        timeline_started = False
+        committed: list[tuple[Path, dict | None, object, tuple[int, int] | None]] = []
+        timeline_written = False
+        tl_staged_id: tuple[int, int] | None = None
         try:
             for target_p, snap, content_str in pre_snaps:
                 _commit_view_target(target_p, content_str, snap, policy=policy, committed=committed)
@@ -1118,29 +1151,69 @@ def build_views(
                 t_snap is not None and (t_cur is None or t_cur["stat"] != t_snap["stat"])
             ):
                 raise ViewsError(f"conflict: timeline target changed concurrently before commit: {tpath}")
-            timeline_started = True
-            tl_result = upsert_day_events(
-                date,
-                data.get("timeline_events", []),
-                repo_root=root,
-                vault=vault,
-                lang=language,
-                domain_map=domain_map,
-                refresh_week_metrics=True,
-            )
-            if tl_result.get("file_updated"):
+
+            with _TIMELINE_HOOK_LOCK:
+                orig_tl_write = _timeline_mod._atomic_write
+
+                def _observed_tl_write(target_p: Path, content_str: str) -> None:
+                    nonlocal timeline_written, tl_staged_id
+                    orig_tl_write(target_p, content_str)
+                    if target_p.resolve(strict=False) == tpath.resolve(strict=False):
+                        timeline_written = True
+                        try:
+                            st_tl = target_p.lstat()
+                            if not stat.S_ISLNK(st_tl.st_mode):
+                                tl_staged_id = (st_tl.st_dev, st_tl.st_ino)
+                        except OSError:
+                            tl_staged_id = None
+
+                _timeline_mod._atomic_write = _observed_tl_write  # type: ignore[assignment]
+                try:
+                    tl_result = upsert_day_events(
+                        date,
+                        data.get("timeline_events", []),
+                        repo_root=root,
+                        vault=vault,
+                        lang=language,
+                        domain_map=domain_map,
+                        refresh_week_metrics=True,
+                    )
+                finally:
+                    _timeline_mod._atomic_write = orig_tl_write  # type: ignore[assignment]
+
+            if timeline_written:
                 tl_idx = len(committed)
-                committed.append((tpath, t_snap, _STAT_UNKNOWN))
-                committed[tl_idx] = (tpath, t_snap, _stat_tuple(tpath))
+                committed.append((tpath, t_snap, _STAT_UNKNOWN, tl_staged_id))
+                t_post = _stat_tuple(tpath)
+                if t_post is None:
+                    raise ViewsError(f"conflict: timeline target disappeared immediately after commit: {tpath}")
+                committed[tl_idx] = (tpath, t_snap, t_post, tl_staged_id)
+
+            if not isinstance(tl_result, dict):
+                raise ViewsError("timeline upsert returned non-dict result")
+            if "path" not in tl_result or "written" not in tl_result:
+                raise ViewsError("timeline upsert result missing required keys ('path', 'written')")
+            raw_tl_path = tl_result["path"]
+            raw_tl_written = tl_result["written"]
+            if not isinstance(raw_tl_path, (str, Path)) or not str(raw_tl_path).strip():
+                raise ViewsError(f"timeline upsert returned invalid path: {raw_tl_path!r}")
+            if isinstance(raw_tl_written, bool) or not isinstance(raw_tl_written, int) or raw_tl_written < 0:
+                raise ViewsError(f"timeline upsert returned invalid written count: {raw_tl_written!r}")
+            if Path(raw_tl_path).resolve(strict=False) != tpath.resolve(strict=False):
+                raise ViewsError(
+                    f"timeline upsert path mismatch: expected {tpath}, got {raw_tl_path}"
+                )
+            tl_out_path = str(raw_tl_path)
+            tl_written_count = raw_tl_written
         except BaseException as exc:
-            if timeline_started and not any(p == tpath for p, _, _ in committed):
+            if timeline_written and not any(p == tpath for p, _, _, _ in committed):
                 t_pre_stat = t_snap["stat"] if t_snap is not None else None
                 try:
                     t_err_stat = _stat_tuple(tpath)
                 except (OSError, ViewsError):
                     t_err_stat = _STAT_UNKNOWN
                 if t_err_stat is _STAT_UNKNOWN or t_err_stat != t_pre_stat:
-                    committed.append((tpath, t_snap, t_err_stat))
+                    committed.append((tpath, t_snap, t_err_stat, tl_staged_id))
             try:
                 _rollback_view_targets(committed)
             except ViewsError as rb_exc:
@@ -1148,8 +1221,8 @@ def build_views(
             raise
 
     report["suppressed_hash"] = initial_supp_hash
-    report["outputs"]["timeline"] = tl_result["path"]
-    report["timeline_events_written"] = tl_result["written"]
+    report["outputs"]["timeline"] = tl_out_path
+    report["timeline_events_written"] = tl_written_count
     report["sanitized_coords"] = sanitized_count
     report["dropped_invalid_coords"] = dropped_coords
     report["hot_memory_lines"] = len((header + hot).splitlines())

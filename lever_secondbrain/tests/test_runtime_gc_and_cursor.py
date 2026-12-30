@@ -1304,6 +1304,72 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             C.compact_cursor(self.root, dry_run=True)
 
+    def test_cursor_sha256_limit_63_vs_64_unsupported_version_and_zlib_trailing_garbage(self) -> None:
+        import base64
+        import zlib
+
+        src = self.base / "sha_limit.jsonl"
+        src.write_text('{"k": 1}\n', encoding="utf-8")
+        cpath = C.default_cursor_path(self.root)
+        sha = hashlib.sha256(b"hello").hexdigest()
+
+        # 1. max_field_bytes=63 rejects 64-byte last_user_sha256; max_field_bytes=64 accepts it.
+        with self.assertRaises(ValueError):
+            C.mark_done(C.empty_cursor(), "agy", src, (1, 1), meta={"last_user_sha256": sha}, max_field_bytes=63)
+        st_64 = C.empty_cursor()
+        C.mark_done(st_64, "agy", src, (1, 1), meta={"last_user_sha256": sha}, max_field_bytes=64)
+        with self.assertRaises(ValueError):
+            C.save_cursor(st_64, self.root, max_field_bytes=63)
+        C.save_cursor(st_64, self.root, max_field_bytes=64)
+        with self.assertRaises(ValueError):
+            C.compact_cursor(self.root, dry_run=True, max_field_bytes=63)
+        self.assertEqual(C.compact_cursor(self.root, dry_run=True, max_field_bytes=64)["compacted_entries"], 0)
+
+        # 2. Unsupported or malformed encoding_version (e.g. 3, "2", True) fails without mutating file.
+        for bad_ver in (3, "2", True, 0):
+            future_cursor = {
+                "version": 1,
+                "encoding_version": bad_ver,
+                "files": {
+                    C.cursor_key("agy", src): {
+                        "mtime_ns": 1,
+                        "size": 1,
+                        "last_run_at": "2026-12-30T10:00:00+00:00",
+                    }
+                },
+            }
+            raw_future = json.dumps(future_cursor)
+            cpath.write_text(raw_future, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                C.load_cursor(self.root)
+            with self.assertRaises(ValueError):
+                C.update_cursor(self.root, lambda st: st)
+            with self.assertRaises(ValueError):
+                C.compact_cursor(self.root, dry_run=False)
+            self.assertEqual(cpath.read_text(encoding="utf-8"), raw_future)
+
+        # 3. Zlib envelope with trailing garbage bytes (or concatenated stream) is rejected.
+        valid_zlib = zlib.compress(json.dumps("ok").encode("utf-8"))
+        for extra in (b"TRAILING_GARBAGE", valid_zlib):
+            b64_dirty = base64.b64encode(valid_zlib + extra).decode("ascii")
+            dirty_cursor = {
+                "version": 1,
+                "encoding_version": 2,
+                "files": {
+                    C.cursor_key("agy", src): {
+                        "mtime_ns": 1,
+                        "size": 1,
+                        "last_run_at": "2026-12-30T10:00:00+00:00",
+                        "meta": {"x": {C.ZLIB_ENVELOPE_KEY: b64_dirty}},
+                    }
+                },
+            }
+            cpath.write_text(json.dumps(dirty_cursor), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                C.load_cursor(self.root)
+            with self.assertRaises(ValueError):
+                C.compact_cursor(self.root, dry_run=True)
+
 
 if __name__ == "__main__":
     unittest.main()

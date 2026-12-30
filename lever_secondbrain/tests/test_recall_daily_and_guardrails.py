@@ -10,11 +10,13 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import urllib.request
@@ -805,9 +807,22 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
             RS._parse_daily_cutoff("<!-- sb-views-1 derived | cutoff: 2026-12-29 \uff10\uff11:\uff10\uff10 -->\n", "2026-12-29"),
             (None, None, None),
         )
+        # HTML comment without whitespace after <!-- fails closed on first invalid cutoff
+        self.assertEqual(
+            RS._parse_daily_cutoff("<!--cutoff: 25:00-->\ncutoff: 23:59\n", "2026-12-29"),
+            (None, None, None),
+        )
+        self.assertEqual(
+            RS._parse_daily_cutoff("<!--cutoff: 2026-12-29 14:00-->\n", "2026-12-29"),
+            ("2026-12-29 14:00", "2026-12-29", "14:00"),
+        )
         # Exact structural key + 12-hex validation + conflict rejection for _parse_digest_suppressed_hash
         self.assertEqual(
             RS._parse_digest_suppressed_hash("<!-- sb-views-1 derived | suppressed_hash: AbCdEf123456 -->\n"),
+            "abcdef123456",
+        )
+        self.assertEqual(
+            RS._parse_digest_suppressed_hash("<!--suppressed_hash:abcdef123456-->\n"),
             "abcdef123456",
         )
         for bad_hash_header in (
@@ -967,6 +982,106 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual(rebuilt_rep2["status"], "partial_with_delta")
         self.assertEqual(rebuilt_rep2["cutoff"], f"{day} 11:00")
         self.assertIn("Rebuilt clean digest", rebuilt_rep2["digest"])
+
+    def test_is_after_cutoff_timezone_invariant(self) -> None:
+        day = "2026-12-30"
+        tz_utc = dt.timezone.utc
+        tz_sh = dt.timezone(dt.timedelta(hours=8))
+        # Entry recorded at local 23:58 (+08:00) and an entry written with UTC 'Z' ts at 15:58Z for local 23:58
+        hit_utc_z_after = QR.MemoryHit(
+            coordinate=f"dialogue/{day}__agy.md#tz-after",
+            date=day,
+            stream="dialogue",
+            source="agy",
+            time="23:58",
+            role="user",
+            entry_id="tz-after",
+            content="Post-cutoff at local 23:58 (15:58Z)",
+            session="sess-tz",
+            ts=f"{day}T15:58:10Z",
+        )
+        hit_utc_z_covered = QR.MemoryHit(
+            coordinate=f"dialogue/{day}__agy.md#tz-covered",
+            date=day,
+            stream="dialogue",
+            source="agy",
+            time="23:55",
+            role="user",
+            entry_id="tz-covered",
+            content="Covered minute at local 23:55 (15:55Z)",
+            session="sess-tz",
+            ts=f"{day}T15:55:45Z",
+        )
+        hit_offset_after = QR.MemoryHit(
+            coordinate=f"dialogue/{day}__agy.md#tz-off",
+            date=day,
+            stream="dialogue",
+            source="agy",
+            time="23:58",
+            role="user",
+            entry_id="tz-off",
+            content="Post-cutoff +08:00",
+            session="sess-tz",
+            ts=f"{day}T23:58:10+08:00",
+        )
+
+        # Also test end-to-end daily digest delta with TZ switched between UTC and Asia/Shanghai
+        append_entries(
+            [
+                CaptureEntry(
+                    timestamp=dt.datetime(2026, 12, 30, 23, 55, 10, tzinfo=tz_sh),
+                    source="agy",
+                    role="user",
+                    content="Covered at 23:55+08:00.",
+                    kind="dialogue",
+                    entry_id="e-cov",
+                    session="sess-tz-e2e",
+                ),
+                CaptureEntry(
+                    timestamp=dt.datetime(2026, 12, 30, 23, 58, 10, tzinfo=tz_sh),
+                    source="agy",
+                    role="user",
+                    content="Post-cutoff at 23:58+08:00.",
+                    kind="dialogue",
+                    entry_id="e-post",
+                    session="sess-tz-e2e",
+                ),
+            ],
+            repo_root=self.root,
+        )
+        # Inject an entry whose header HH:MM is 23:58 while ts is 15:58Z
+        mem_file = self.root / "vault" / "01-memory" / "dialogue" / f"{day}__agy.md"
+        with mem_file.open("a", encoding="utf-8") as fh:
+            fh.write(
+                f"\n## [23:58] user · id:e-z-post\n"
+                f"<!-- session: sess-tz-e2e | ts: {day}T15:58:20Z -->\n"
+                f"Post-cutoff with UTC Z ts.\n"
+            )
+        _write(
+            self.root / "vault" / "02-spaces" / "state" / "daily" / f"{day}.md",
+            f"<!-- sb-views-1 derived | date: {day} | cutoff: {day} 23:55 -->\n# Daily digest {day}\n",
+        )
+
+        old_tz = os.environ.get("TZ")
+        try:
+            for tz_name in ("UTC", "Asia/Shanghai"):
+                if hasattr(time, "tzset"):
+                    os.environ["TZ"] = tz_name
+                    time.tzset()
+                self.assertTrue(RS._is_after_cutoff(hit_utc_z_after, day, "23:55"), tz_name)
+                self.assertFalse(RS._is_after_cutoff(hit_utc_z_covered, day, "23:55"), tz_name)
+                self.assertTrue(RS._is_after_cutoff(hit_offset_after, day, "23:55"), tz_name)
+                rep = RS.trace(self.root, "daily", date=day)
+                self.assertEqual(rep["status"], "partial_with_delta", tz_name)
+                self.assertEqual([e["entry_id"] for e in rep["delta_entries"]], ["e-post", "e-z-post"], tz_name)
+        finally:
+            if hasattr(time, "tzset"):
+                if old_tz is None:
+                    os.environ.pop("TZ", None)
+                else:
+                    os.environ["TZ"] = old_tz
+                time.tzset()
+        _ = tz_utc
 
 
 if __name__ == "__main__":

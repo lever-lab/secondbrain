@@ -87,7 +87,11 @@ def _decode_zlib_envelope(value: Any, *, strict: bool = False) -> tuple[Any, boo
         b64_text = value[ZLIB_ENVELOPE_KEY]
         try:
             compressed = base64.b64decode(b64_text.encode("ascii"), validate=True)
-            raw = zlib.decompress(compressed)
+            decomp = zlib.decompressobj()
+            raw = decomp.decompress(compressed)
+            raw += decomp.flush()
+            if not decomp.eof or decomp.unused_data or decomp.unconsumed_tail:
+                raise ValueError("incomplete or trailing data in zlib stream")
             return json.loads(raw.decode("utf-8")), True
         except (ValueError, TypeError, zlib.error, UnicodeDecodeError) as exc:
             if strict:
@@ -210,7 +214,24 @@ def _compact_meta_with_flag(
 
     for key, val in migrated.items():
         if key == "last_user_sha256":
-            out[key] = val
+            if _serialized_field_bytes(val) > limit:
+                if strict:
+                    raise ValueError(
+                        f"cursor meta field 'last_user_sha256' ({_serialized_field_bytes(val)} bytes) "
+                        f"exceeds max_field_bytes={limit}"
+                    )
+                bounded, field_changed = _bound_meta_value(
+                    val,
+                    limit,
+                    already_encoded=already_encoded,
+                    field_name="last_user_sha256",
+                    strict=False,
+                )
+                if field_changed:
+                    changed = True
+                out[key] = bounded
+            else:
+                out[key] = val
             continue
         bounded, field_changed = _bound_meta_value(
             val,
@@ -285,10 +306,15 @@ def _valid_entry(entry: Any) -> bool:
 
 
 def _state_encoding_version(state: Any) -> int:
-    raw = state.get("encoding_version") if isinstance(state, dict) else None
-    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
-        return raw
-    return 1
+    if not isinstance(state, dict) or "encoding_version" not in state:
+        return 1
+    raw = state["encoding_version"]
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw not in (1, CURSOR_ENCODING_VERSION):
+        raise ValueError(
+            f"unsupported capture cursor encoding_version: {raw!r} "
+            f"(supported: 1, {CURSOR_ENCODING_VERSION})"
+        )
+    return raw
 
 
 def _valid_state(state: Any) -> bool:

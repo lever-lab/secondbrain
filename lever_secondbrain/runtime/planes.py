@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
@@ -123,8 +124,8 @@ def _rel_posix(
         return vrel
     if _is_under(path, repo_root):
         rel = path.relative_to(repo_root).as_posix()
-        if not rel:
-            return "."
+        if not rel or rel == ".":
+            return path.as_posix()
         if any(_match_prefix(rel, pfx) is not None for pfx in vpfx_list):
             return path.as_posix()
         return rel
@@ -150,6 +151,35 @@ def _match_prefix(posix_raw: str, prefix: str) -> str | None:
     return "/".join(raw_parts[len(pfx_parts) :])
 
 
+def _resolve_prefixed_candidate(
+    posix_raw: str,
+    root: Path,
+    vdir: Path,
+    vault_prefixes: tuple[str, ...],
+    runtime_prefixes: tuple[str, ...],
+) -> Path | None:
+    best_rt_len = -1
+    for rpfx in runtime_prefixes:
+        if _match_prefix(posix_raw, rpfx) is not None:
+            best_rt_len = max(best_rt_len, len(_prefix_parts(rpfx)))
+
+    best_vt_len = -1
+    best_vt_suffix = ""
+    for vpfx in vault_prefixes:
+        suffix = _match_prefix(posix_raw, vpfx)
+        if suffix is not None:
+            plen = len(_prefix_parts(vpfx))
+            if plen > best_vt_len:
+                best_vt_len = plen
+                best_vt_suffix = suffix
+
+    if best_rt_len < 0 and best_vt_len < 0:
+        return None
+    if best_rt_len >= best_vt_len:
+        return root / posix_raw
+    return (vdir / best_vt_suffix) if best_vt_suffix else vdir
+
+
 def _resolve_override_candidate(
     raw: str,
     root: Path,
@@ -166,13 +196,15 @@ def _resolve_override_candidate(
     parts = Path(posix_raw).parts
     if parts and parts[0] == "..":
         return root / posix_raw
-    for rpfx in (".runtime", runtime_cfg_rel):
-        if _match_prefix(posix_raw, rpfx) is not None:
-            return root / posix_raw
-    for vpfx in (vault_cfg_rel, vdir.name, "vault"):
-        suffix = _match_prefix(posix_raw, vpfx)
-        if suffix is not None:
-            return (vdir / suffix) if suffix else vdir
+    matched = _resolve_prefixed_candidate(
+        posix_raw,
+        root,
+        vdir,
+        (vault_cfg_rel, vdir.name, "vault"),
+        (".runtime", runtime_cfg_rel),
+    )
+    if matched is not None:
+        return matched
     return vdir / posix_raw
 
 
@@ -430,10 +462,26 @@ def resolve_planes(repo_root: Path | None = None, vault: Path | None = None) -> 
         )
 
     overrides_configured = bool(custom_entries)
-    return PlanePolicy(
+    preview_policy = PlanePolicy(
         repo_root=resolved_root,
         vault_dir=resolved_vault,
         bindings=tuple(bindings),
+        overrides_configured=overrides_configured,
+        vault_prefix=vault_cfg_rel,
+        runtime_prefix=runtime_cfg_rel,
+        runtime_dir=rdir,
+    )
+    checked_bindings: list[PlaneBinding] = []
+    for binding in bindings:
+        if _target_candidate(binding.rel_path, preview_policy).resolve(strict=False) != binding.path:
+            checked_bindings.append(dataclasses.replace(binding, rel_path=binding.path.as_posix()))
+        else:
+            checked_bindings.append(binding)
+
+    return PlanePolicy(
+        repo_root=resolved_root,
+        vault_dir=resolved_vault,
+        bindings=tuple(checked_bindings),
         overrides_configured=overrides_configured,
         vault_prefix=vault_cfg_rel,
         runtime_prefix=runtime_cfg_rel,
@@ -451,13 +499,15 @@ def _target_candidate(target: Path | str, policy: PlanePolicy) -> Path:
     parts = Path(posix_raw).parts
     if parts and parts[0] == "..":
         return policy.repo_root / posix_raw
-    for rpfx in (".runtime", policy.runtime_prefix):
-        if _match_prefix(posix_raw, rpfx) is not None:
-            return policy.repo_root / posix_raw
-    for vpfx in (policy.vault_prefix, policy.vault_dir.name, "vault"):
-        suffix = _match_prefix(posix_raw, vpfx)
-        if suffix is not None:
-            return (policy.vault_dir / suffix) if suffix else policy.vault_dir
+    matched = _resolve_prefixed_candidate(
+        posix_raw,
+        policy.repo_root,
+        policy.vault_dir,
+        (policy.vault_prefix, policy.vault_dir.name, "vault"),
+        (".runtime", policy.runtime_prefix),
+    )
+    if matched is not None:
+        return matched
     for binding in policy.bindings:
         if not _is_under(binding.path, policy.vault_dir) and _is_under(binding.path, policy.repo_root):
             if posix_raw == binding.rel_path or posix_raw.startswith(binding.rel_path + "/"):
@@ -609,21 +659,58 @@ def _parse_suppressed_lines(lines: list[str]) -> tuple[frozenset[str], frozenset
     return frozenset(entry_ids), frozenset(coordinates)
 
 
-def _load_suppressed_entries_from_path(path: Path) -> tuple[frozenset[str], frozenset[str]]:
+def _read_suppressed_registry_text(
+    path: Path,
+    *,
+    symlink_error: type[PlaneError] = PlaneError,
+) -> str | None:
+    if not hasattr(os, "O_NOFOLLOW"):
+        try:
+            lst = os.lstat(path)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise PlaneError(f"cannot stat suppression registry {path}: {exc}") from exc
+        if stat.S_ISLNK(lst.st_mode):
+            raise symlink_error(f"symlink not allowed for suppression registry: {path}")
+        if not stat.S_ISREG(lst.st_mode):
+            raise PlaneError(f"suppression registry is not a regular file: {path}")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        st = os.lstat(path)
+        fd = os.open(path, flags)
     except FileNotFoundError:
-        return frozenset(), frozenset()
+        return None
+    except IsADirectoryError as exc:
+        raise PlaneError(f"suppression registry is not a regular file: {path}") from exc
     except OSError as exc:
-        raise PlaneError(f"cannot stat suppression registry {path}: {exc}") from exc
-    if stat.S_ISLNK(st.st_mode):
-        raise PlaneError(f"symlink not allowed for suppression registry: {path}")
-    if not stat.S_ISREG(st.st_mode):
-        raise PlaneError(f"suppression registry is not a regular file: {path}")
+        if exc.errno == errno.ELOOP:
+            raise symlink_error(f"symlink not allowed for suppression registry: {path}") from exc
+        if exc.errno == errno.EISDIR:
+            raise PlaneError(f"suppression registry is not a regular file: {path}") from exc
+        raise PlaneError(f"cannot open suppression registry {path}: {exc}") from exc
+
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise PlaneError(f"cannot read suppression registry {path}: {exc}") from exc
+        st = os.fstat(fd)
+        if stat.S_ISLNK(st.st_mode):
+            raise symlink_error(f"symlink not allowed for suppression registry: {path}")
+        if not stat.S_ISREG(st.st_mode):
+            raise PlaneError(f"suppression registry is not a regular file: {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+
+    with os.fdopen(fd, "r", encoding="utf-8") as fh:
+        try:
+            return fh.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise PlaneError(f"cannot read suppression registry {path}: {exc}") from exc
+
+
+def _load_suppressed_entries_from_path(path: Path) -> tuple[frozenset[str], frozenset[str]]:
+    text = _read_suppressed_registry_text(path, symlink_error=PlaneError)
+    if text is None:
+        return frozenset(), frozenset()
     return _parse_suppressed_lines(text.splitlines())
 
 
@@ -732,8 +819,17 @@ def suppress_entry(
     root = repo_root_of(repo_root)
     paths = load_paths(root)
     supp_path = paths["runtime"] / SUPPRESSED_IDS_FILENAME
-    if supp_path.is_symlink():
-        raise PlaneViolationError(f"refusing symlink suppression registry: {supp_path}")
+    try:
+        pre_st = os.lstat(supp_path)
+    except FileNotFoundError:
+        pre_st = None
+    except OSError as exc:
+        raise PlaneError(f"cannot stat suppression registry {supp_path}: {exc}") from exc
+    if pre_st is not None:
+        if stat.S_ISLNK(pre_st.st_mode):
+            raise PlaneViolationError(f"refusing symlink suppression registry: {supp_path}")
+        if not stat.S_ISREG(pre_st.st_mode):
+            raise PlaneError(f"suppression registry is not a regular file: {supp_path}")
 
     lock_path = supp_path.with_name(f".{supp_path.name}.lock")
     iso_ts = dt.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -742,7 +838,8 @@ def suppress_entry(
         return (target_clean in coords) if "#" in target_clean else (target_clean in ids)
 
     if dry_run:
-        ids, coords = _load_suppressed_entries_from_path(supp_path)
+        raw_text = _read_suppressed_registry_text(supp_path, symlink_error=PlaneViolationError)
+        ids, coords = _parse_suppressed_lines(raw_text.splitlines()) if raw_text is not None else (frozenset(), frozenset())
         already = _already_present(ids, coords)
         return {
             "status": "already_suppressed" if already else "dry_run",
@@ -754,14 +851,7 @@ def suppress_entry(
         }
 
     with file_lock(lock_path):
-        if supp_path.is_symlink():
-            raise PlaneViolationError(f"refusing symlink suppression registry: {supp_path}")
-        try:
-            existing_text = supp_path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            existing_text = ""
-        except (OSError, UnicodeDecodeError) as exc:
-            raise PlaneError(f"cannot read suppression registry {supp_path}: {exc}") from exc
+        existing_text = _read_suppressed_registry_text(supp_path, symlink_error=PlaneViolationError) or ""
         ids, coords = _parse_suppressed_lines(existing_text.splitlines())
         if _already_present(ids, coords):
             return {

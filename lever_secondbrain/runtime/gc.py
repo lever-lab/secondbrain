@@ -86,11 +86,11 @@ def _rel_to_root(path: Path, root: Path) -> str:
 
 
 def _repo_stop_ancestor(path: Path, repo_root: Path | None) -> Path | None:
-    """Return the ancestor of ``path`` resolving to ``repo_root`` (tolerates OS ancestor symlinks like /var)."""
+    """Return the outermost ancestor of ``path`` resolving to ``repo_root`` (tolerates OS ancestor symlinks like /var)."""
     if repo_root is None:
         return None
     resolved_root = repo_root.resolve(strict=False)
-    for anc in (path, *path.parents):
+    for anc in reversed((path, *path.parents)):
         try:
             if anc == repo_root or anc.resolve(strict=False) == resolved_root:
                 return anc

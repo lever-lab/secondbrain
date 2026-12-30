@@ -1082,6 +1082,15 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
         with self.assertRaises(GC.GCError):
             GC.rotate_log_file(sym_inside, max_bytes=64, keep=3, repo_root=parent_link)
 
+        # Internal symlink loop pointing back to repo_root must also be rejected with GCError.
+        loop_dir = self.root / ".runtime" / "logs" / "loop"
+        loop_dir.symlink_to(self.root, target_is_directory=True)
+        loop_log = loop_dir / ".runtime" / "logs" / "jobs.log"
+        with self.assertRaises(GC.GCError):
+            GC.append_log_with_rotation(loop_log, b"nope\n", repo_root=self.root)
+        with self.assertRaises(GC.GCError):
+            GC.rotate_log_file(loop_log, max_bytes=64, keep=3, repo_root=self.root)
+
 
 if __name__ == "__main__":
     unittest.main()

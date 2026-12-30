@@ -58,6 +58,7 @@ jobs:
           def base_env():
               env = {k: v for k, v in os.environ.items() if k not in ("SECONDBRAIN_ROOT", "SB_REPO_ROOT", "PYTHONPATH", "VIRTUAL_ENV")}
               env["PYTHONUTF8"] = "1"
+              env["PYTHONDONTWRITEBYTECODE"] = "1"
               return env
 
           def run_ws(cmd, cwd, env=None, stdin_text=None):
@@ -188,17 +189,21 @@ jobs:
               sdist_init = json.loads(run_ws([exe(bin_sdist, "secondbrain"), "init", "--json"], ws_sdist))
               assert pathlib.Path(sdist_init["root"]).resolve() == ws_sdist, sdist_init
               run_ws([exe(bin_sdist, "secondbrain"), "capture", "append", "--stream", "note", "--source", "ci-sdist", "Sdist canary"], ws_sdist)
+              run_ws([exe(bin_sdist, "secondbrain"), "state", "index"], ws_sdist)
               sdist_health = json.loads(run_ws([exe(bin_sdist, "secondbrain"), "health", "--json"], ws_sdist))
               assert sdist_health.get("status") == "ok" and pathlib.Path(sdist_health["root"]).resolve() == ws_sdist, sdist_health
               assert before_sdist == snap(sp_sdist), "site-packages was mutated during sdist E2E!"
 
               # A4 (Editable): isolated repo_copy in tmp, venv_ed, pip install -e, external ws_ed + SECONDBRAIN_ROOT + SB_REPO_ROOT, zero repo mutations
               repo_copy = tmp / "repo_copy"
-              shutil.copytree(
-                  pathlib.Path.cwd(),
-                  repo_copy,
-                  ignore=shutil.ignore_patterns(".git", ".runtime", "vault", "__pycache__", "*.pyc", "dist", "build", "*.egg-info"),
-              )
+              src_root = pathlib.Path.cwd().resolve()
+              always_ignore = {".git", ".runtime", "__pycache__", "dist", "build"}
+              def copy_ignore(d, names):
+                  ignored = {n for n in names if n in always_ignore or n.endswith((".egg-info", ".pyc"))}
+                  if pathlib.Path(d).resolve() == src_root and "vault" in names:
+                      ignored.add("vault")
+                  return ignored
+              shutil.copytree(src_root, repo_copy, ignore=copy_ignore)
               venv_ed = tmp / "venv_ed"
               venv.create(venv_ed, with_pip=True)
               bin_ed = venv_ed / ("Scripts" if os.name == "nt" else "bin")
@@ -214,6 +219,7 @@ jobs:
               ed_init = json.loads(run_ws([exe(bin_ed, "secondbrain"), "init", "--json"], ws_ed))
               assert pathlib.Path(ed_init["root"]).resolve() == ws_ed, ed_init
               run_ws([exe(bin_ed, "secondbrain"), "capture", "append", "--stream", "note", "--source", "ci-editable", "Editable canary"], ws_ed)
+              run_ws([exe(bin_ed, "secondbrain"), "state", "index"], ws_ed)
               ed_health = json.loads(run_ws([exe(bin_ed, "secondbrain"), "health", "--json"], ws_ed))
               assert ed_health.get("status") == "ok" and pathlib.Path(ed_health["root"]).resolve() == ws_ed, ed_health
 
@@ -224,6 +230,7 @@ jobs:
               ed_env1_init = json.loads(run_ws([exe(bin_ed, "secondbrain"), "init", "--json"], repo_copy, env=env_sb1))
               assert pathlib.Path(ed_env1_init["root"]).resolve() == ws_ed_env1, ed_env1_init
               run_ws([exe(bin_ed, "secondbrain"), "capture", "append", "--stream", "note", "--source", "ci-ed-env1", "Editable SECONDBRAIN_ROOT canary"], repo_copy, env=env_sb1)
+              run_ws([exe(bin_ed, "secondbrain"), "state", "index"], repo_copy, env=env_sb1)
               ed_env1_health = json.loads(run_ws([exe(bin_ed, "secondbrain"), "health", "--json"], repo_copy, env=env_sb1))
               assert ed_env1_health.get("status") == "ok" and pathlib.Path(ed_env1_health["root"]).resolve() == ws_ed_env1, ed_env1_health
 
@@ -234,6 +241,7 @@ jobs:
               ed_env2_init = json.loads(run_ws([exe(bin_ed, "secondbrain"), "init", "--json"], repo_copy, env=env_sb2))
               assert pathlib.Path(ed_env2_init["root"]).resolve() == ws_ed_env2, ed_env2_init
               run_ws([exe(bin_ed, "secondbrain"), "capture", "append", "--stream", "note", "--source", "ci-ed-env2", "Editable SB_REPO_ROOT canary"], repo_copy, env=env_sb2)
+              run_ws([exe(bin_ed, "secondbrain"), "state", "index"], repo_copy, env=env_sb2)
               ed_env2_health = json.loads(run_ws([exe(bin_ed, "secondbrain"), "health", "--json"], repo_copy, env=env_sb2))
               assert ed_env2_health.get("status") == "ok" and pathlib.Path(ed_env2_health["root"]).resolve() == ws_ed_env2, ed_env2_health
 

@@ -532,6 +532,32 @@ def detect_candidates(records: list[dict]) -> tuple[list[dict], list[dict]]:
     return duplicates, conflicts
 
 
+def _has_readonly_moc_header(text: str) -> bool:
+    head = "\n".join((text or "").lstrip("\ufeff").splitlines()[:6])
+    return (
+        "consolidate --write-moc" in head
+        or "<!-- sb-moc-" in head
+        or ("Read-only derived view" in head and "Topic Index (MOC)" in head)
+        or ("\u53ea\u8bfb\u6d3e\u751f\u89c6\u56fe" in head and "\u4e3b\u9898\u7d22\u5f15 (MOC)" in head)
+    )
+
+
+def _assert_writable_moc_path(target: Path, *, repo_root: Path, vault: Path | None) -> None:
+    from lever_secondbrain.runtime import planes
+
+    if target.is_symlink():
+        raise S.KnowledgeError(f"refusing to write MOC to symlink: {target}")
+    plane = planes.classify_path(target, repo_root=repo_root, vault=vault)
+    if plane == "immutable":
+        raise S.KnowledgeError(f"refusing to write MOC to immutable or protected path: {target}")
+    if plane == "curated" and target.exists():
+        existing = S.read(target)
+        if not _has_readonly_moc_header(existing):
+            raise S.KnowledgeError(
+                f"refusing to overwrite curated file lacking read-only MOC header: {target}"
+            )
+
+
 def consolidate(
     *,
     repo_root: Path | None = None,
@@ -554,6 +580,7 @@ def consolidate(
 
     moc_written = False
     if write_moc and not dry_run:
+        _assert_writable_moc_path(target_moc, repo_root=root, vault=vault)
         S.atomic_write(target_moc, moc_text)
         moc_written = True
 

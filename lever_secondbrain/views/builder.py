@@ -15,6 +15,9 @@ import datetime as dt
 import json
 import os
 import re
+import socket
+import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -23,7 +26,9 @@ from typing import Callable
 from lever_secondbrain.capture.noise import is_injected_user_noise
 from lever_secondbrain.capture.writer import load_paths, load_paths_config
 from lever_secondbrain.query.reader import list_by_date
+from lever_secondbrain.runtime.paths import memory_dir as runtime_memory_dir
 from lever_secondbrain.runtime.paths import repo_root_of
+from lever_secondbrain.runtime.planes import classify_path, is_entry_suppressed, load_suppressed_entries
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 from lever_secondbrain.runtime.toml_compat import load_toml_file
 from lever_secondbrain.views.timeline import (
@@ -228,9 +233,12 @@ def collect_day(date: str, repo_root: Path, vault: Path | None = None) -> tuple[
         hits = list_by_date(date, repo_root=root)
     else:
         hits = _entries_under(memory_dir_for(root, vault), date)
+    suppressed = load_suppressed_entries(root)
     counts: dict[str, int] = {}
     entries = []
     for h in hits:
+        if is_entry_suppressed(h.entry_id, h.coordinate, suppressed):
+            continue
         body = _strip_meta(h.content)
         if has_stop_marker(h.content) or has_stop_marker(body):
             continue
@@ -449,7 +457,181 @@ def _openai_custom_headers(repo_root: Path) -> dict[str, str]:
         raise ViewsError(str(exc)) from None
 
 
-def call_openai_compatible(system: str, user: str, repo_root: Path, timeout: int = 600) -> str:
+_DROP_COORD_SENTINEL = "\x00SB_DROP_COORD\x00"
+_BACKTICK_COORD_RE = re.compile(r"`([^`\s]+\.md#[^`\s`]+)`")
+_PLACEHOLDER_COORD_ID_RE = re.compile(
+    r"(?:^|[-_])(?:none|null|x{2,}|[0-9a-f]*xx+)$|^(?:\.\.\.|unknown|tbd|placeholder)$",
+    re.I,
+)
+_HTTP_ERR_BODY_MAX_BYTES = 4096
+# quota-ok: bounded sanitized HTTP error diagnostic snippet
+_HTTP_ERR_SNIPPET_MAX_CHARS = 300
+# quota-ok: bounded transient HTTP retry count for upstream OpenAI-compatible endpoints
+DEFAULT_MAX_RETRIES = 2
+DEFAULT_RETRY_DELAYS: tuple[float, ...] = (2.0, 5.0)
+
+
+def _is_placeholder_coordinate(coord: str) -> bool:
+    if "#" not in coord:
+        return True
+    rel, eid = coord.split("#", 1)
+    rel = rel.strip()
+    eid = eid.strip()
+    if not rel or not eid:
+        return True
+    if "..." in coord:
+        return True
+    return _PLACEHOLDER_COORD_ID_RE.search(eid) is not None
+
+
+def _target_memory_dir(root: Path, vault: Path | None) -> Path:
+    mdir = runtime_memory_dir(root, vault)
+    if mdir.is_dir() or vault is None:
+        return mdir
+    return memory_dir_for(root, vault)
+
+
+def _collect_valid_coordinates(root: Path, vault: Path | None = None) -> set[str]:
+    from lever_secondbrain.query import reader
+
+    mdir = _target_memory_dir(root, vault)
+    if not mdir.is_dir():
+        return set()
+    suppressed = load_suppressed_entries(root)
+    valid: set[str] = set()
+    for md in reader.iter_memory_files(mdir, repo_root=root):
+        for hit in reader._parse_file(md, mdir):
+            if is_entry_suppressed(hit.entry_id, hit.coordinate, suppressed):
+                continue
+            valid.add(hit.coordinate)
+    return valid
+
+
+def _is_valid_coordinate(coord: str, valid_coords: set[str]) -> bool:
+    cleaned = str(coord or "").strip()
+    if not cleaned or _is_placeholder_coordinate(cleaned):
+        return False
+    return cleaned in valid_coords
+
+
+def _cleanup_dropped_coord_line(line: str) -> str:
+    if _DROP_COORD_SENTINEL not in line:
+        return line
+    indent_len = len(line) - len(line.lstrip(" \t"))
+    indent = line[:indent_len]
+    body = line[indent_len:]
+    tok = re.escape(_DROP_COORD_SENTINEL)
+    # Remove separators or empty parentheses wrapping dropped coordinates.
+    for _ in range(4):
+        prev = body
+        body = re.sub(r"\(\s*(?:coords?:\s*)?" + tok + r"\s*\)", "", body, flags=re.I)
+        body = re.sub(r"\[\s*" + tok + r"\s*\]", "", body)
+        body = re.sub(r"\s*\u00b7\s*" + tok, "", body)
+        body = re.sub(tok + r"\s*\u00b7\s*", "", body)
+        body = re.sub(r"\s*[,;/\u3001]\s*" + tok, "", body)
+        body = re.sub(tok + r"\s*[,;/\u3001]\s*", "", body)
+        if body == prev:
+            break
+    body = body.replace(_DROP_COORD_SENTINEL, "")
+    body = re.sub(r"[ \t]{2,}", " ", body).rstrip()
+    return (indent + body) if body else indent.rstrip()
+
+
+def _sanitize_markdown_coordinates(
+    text: str,
+    valid_coords: set[str],
+    dropped_occurrences: list[str],
+) -> str:
+    if not text:
+        return text
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        def _repl(match: re.Match[str]) -> str:
+            coord = match.group(1).strip()
+            if _is_valid_coordinate(coord, valid_coords):
+                return match.group(0)
+            dropped_occurrences.append(coord)
+            return _DROP_COORD_SENTINEL
+
+        replaced = _BACKTICK_COORD_RE.sub(_repl, line)
+        out_lines.append(_cleanup_dropped_coord_line(replaced))
+    return "\n".join(out_lines)
+
+
+def _sanitize_views_payload(
+    data: dict,
+    valid_coords: set[str],
+) -> tuple[dict, int, list[str]]:
+    dropped_occurrences: list[str] = []
+    sanitized = dict(data)
+    for key in ("daily", "event_index", "hot_memory"):
+        sanitized[key] = _sanitize_markdown_coordinates(
+            str(sanitized.get(key) or ""),
+            valid_coords,
+            dropped_occurrences,
+        )
+
+    cleaned_events: list = []
+    for ev in sanitized.get("timeline_events") or []:
+        if not isinstance(ev, dict):
+            cleaned_events.append(ev)
+            continue
+        ev_copy = dict(ev)
+        if "coordinates" in ev_copy:
+            raw_coords = ev_copy.get("coordinates")
+            if isinstance(raw_coords, str):
+                items = [raw_coords]
+            elif isinstance(raw_coords, (list, tuple)):
+                items = list(raw_coords)
+            else:
+                items = []
+            kept_coords: list[str] = []
+            for item in items:
+                c = re.sub(r"[\r\n]+", " ", str(item or "")).replace("`", "").strip()
+                if not c:
+                    continue
+                if _is_valid_coordinate(c, valid_coords):
+                    if c not in kept_coords:
+                        kept_coords.append(c)
+                else:
+                    dropped_occurrences.append(c)
+            ev_copy["coordinates"] = kept_coords
+        cleaned_events.append(ev_copy)
+    sanitized["timeline_events"] = cleaned_events
+
+    unique_dropped: list[str] = []
+    for item in dropped_occurrences:
+        if item not in unique_dropped:
+            unique_dropped.append(item)
+    return sanitized, len(dropped_occurrences), unique_dropped
+
+
+def _sanitize_http_error_body(exc: urllib.error.HTTPError, api_key: str, repo_root: Path) -> str:
+    raw = b""
+    try:
+        raw = exc.read(_HTTP_ERR_BODY_MAX_BYTES) or b""
+    except Exception:
+        raw = b""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace")
+    if api_key:
+        text = text.replace(api_key, "[redacted]")
+    text = redact(text, repo_root)
+    collapsed = " ".join(text.split())
+    if len(collapsed) > _HTTP_ERR_SNIPPET_MAX_CHARS:
+        return collapsed[: _HTTP_ERR_SNIPPET_MAX_CHARS - 3].rstrip() + "..."
+    return collapsed
+
+
+def call_openai_compatible(
+    system: str,
+    user: str,
+    repo_root: Path,
+    timeout: int = 600,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    retry_delays: tuple[float, ...] = DEFAULT_RETRY_DELAYS,
+) -> str:
     base, key, model = _openai_settings(repo_root)
     payload = {
         "model": model,
@@ -465,19 +647,50 @@ def call_openai_compatible(system: str, user: str, repo_root: Path, timeout: int
         "User-Agent": "secondbrain-views/1.0 (OpenAI-compatible)",
     }
     headers.update(_openai_custom_headers(repo_root))
-    req = urllib.request.Request(
-        base + "/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        method="POST",
-        headers=headers,
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise ViewsError(f"model endpoint returned HTTP {exc.code}") from None
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        raise ViewsError(f"model endpoint request failed: {type(exc).__name__}") from None
+    body_bytes = json.dumps(payload).encode("utf-8")
+    total_attempts = max(0, int(max_retries)) + 1
+    body: dict | None = None
+
+    for attempt in range(total_attempts):
+        req = urllib.request.Request(
+            base + "/chat/completions",
+            data=body_bytes,
+            method="POST",
+            headers=headers,
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            status = int(getattr(exc, "code", 0) or 0)
+            is_transient = status == 429 or (500 <= status < 600)
+            if is_transient and attempt + 1 < total_attempts:
+                if retry_delays:
+                    delay = retry_delays[min(attempt, len(retry_delays) - 1)]
+                    if delay > 0:
+                        time.sleep(delay)
+                continue
+            detail = _sanitize_http_error_body(exc, key, repo_root)
+            msg = f"model endpoint returned HTTP {status}"
+            if status == 400:
+                msg += f" (prompt_chars={len(system) + len(user)})"
+            if detail:
+                msg += f": {detail}"
+            raise ViewsError(msg) from None
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+            if attempt + 1 < total_attempts:
+                if retry_delays:
+                    delay = retry_delays[min(attempt, len(retry_delays) - 1)]
+                    if delay > 0:
+                        time.sleep(delay)
+                continue
+            raise ViewsError(f"model endpoint request failed: {type(exc).__name__}") from None
+        except ValueError as exc:
+            raise ViewsError(f"model endpoint request failed: {type(exc).__name__}") from None
+
+    if body is None:
+        raise ViewsError("model endpoint request failed: no response body")
     try:
         content = body["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
@@ -496,11 +709,54 @@ def model_label(repo_root: Path) -> str:
     return f"{model} @ {host}"
 
 
-def _atomic_write(path: Path, text: str) -> None:
+def _assert_writable_view_path(
+    path: Path,
+    *,
+    repo_root: Path | None = None,
+    vault: Path | None = None,
+) -> None:
+    root = repo_root_of(repo_root)
+    if path.is_symlink():
+        raise ViewsError(f"refusing to write view to symlink: {path}")
+    plane = classify_path(path, repo_root=root, vault=vault)
+    if plane == "immutable":
+        raise ViewsError(f"refusing to write view to immutable or protected path: {path}")
+    if plane == "curated" and path.exists():
+        try:
+            existing = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+        except OSError as exc:
+            raise ViewsError(f"cannot inspect existing curated target {path}: {exc}") from exc
+        if not (
+            existing.startswith("<!-- sb-views-1 derived")
+            or existing.startswith("<!-- sb-timeline-1")
+        ):
+            raise ViewsError(f"refusing to overwrite non-derived curated file: {path}")
+
+
+def _atomic_write(
+    path: Path,
+    text: str,
+    *,
+    repo_root: Path | None = None,
+    vault: Path | None = None,
+) -> None:
+    _assert_writable_view_path(path, repo_root=repo_root, vault=vault)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    content = text if text.endswith("\n") else text + "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _header(lang: str, date: str, cutoff: str) -> str:
@@ -568,6 +824,8 @@ def build_views(
             "timeline": str(tpath),
         },
         "timeline_events_written": 0,
+        "sanitized_coords": 0,
+        "dropped_invalid_coords": [],
         "dry_run": dry_run,
     }
     if dry_run:
@@ -595,11 +853,14 @@ def build_views(
             f"Regenerate all three documents and tighten hot_memory so it fits cleanly on one screen."
         )
         data = _extract_json(call(system, retry_user))
-        hot = data["hot_memory"].strip()
+    valid_coords = _collect_valid_coordinates(root, vault)
+    data, sanitized_count, dropped_coords = _sanitize_views_payload(data, valid_coords)
+    hot = data["hot_memory"].strip()
     header = _header(language, date, cutoff)
-    _atomic_write(dpath, header + data["daily"].strip())
-    _atomic_write(ipath, header + data["event_index"].strip())
-    _atomic_write(hpath, header + hot)
+    _atomic_write(dpath, header + data["daily"].strip(), repo_root=root, vault=vault)
+    _atomic_write(ipath, header + data["event_index"].strip(), repo_root=root, vault=vault)
+    _atomic_write(hpath, header + hot, repo_root=root, vault=vault)
+    _assert_writable_view_path(tpath, repo_root=root, vault=vault)
     tl_result = upsert_day_events(
         date,
         data.get("timeline_events", []),
@@ -611,6 +872,8 @@ def build_views(
     )
     report["outputs"]["timeline"] = tl_result["path"]
     report["timeline_events_written"] = tl_result["written"]
+    report["sanitized_coords"] = sanitized_count
+    report["dropped_invalid_coords"] = dropped_coords
     report["hot_memory_lines"] = len((header + hot).splitlines())
     report["ok"] = True
     return report

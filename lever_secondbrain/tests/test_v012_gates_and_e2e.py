@@ -19,6 +19,7 @@ All fixtures are synthetic, pure stdlib, cross-platform, and offline-safe.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -30,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -401,38 +403,68 @@ class GroupBCrossPlatformTomlUtf8AndLockTests(unittest.TestCase):
         ws = self.base / "upper_lock_ws"
         _seed_workspace(ws, text="Concurrent upper index test entry.")
 
-        errors: list[BaseException] = []
+        num_readers = 4
+        write_target = 6
+        min_reads_per_reader = 3
+        start_barrier = threading.Barrier(num_readers + 1, timeout=10.0)
+        readers_active = threading.Event()
         stop = threading.Event()
+        counter_lock = threading.Lock()
+        read_counts = [0] * num_readers
+        write_count = 0
+        errors: list[BaseException] = []
 
-        def reader() -> None:
+        def reader(idx: int) -> None:
             try:
-                while not stop.is_set():
+                start_barrier.wait()
+                while not stop.is_set() or read_counts[idx] < min_reads_per_reader:
                     st = UI.status(repo_root=ws)
                     res = UI.search_upper(repo_root=ws, query="principles")
                     if not st.get("exists") or res.get("source") != "disk":
                         raise AssertionError(f"Unexpected reader result: st={st}, res={res}")
+                    with counter_lock:
+                        read_counts[idx] += 1
+                        if sum(read_counts) >= num_readers:
+                            readers_active.set()
+                    time.sleep(0.001)
             except BaseException as exc:  # pragma: no cover
                 errors.append(exc)
 
         def writer() -> None:
+            nonlocal write_count
             try:
-                for _ in range(8):
-                    UI.index_upper(repo_root=ws)
+                start_barrier.wait()
+                if not readers_active.wait(timeout=5.0):
+                    raise AssertionError("Readers did not become active in time for overlap")
+                for _ in range(write_target):
+                    rep = UI.index_upper(repo_root=ws)
+                    if not rep.get("exists") or int(rep.get("doc_count") or 0) < 1:
+                        raise AssertionError(f"Unexpected writer result: {rep}")
+                    with counter_lock:
+                        write_count += 1
+                    time.sleep(0.002)
             except BaseException as exc:  # pragma: no cover
                 errors.append(exc)
             finally:
                 stop.set()
 
-        readers = [threading.Thread(target=reader) for _ in range(3)]
+        readers = [threading.Thread(target=reader, args=(i,)) for i in range(num_readers)]
         w_thread = threading.Thread(target=writer)
         for th in readers:
             th.start()
         w_thread.start()
-        w_thread.join(timeout=15)
+        w_thread.join(timeout=20)
         stop.set()
         for th in readers:
-            th.join(timeout=15)
+            th.join(timeout=20)
+        self.assertFalse(w_thread.is_alive(), "Writer thread timed out")
+        self.assertTrue(all(not th.is_alive() for th in readers), "Reader thread timed out")
         self.assertEqual(errors, [], f"Concurrent upper_index read/write failed: {errors}")
+        self.assertTrue(readers_active.is_set(), "Readers and writer did not overlap")
+        self.assertEqual(write_count, write_target)
+        self.assertGreaterEqual(sum(read_counts), num_readers * min_reads_per_reader)
+        for i, cnt in enumerate(read_counts):
+            self.assertGreaterEqual(cnt, min_reads_per_reader, f"Reader {i} completed only {cnt} reads")
 
 
 class GroupCUpgradePreservationTests(unittest.TestCase):
@@ -621,11 +653,21 @@ class GroupDDispatcherMcpDryRunAndWorkBuddyTests(unittest.TestCase):
         self.assertEqual(rc_job, 0)
         self.assertEqual(JOBS.load_status(self.ws, "d13_task")["job"]["status"], "ok")
 
+    @staticmethod
+    def _snapshot_workspace(root: Path) -> tuple[dict[str, tuple[int, str]], set[str]]:
+        files: dict[str, tuple[int, str]] = {}
+        dirs: set[str] = set()
+        for p in sorted(root.rglob("*")):
+            rel = p.relative_to(root).as_posix()
+            if p.is_dir():
+                dirs.add(rel)
+            elif p.is_file():
+                data = p.read_bytes()
+                files[rel] = (len(data), hashlib.sha256(data).hexdigest())
+        return files, dirs
+
     def test_d5_mcp_local_sb_capture_thought_dry_run_writes_zero_files(self) -> None:
-        notes_dir = self.ws / "vault" / "01-memory" / "notes"
-        cog_dir = self.ws / "vault" / "02-spaces" / "cognition"
-        notes_before = sorted(p.name for p in notes_dir.glob("*.md")) if notes_dir.exists() else []
-        cog_before = sorted(p.relative_to(cog_dir).as_posix() for p in cog_dir.rglob("*") if p.is_file()) if cog_dir.exists() else []
+        files_before, dirs_before = self._snapshot_workspace(self.ws)
 
         srv = mcp_server.SecondBrainMCPServer(repo_root=self.ws, caller="acc-dry", err_stream=io.StringIO())
         resp = srv.handle_request({
@@ -643,10 +685,35 @@ class GroupDDispatcherMcpDryRunAndWorkBuddyTests(unittest.TestCase):
         self.assertEqual(body["status"], "dry_run")
         self.assertTrue(body["dry_run"])
 
-        notes_after = sorted(p.name for p in notes_dir.glob("*.md")) if notes_dir.exists() else []
-        cog_after = sorted(p.relative_to(cog_dir).as_posix() for p in cog_dir.rglob("*") if p.is_file()) if cog_dir.exists() else []
-        self.assertEqual(notes_before, notes_after)
-        self.assertEqual(cog_before, cog_after)
+        files_after, dirs_after = self._snapshot_workspace(self.ws)
+        new_dirs = dirs_after - dirs_before
+        removed_dirs = dirs_before - dirs_after
+        added_files = set(files_after) - set(files_before)
+        removed_files = set(files_before) - set(files_after)
+        modified_files = {
+            rel for rel in (set(files_before) & set(files_after)) if files_before[rel] != files_after[rel]
+        }
+
+        # Only MCP's read/call audit trail (.runtime/logs/recall_audit.jsonl) may be appended/created.
+        self.assertEqual(removed_dirs, set(), f"Unexpected removed dirs: {sorted(removed_dirs)}")
+        self.assertEqual(removed_files, set(), f"Unexpected removed files: {sorted(removed_files)}")
+        self.assertTrue(new_dirs <= {".runtime/logs"}, f"Unexpected new dirs during dry_run: {sorted(new_dirs)}")
+        self.assertTrue(
+            added_files <= {".runtime/logs/recall_audit.jsonl"},
+            f"Unexpected new files during dry_run: {sorted(added_files)}",
+        )
+        self.assertTrue(
+            modified_files <= {".runtime/logs/recall_audit.jsonl"},
+            f"Unexpected modified files during dry_run: {sorted(modified_files)}",
+        )
+        touched = new_dirs | added_files | modified_files | removed_files | removed_dirs
+        for forbidden_prefix in ("vault", ".runtime/state", ".runtime/locks"):
+            bad = [
+                rel
+                for rel in touched
+                if rel == forbidden_prefix or rel.startswith(f"{forbidden_prefix}/")
+            ]
+            self.assertEqual(bad, [], f"dry_run must not touch {forbidden_prefix}: {bad}")
 
     def test_d3_workbuddy_filtered_noise_and_non_flapping_alerts(self) -> None:
         wb_dir = self.ws / "wb_src"

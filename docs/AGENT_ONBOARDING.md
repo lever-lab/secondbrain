@@ -101,13 +101,17 @@ Present a concise half-screen summary covering all 7 items for **one** confirmat
 
 ### Phase 3: Apply & End-to-End Verification (After Confirmation)
 
-> **Zero-history guard (`discovered_count == 0`):** Check `discovered_count` from Phase 1 (`--discover-summary --json`). **Only** run `discover --write-config`, `capture tick --with-index`, and `--install-scheduler --apply` when `discovered_count > 0` (or after the user adds a source). If `discovered_count == 0` on a fresh machine, skip `tick` and `--install-scheduler` (otherwise `tick` exits `2` on `config_missing`), run `recall index`, `safeguards integrity init`, `--install-mcp`, and `health`, and direct the user to `--demo` or their first MCP chat.
+> **Zero-history guard (`discovered_count == 0`):** Check `discovered_count` from Phase 1 (`--discover-summary --json`). **Only** run `capture tick --with-index` and `--install-scheduler --apply` when `discovered_count > 0` or `.runtime/capture_sources.toml` already exists (`discover --write-config` is a no-op when `discovered_count == 0`). If `discovered_count == 0` on a fresh machine with no existing config, skip `tick` and `--install-scheduler` (otherwise `tick` exits `2` on `config_missing`), run `recall index`, `safeguards integrity init`, `--install-mcp`, and `health`, and direct the user to `--demo` or their first MCP chat.
 
 ```bash
-# 1. If discovered_count > 0: write capture_sources.toml and hydrate real logs + FTS5 index
-#    (add --since-days 30 to `tick` if user chose fast first-hydrate; never overwrites existing config unless --force)
-if [ "$DISCOVERED_COUNT" -gt 0 ]; then
-  python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID"
+# 1. Discover & write capture_sources.toml when sources exist (never overwrites existing config unless --force);
+#    then hydrate real logs + FTS5 index when discovered_count > 0 or .runtime/capture_sources.toml exists
+#    (add --since-days 30 to `tick` if user chose fast first-hydrate)
+DISCOVERED_COUNT="$(
+  python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID" --json \
+    | python3 -c 'import json, sys; print(int(json.load(sys.stdin).get("discovered_count", 0)))'
+)"
+if [ "$DISCOVERED_COUNT" -gt 0 ] || [ -f .runtime/capture_sources.toml ]; then
   python3 -m lever_secondbrain.capture.cli tick --with-index --json
 fi
 
@@ -118,10 +122,10 @@ python3 -m lever_secondbrain.safeguards.cli integrity init --json
 # 3. Losslessly apply host MCP config (preserves initial .bak backup + atomic replace; disk secrets untouched)
 python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --apply --json
 
-# 4. If discovered_count > 0 (or capture_sources.toml exists) and user did not opt out:
+# 4. If discovered_count > 0 (or .runtime/capture_sources.toml exists) and user did not opt out:
 #    enable & verify the 2-minute background auto-capture scheduler
 #    (Uninstall cleanly anytime: python3 -m lever_secondbrain.runtime.init --uninstall-scheduler --apply --json)
-if [ "$DISCOVERED_COUNT" -gt 0 ]; then
+if [ "$DISCOVERED_COUNT" -gt 0 ] || [ -f .runtime/capture_sources.toml ]; then
   python3 -m lever_secondbrain.runtime.init --install-scheduler --apply --json
 fi
 

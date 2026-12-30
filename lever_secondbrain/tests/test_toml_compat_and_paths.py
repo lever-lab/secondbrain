@@ -11,6 +11,7 @@ import json
 import math
 import os
 import plistlib
+import shlex
 import shutil
 import stat
 import subprocess
@@ -205,6 +206,51 @@ class CodexHeaderMergerAndLaunchdUpgradeTests(unittest.TestCase):
         )
         disk_text = cfg_path.read_text(encoding="utf-8")
         self.assertNotIn("engine.mcp.server", disk_text)
+
+    def test_merge_codex_toml_preserves_empty_quoted_keys_and_rejects_malformed_headers(self) -> None:
+        self.assertEqual(
+            init_mod._parse_toml_header_parts('[mcp_servers."".secondbrain]'),
+            ["mcp_servers", "", "secondbrain"],
+        )
+        self.assertEqual(
+            init_mod._parse_toml_header_parts("[mcp_servers.''.secondbrain]"),
+            ["mcp_servers", "", "secondbrain"],
+        )
+        self.assertEqual(init_mod._parse_toml_header_parts('[""]'), [""])
+        for bad_header in ("[mcp_servers..foo]", "[]", "[.foo]", "[foo.]"):
+            with self.subTest(bad_header=bad_header):
+                self.assertIsNone(init_mod._parse_toml_header_parts(bad_header))
+                self.assertEqual(init_mod._toml_section_parts(bad_header.strip("[]")), [])
+
+        cfg_path = self.base / "codex_empty_key.toml"
+        secret_tok = "SYNTHETIC_EMPTY_KEY_SECRET_456"
+        original = (
+            '[mcp_servers."".secondbrain]\n'
+            'command = "/custom/empty-key-bin"\n'
+            'args = ["--keep"]\n\n'
+            '[mcp_servers."".env]\n'
+            f'API_KEY = "{secret_tok}"\n\n'
+            '[mcp_servers."secondbrain"]\n'
+            'command = "/old/python"\n'
+            'args = ["-m", "engine.mcp.server"]\n'
+        )
+        cfg_path.write_text(original, encoding="utf-8")
+
+        dry = init_mod.install_mcp_config("codex", repo_root=self.root, config_path=cfg_path, apply=False)
+        self.assertTrue(dry["ok"])
+        self.assertNotIn(secret_tok, dry["diff"])
+        self.assertNotIn(secret_tok, dry["merged_content"])
+
+        app = init_mod.install_mcp_config("codex", repo_root=self.root, config_path=cfg_path, apply=True)
+        self.assertTrue(app["applied"])
+        parsed = toml_compat.load_toml_file(cfg_path)
+        self.assertEqual(parsed["mcp_servers"][""]["secondbrain"]["command"], "/custom/empty-key-bin")
+        self.assertEqual(parsed["mcp_servers"][""]["secondbrain"]["args"], ["--keep"])
+        self.assertEqual(parsed["mcp_servers"][""]["env"]["API_KEY"], secret_tok)
+        self.assertEqual(
+            parsed["mcp_servers"]["secondbrain"]["args"],
+            ["-m", "lever_secondbrain.mcp.server", "--root", str(self.root), "--caller", "codex"],
+        )
 
     def test_is_managed_launchd_plist_accepts_v010_and_v012_and_rejects_unrelated(self) -> None:
         p_v010 = self.base / "v010.plist"
@@ -426,6 +472,117 @@ class UpperIndexLockAndScriptsTests(unittest.TestCase):
         deploy_text = (REPO / "scripts" / "deploy_pull.sh").read_text(encoding="utf-8")
         self.assertIn("lever_secondbrain.runtime.health", deploy_text)
         self.assertIn("warn_legacy_engine_refs", deploy_text)
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell script test")
+    def test_shell_scripts_execute_and_forward_sb_repo_root_at_runtime(self) -> None:
+        caller_cwd = self.base / "caller_cwd"
+        caller_cwd.mkdir()
+        sb_root = self.base / "separate_sb_root"
+        (sb_root / ".runtime" / "logs").mkdir(parents=True)
+        (sb_root / ".runtime" / "state").mkdir(parents=True)
+        (sb_root / ".runtime" / "state" / "memory_integrity.json").write_text("{}\n", encoding="utf-8")
+        (sb_root / ".runtime" / "backup.toml").write_text("# test backup config\n", encoding="utf-8")
+
+        stub_dir = self.base / "stub_bin"
+        stub_dir.mkdir()
+        stub_driver = stub_dir / "stub_python_driver.py"
+        stub_driver.write_text(
+            "import json, os, subprocess, sys\n"
+            "log_path = os.environ['SB_STUB_LOG']\n"
+            "with open(log_path, 'a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps({'cwd': os.getcwd(), 'argv': sys.argv[1:]}) + '\\n')\n"
+            "args = sys.argv[1:]\n"
+            "if len(args) >= 4 and args[:3] == ['-m', 'lever_secondbrain.runtime.jobs', 'run'] and '--' in args:\n"
+            "    sep = args.index('--')\n"
+            "    proc = subprocess.run(args[sep + 1:])\n"
+            "    raise SystemExit(proc.returncode)\n"
+            "if args and args[0] == '-c':\n"
+            "    code = args[1]\n"
+            "    sys.executable = os.environ['SB_STUB_PY']\n"
+            "    sys.argv = ['-c', *args[2:]]\n"
+            "    ns = {'__name__': '__main__'}\n"
+            "    exec(compile(code, '<stub-inline>', 'exec'), ns, ns)\n"
+            "    raise SystemExit(0)\n"
+            "if args[:2] == ['-m', 'lever_secondbrain.capture.cli'] and 'tick' in args and '--json' in args:\n"
+            "    print(json.dumps({'status': 'ok', 'written': 1}))\n"
+            "raise SystemExit(0)\n",
+            encoding="utf-8",
+        )
+        stub_py = stub_dir / "python3"
+        stub_py.write_text(
+            f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(stub_driver))} \"$@\"\n",
+            encoding="utf-8",
+        )
+        stub_py.chmod(0o755)
+
+        log_file = self.base / "stub_invocations.jsonl"
+        env = {k: v for k, v in os.environ.items() if k != "SECONDBRAIN_ROOT"}
+        env["SB_REPO_ROOT"] = str(sb_root)
+        env["SB_PYTHON"] = str(stub_py)
+        env["SB_STUB_PY"] = str(stub_py)
+        env["SB_STUB_LOG"] = str(log_file)
+        env["PATH"] = f"{stub_dir}:{env.get('PATH', '')}"
+
+        expectations = [
+            (
+                "scripts/capture_tick.sh",
+                {"lever_secondbrain.capture.cli", "lever_secondbrain.state.cli"},
+            ),
+            (
+                "scripts/jobs/nightly.sh",
+                {
+                    "lever_secondbrain.knowledge.cli",
+                    "lever_secondbrain.views.cli",
+                    "lever_secondbrain.safeguards.cli",
+                    "lever_secondbrain.state.cli",
+                    "lever_secondbrain.recall.cli",
+                    "lever_secondbrain.backup.cli",
+                },
+            ),
+            (
+                "scripts/jobs/monthly.sh",
+                {
+                    "lever_secondbrain.safeguards.cli",
+                    "lever_secondbrain.views.cli",
+                    "lever_secondbrain.assets.cli",
+                    "lever_secondbrain.media.cli",
+                },
+            ),
+        ]
+
+        for rel, expected_modules in expectations:
+            if log_file.exists():
+                log_file.unlink()
+            proc = subprocess.run(
+                ["/bin/bash", str(REPO / rel)],
+                cwd=str(caller_cwd),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"{rel} failed: stdout={proc.stdout}\nstderr={proc.stderr}")
+            records = [
+                json.loads(line)
+                for line in log_file.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            seen_modules: set[str] = set()
+            for rec in records:
+                self.assertEqual(Path(rec["cwd"]).resolve(), sb_root.resolve())
+                argv = rec["argv"]
+                if len(argv) >= 2 and argv[0] == "-m":
+                    mod = argv[1]
+                    if mod == "lever_secondbrain.runtime.jobs":
+                        continue
+                    seen_modules.add(mod)
+                    self.assertIn("--root", argv, f"{rel} omitted --root for {mod}: {argv}")
+                    root_idx = argv.index("--root")
+                    self.assertEqual(
+                        Path(argv[root_idx + 1]).resolve(),
+                        sb_root.resolve(),
+                        f"{rel} forwarded wrong --root for {mod}: {argv}",
+                    )
+            self.assertEqual(seen_modules, expected_modules, f"{rel} modules mismatch: {seen_modules}")
 
 
 if __name__ == "__main__":

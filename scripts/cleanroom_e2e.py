@@ -16,6 +16,11 @@ author environment variables, testing:
   3. Loopback HTTP + stateless Streamable HTTP POST /mcp + --remote stdio MCP proxy
      (with zero local vault/).
 
+  4. No-root CWD & env precedence matrix (SECONDBRAIN_ROOT, SB_REPO_ROOT, CWD, and
+     console-script shim) across the complete ordered subcommand matrix.
+  5. v0.1.0 -> v0.1.2 legacy MCP upgrade matrix across all 7 supported hosts
+     (workbuddy, dsh, codex, claude_code, agy, qwen, cursor).
+
 Usage:
   python3 scripts/cleanroom_e2e.py [--json]
 """
@@ -54,6 +59,7 @@ TIER1_HOSTS: tuple[str, ...] = (
     "agy",
     "qwen",
 )
+ALL_MCP_HOSTS: tuple[str, ...] = (*TIER1_HOSTS, "cursor")
 EXPECTED_MCP_TOOLS = ("sb_brief", "sb_recall", "sb_preflight", "sb_trace", "sb_capture")
 CLEAN_REPO_DIRS: tuple[str, ...] = ("lever_secondbrain", "scripts", "templates", "skills", "docs")
 CLEAN_REPO_FILES: tuple[str, ...] = (
@@ -93,6 +99,7 @@ def _clean_env(home_dir: Path) -> dict[str, str]:
     env["HOME"] = str(home_dir)
     env["USERPROFILE"] = str(home_dir)
     env["PYTHONUTF8"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
 
@@ -622,36 +629,94 @@ def _test_remote_and_streamable_http(base_tmp: Path) -> dict[str, Any]:
 
 
 def _snapshot_tree(root: Path) -> dict[str, tuple[int, str]]:
-    """Return {rel_posix: (size, sha256)} excluding __pycache__ and .pyc files."""
+    """Return full {rel_posix: (size_or_dir_sentinel, sha256_or_dir)} without hiding bytecode."""
     snap: dict[str, tuple[int, str]] = {}
     if not root.exists():
         return snap
     for p in sorted(root.rglob("*")):
-        if not p.is_file():
-            continue
-        if "__pycache__" in p.parts or p.suffix == ".pyc":
-            continue
         rel = p.relative_to(root).as_posix()
-        data = p.read_bytes()
-        snap[rel] = (len(data), hashlib.sha256(data).hexdigest())
+        if p.is_dir():
+            snap[f"{rel}/"] = (-1, "<DIR>")
+        elif p.is_file():
+            data = p.read_bytes()
+            snap[rel] = (len(data), hashlib.sha256(data).hexdigest())
     return snap
+
+
+def _build_ordered_subcommand_matrix(tag: str) -> list[tuple[str, list[str], str | None]]:
+    mcp_stdin = "".join([
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}) + "\n",
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "sb_brief", "arguments": {}}}) + "\n",
+    ])
+    return [
+        ("init", ["init", "--json"], None),
+        ("note", ["note", "--source", f"{tag}-note", f"{tag} matrix note canary"], None),
+        ("dialogue", ["dialogue"], json.dumps({"role": "user", "timestamp": "2026-12-28T09:00:00", "text": f"{tag} matrix dialogue canary"}) + "\n"),
+        ("capture", ["capture", "append", "--stream", "note", "--source", f"{tag}-cap", f"{tag} capture canary"], None),
+        ("state", ["state", "index"], None),
+        ("recall", ["recall", "index", "--json"], None),
+        ("health", ["health", "--json"], None),
+        ("safeguards", ["safeguards", "integrity", "init", "--json"], None),
+        ("views", ["views", "timeline", "--year", "2026", "--json"], None),
+        ("knowledge", ["knowledge", "capture", f"{tag} knowledge canary"], None),
+        ("backup", ["backup", "status", "--json"], None),
+        ("assets", ["assets", "mounts", "list", "--json"], None),
+        ("media", ["media", "check", "--json"], None),
+        ("query", ["query", "sessions"], None),
+        ("models", ["models"], None),
+        ("jobs", ["jobs", "status", "--locks"], None),
+        ("sync", ["sync", "emit", "--machine", f"{tag}-edge", f"{tag} sync canary"], None),
+        ("hook", ["hook", "--format", "json"], None),
+        ("integrity", ["integrity", "status", "--json"], None),
+        ("mcp", ["mcp"], mcp_stdin),
+    ]
 
 
 def _test_no_root_cwd_and_env_matrix(base_tmp: Path) -> dict[str, Any]:
     cell_dir = base_tmp / "cell no-root matrix"
     home_dir = cell_dir / "home"
     repo_dir = cell_dir / "clean-repo"
+    bin_dir = cell_dir / "bin"
     outside_cwd = cell_dir / "outside-empty"
     ws_env_sb = cell_dir / "ws-env-sb"
     ws_env_repo = cell_dir / "ws-env-repo"
+    ws_shim = cell_dir / "ws-shim"
     ws_cwd = cell_dir / "ws-cwd"
-    for d in (home_dir, outside_cwd, ws_env_sb, ws_env_repo, ws_cwd):
+    for d in (home_dir, bin_dir, outside_cwd, ws_env_sb, ws_env_repo, ws_shim, ws_cwd):
         d.mkdir(parents=True, exist_ok=True)
     _copy_clean_repo(REPO_ROOT, repo_dir)
+
+    # Create a cross-platform console-script shim (`secondbrain`) in bin_dir.
+    shim_py = bin_dir / "_secondbrain_entry.py"
+    shim_py.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(repo_dir.resolve())!r})\n"
+        "from lever_secondbrain.cli import main\n"
+        "raise SystemExit(main())\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        shim_exe = bin_dir / "secondbrain.cmd"
+        shim_exe.write_text(
+            f'@echo off\r\n"{sys.executable}" "{shim_py}" %*\r\n',
+            encoding="utf-8",
+        )
+    else:
+        shim_exe = bin_dir / "secondbrain"
+        shim_exe.write_text(
+            f"#!/bin/sh\nexec {json.dumps(sys.executable)} {json.dumps(str(shim_py))} \"$@\"\n",
+            encoding="utf-8",
+        )
+        shim_exe.chmod(0o755)
+
     repo_before = _snapshot_tree(repo_dir)
 
     base_env = _clean_env(home_dir)
     base_env["PYTHONPATH"] = str(repo_dir)
+    base_env["PATH"] = str(bin_dir) + os.pathsep + base_env.get("PATH", "")
+
+    resolved_shim = shutil.which("secondbrain", path=base_env["PATH"])
+    assert resolved_shim is not None and Path(resolved_shim).parent.resolve() == bin_dir.resolve(), resolved_shim
 
     def run_cli(
         args: list[str],
@@ -659,12 +724,14 @@ def _test_no_root_cwd_and_env_matrix(base_tmp: Path) -> dict[str, Any]:
         cwd: Path,
         env_extra: dict[str, str] | None = None,
         stdin_text: str | None = None,
+        use_shim: bool = False,
     ) -> tuple[str, str]:
         env = dict(base_env)
         if env_extra:
             env.update(env_extra)
+        cmd = [resolved_shim, *args] if use_shim else [sys.executable, "-m", "lever_secondbrain.cli", *args]
         proc = subprocess.run(
-            [sys.executable, "-m", "lever_secondbrain.cli", *args],
+            cmd,
             cwd=str(cwd),
             env=env,
             input=stdin_text,
@@ -677,82 +744,100 @@ def _test_no_root_cwd_and_env_matrix(base_tmp: Path) -> dict[str, Any]:
         )
         if proc.returncode != 0:
             raise AssertionError(
-                f"cli {args!r} in {cwd} failed (exit={proc.returncode}): stderr={proc.stderr!r} stdout={proc.stdout!r}"
+                f"cli {cmd!r} in {cwd} failed (exit={proc.returncode}): stderr={proc.stderr!r} stdout={proc.stdout!r}"
             )
         return proc.stdout, proc.stderr
 
-    # 1. SECONDBRAIN_ROOT from outside CWD (without --root)
-    for step_args in (
-        ["init", "--json"],
-        ["note", "--source", "env-sb", "SECONDBRAIN_ROOT matrix note"],
-        ["recall", "index", "--json"],
-        ["health", "--json"],
-    ):
-        out, _ = run_cli(step_args, cwd=outside_cwd, env_extra={"SECONDBRAIN_ROOT": str(ws_env_sb)})
-        if step_args[0] == "health":
-            rep = json.loads(out)
-            assert Path(rep["root"]).resolve() == ws_env_sb.resolve(), rep
+    def run_ordered_matrix(
+        target_ws: Path,
+        *,
+        cwd: Path,
+        env_extra: dict[str, str] | None,
+        tag: str,
+        use_shim: bool = False,
+    ) -> list[str]:
+        executed: list[str] = []
+        for label, cmd_args, stdin_payload in _build_ordered_subcommand_matrix(tag):
+            out, _ = run_cli(
+                cmd_args,
+                cwd=cwd,
+                env_extra=env_extra,
+                stdin_text=stdin_payload,
+                use_shim=use_shim,
+            )
+            if label == "health":
+                rep = json.loads(out)
+                assert Path(rep["root"]).resolve() == target_ws.resolve(), rep
+            elif label == "jobs":
+                rep = json.loads(out)
+                state_path = Path(rep["state_file"]).resolve()
+                assert (
+                    state_path.is_relative_to(target_ws.resolve())
+                    if hasattr(Path, "is_relative_to")
+                    else str(target_ws.resolve()) in str(state_path)
+                ), rep
+            elif label == "mcp":
+                frames = [json.loads(ln) for ln in out.splitlines() if ln.strip()]
+                assert len(frames) == 2 and not frames[1]["result"].get("isError"), frames
+            executed.append(label)
+
+        assert list((target_ws / "vault" / "01-memory" / "notes").glob("*.md")), f"{tag} note missing"
+        assert list((target_ws / "vault" / "01-memory" / "dialogue").glob("*.md")), f"{tag} dialogue missing"
+        assert (target_ws / ".runtime" / "state" / "fts5.sqlite").is_file(), f"{tag} fts5.sqlite missing"
+        assert (target_ws / ".runtime" / "state" / "upper_fts.sqlite").is_file(), f"{tag} upper_fts.sqlite missing"
+        assert list((target_ws / ".runtime" / "outbox").rglob("*.jsonl")), f"{tag} outbox packet missing"
+        return executed
+
+    # 1. Complete ordered matrix under SECONDBRAIN_ROOT from outside CWD
+    exec_sb = run_ordered_matrix(
+        ws_env_sb,
+        cwd=outside_cwd,
+        env_extra={"SECONDBRAIN_ROOT": str(ws_env_sb)},
+        tag="env-sb",
+    )
     assert list(outside_cwd.iterdir()) == [], "outside CWD must stay empty when SECONDBRAIN_ROOT is set"
-    assert list((ws_env_sb / "vault" / "01-memory" / "notes").glob("*.md")), "SECONDBRAIN_ROOT note not written"
 
-    # 2. SB_REPO_ROOT from outside CWD (without --root)
-    for step_args in (
-        ["init", "--json"],
-        ["note", "--source", "env-repo", "SB_REPO_ROOT matrix note"],
-        ["recall", "index", "--json"],
-        ["health", "--json"],
-    ):
-        out, _ = run_cli(step_args, cwd=outside_cwd, env_extra={"SB_REPO_ROOT": str(ws_env_repo)})
-        if step_args[0] == "health":
-            rep = json.loads(out)
-            assert Path(rep["root"]).resolve() == ws_env_repo.resolve(), rep
+    # 2. Complete ordered matrix under SB_REPO_ROOT from outside CWD
+    exec_repo = run_ordered_matrix(
+        ws_env_repo,
+        cwd=outside_cwd,
+        env_extra={"SB_REPO_ROOT": str(ws_env_repo)},
+        tag="env-repo",
+    )
     assert list(outside_cwd.iterdir()) == [], "outside CWD must stay empty when SB_REPO_ROOT is set"
-    assert list((ws_env_repo / "vault" / "01-memory" / "notes").glob("*.md")), "SB_REPO_ROOT note not written"
 
-    # 3. Initialize ws_cwd, then run all 18 subcommands from CWD=ws_cwd WITHOUT --root or env vars
+    # 3. Complete ordered matrix via console-script shim (`secondbrain`) under SECONDBRAIN_ROOT from outside CWD
+    exec_shim = run_ordered_matrix(
+        ws_shim,
+        cwd=outside_cwd,
+        env_extra={"SECONDBRAIN_ROOT": str(ws_shim)},
+        tag="shim-sb",
+        use_shim=True,
+    )
+    assert list(outside_cwd.iterdir()) == [], "outside CWD must stay empty when console-script shim runs"
+
+    # 4. Initialize ws_cwd, then run complete ordered matrix from CWD=ws_cwd WITHOUT --root or env vars
     run_cli(["init", "--json"], cwd=ws_cwd, env_extra={"SECONDBRAIN_ROOT": str(ws_cwd)})
+    exec_cwd = run_ordered_matrix(
+        ws_cwd,
+        cwd=ws_cwd,
+        env_extra=None,
+        tag="cwd",
+    )
+    shim_cwd_health = json.loads(run_cli(["health", "--json"], cwd=ws_cwd, env_extra=None, use_shim=True)[0])
+    assert Path(shim_cwd_health["root"]).resolve() == ws_cwd.resolve(), shim_cwd_health
 
-    matrix_cmds: list[tuple[str, list[str], str | None]] = [
-        ("init", ["init", "--json"], None),
-        ("note", ["note", "--source", "cwd-note", "CWD matrix note canary"], None),
-        ("dialogue", ["dialogue"], json.dumps({"role": "user", "timestamp": "2026-12-28T09:00:00", "text": "CWD matrix dialogue canary"}) + "\n"),
-        ("capture", ["capture", "append", "--stream", "note", "--source", "cwd-cap", "CWD capture canary"], None),
-        ("state", ["state", "index"], None),
-        ("recall", ["recall", "index", "--json"], None),
-        ("health", ["health", "--json"], None),
-        ("safeguards", ["safeguards", "integrity", "init", "--json"], None),
-        ("views", ["views", "timeline", "--year", "2026", "--json"], None),
-        ("knowledge", ["knowledge", "capture", "CWD knowledge canary"], None),
-        ("backup", ["backup", "status", "--json"], None),
-        ("assets", ["assets", "mounts", "list", "--json"], None),
-        ("media", ["media", "check", "--json"], None),
-        ("query", ["query", "sessions"], None),
-        ("models", ["models"], None),
-        ("jobs", ["jobs", "status", "--locks"], None),
-        ("sync", ["sync", "emit", "--machine", "cwd-edge", "CWD sync canary"], None),
-        ("hook", ["hook", "--format", "json"], None),
-        ("integrity", ["integrity", "status", "--json"], None),
-    ]
-    executed: list[str] = []
-    for label, cmd_args, stdin_payload in matrix_cmds:
-        out, _ = run_cli(cmd_args, cwd=ws_cwd, stdin_text=stdin_payload)
-        if label == "health":
-            rep = json.loads(out)
-            assert Path(rep["root"]).resolve() == ws_cwd.resolve(), rep
-        elif label == "jobs":
-            rep = json.loads(out)
-            assert Path(rep["state_file"]).resolve().is_relative_to(ws_cwd.resolve()) if hasattr(Path, "is_relative_to") else str(ws_cwd.resolve()) in str(Path(rep["state_file"]).resolve()), rep
-        executed.append(label)
-
-    assert list((ws_cwd / "vault" / "01-memory" / "notes").glob("*.md")), "CWD note missing"
-    assert list((ws_cwd / "vault" / "01-memory" / "dialogue").glob("*.md")), "CWD dialogue missing"
-    assert (ws_cwd / ".runtime" / "state" / "fts5.sqlite").is_file(), "CWD fts5.sqlite missing"
-    assert (ws_cwd / ".runtime" / "state" / "upper_fts.sqlite").is_file(), "CWD upper_fts.sqlite missing"
-    assert list((ws_cwd / ".runtime" / "outbox").rglob("*.jsonl")), "CWD outbox packet missing"
+    assert exec_sb == exec_repo == exec_shim == exec_cwd
+    assert list(outside_cwd.iterdir()) == [], "outside CWD must remain untouched after all matrix runs"
 
     repo_after = _snapshot_tree(repo_dir)
     assert repo_before == repo_after, "clean source checkout was mutated during no---root CWD/env matrix!"
-    return {"ok": True, "commands_verified": executed, "env_vars_verified": ["SECONDBRAIN_ROOT", "SB_REPO_ROOT"]}
+    return {
+        "ok": True,
+        "commands_verified": exec_cwd,
+        "env_vars_verified": ["SECONDBRAIN_ROOT", "SB_REPO_ROOT"],
+        "console_script_shim_verified": True,
+    }
 
 
 def _test_offline_wheel_layout(base_tmp: Path) -> dict[str, Any]:
@@ -849,11 +934,159 @@ def _test_offline_wheel_layout(base_tmp: Path) -> dict[str, Any]:
     return {"ok": True, "scripts_verified": sorted(entry_map.keys()), "site_packages_clean": True}
 
 
+def _test_v010_legacy_mcp_upgrade_matrix(base_tmp: Path) -> dict[str, Any]:
+    """Verify v0.1.0 -> v0.1.2 MCP config upgrade across all 7 hosts (including cursor)."""
+    cell_dir = base_tmp / "cell v010 legacy mcp upgrade"
+    repo_dir = cell_dir / "repo"
+    _copy_clean_repo(REPO_ROOT, repo_dir)
+
+    host_reports: dict[str, Any] = {}
+    for idx, host in enumerate(ALL_MCP_HOSTS):
+        host_home = cell_dir / f"home-{host}"
+        host_home.mkdir(parents=True, exist_ok=True)
+        env = _clean_env(host_home)
+        cfg_path = default_host_config_path(host, home=host_home)
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        secret_val = f"CLEANROOM_SYNTHETIC_SECRET_{host}_{idx}"
+
+        if host == "codex":
+            cfg_path.write_text(
+                '[projects."/tmp/work[1]"]\n'
+                'trust_level = "trusted"\n\n'
+                '[mcp_servers."secondbrain"]\n'
+                'command = "/old/python"\n'
+                'args = ["-m", "engine.mcp.server"]\n\n'
+                '[mcp_servers.third_party_tool]\n'
+                'command = "npx"\n'
+                'args = ["-y", "example-mcp"]\n\n'
+                '[mcp_servers.third_party_tool.env]\n'
+                f'API_KEY = "{secret_val}"\n',
+                encoding="utf-8",
+            )
+        else:
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "otherTopLevel": {"keep": True},
+                        "mcpServers": {
+                            "secondbrain": {
+                                "command": "/old/python",
+                                "args": ["-m", "engine.mcp.server"],
+                            },
+                            "third_party_tool": {
+                                "command": "npx",
+                                "args": ["-y", "example-mcp"],
+                                "env": {"API_KEY": secret_val},
+                            },
+                        },
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+        orig_bytes = cfg_path.read_bytes()
+
+        # Init once on first host cell (repo_dir is shared across this upgrade matrix)
+        if idx == 0:
+            rc0, _o0, err0 = _run_py(
+                repo_dir,
+                ["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--json"],
+                env=env,
+            )
+            assert rc0 == 0, err0
+
+        # 1. Dry-run must not modify disk, create .bak, or leak third-party secret
+        rc_dry, out_dry, err_dry = _run_py(
+            repo_dir,
+            ["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--install-mcp", host, "--dry-run", "--json"],
+            env=env,
+        )
+        assert rc_dry == 0, f"[{host}:v010-dry] {err_dry}"
+        dry_rep = json.loads(out_dry)
+        assert dry_rep.get("dry_run") is True and dry_rep.get("applied") is False, dry_rep
+        assert secret_val not in dry_rep.get("diff", ""), f"[{host}] secret leaked in dry-run diff"
+        assert secret_val not in dry_rep.get("merged_content", ""), f"[{host}] secret leaked in merged preview"
+        assert cfg_path.read_bytes() == orig_bytes, f"[{host}] dry-run modified host config"
+        bak_path = cfg_path.with_name(cfg_path.name + ".bak")
+        assert not bak_path.exists(), f"[{host}] dry-run created .bak"
+
+        # 2. Apply must create .bak, upgrade engine.mcp.server -> lever_secondbrain.mcp.server,
+        #    and preserve third-party server + secret + unrelated top-level settings
+        rc_app, out_app, err_app = _run_py(
+            repo_dir,
+            ["-m", "lever_secondbrain.runtime.init", "--root", str(repo_dir), "--install-mcp", host, "--apply", "--json"],
+            env=env,
+        )
+        assert rc_app == 0, f"[{host}:v010-apply] {err_app}"
+        app_rep = json.loads(out_app)
+        assert app_rep.get("applied") is True and app_rep.get("backup_created") is True, app_rep
+        assert bak_path.is_file() and bak_path.read_bytes() == orig_bytes, f"[{host}] .bak mismatch"
+        assert "third_party_tool" in (app_rep.get("preserved_servers") or []), app_rep
+
+        if host == "codex":
+            parsed = load_toml_file(cfg_path)
+            assert parsed.get("projects", {}).get("/tmp/work[1]", {}).get("trust_level") == "trusted", parsed
+            servers = parsed.get("mcp_servers") or {}
+            assert servers["third_party_tool"]["env"]["API_KEY"] == secret_val, servers
+            sb_spec = dict(servers["secondbrain"])
+        else:
+            parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+            assert parsed.get("otherTopLevel") == {"keep": True}, parsed
+            servers = parsed.get("mcpServers") or {}
+            assert servers["third_party_tool"]["env"]["API_KEY"] == secret_val, servers
+            sb_spec = dict(servers["secondbrain"])
+
+        sb_args = [str(a) for a in (sb_spec.get("args") or [])]
+        assert "engine.mcp.server" not in sb_args, f"[{host}] legacy engine.mcp.server still in args: {sb_args}"
+        assert "lever_secondbrain.mcp.server" in sb_args, f"[{host}] lever_secondbrain.mcp.server missing: {sb_args}"
+
+        # 3. Verify upgraded MCP launch spec boots and responds cleanly over stdio
+        mcp_in = "".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}) + "\n",
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n",
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sb_brief", "arguments": {}}}) + "\n",
+        ])
+        mcp_env = dict(env)
+        for k, v in (sb_spec.get("env") or {}).items():
+            mcp_env[str(k)] = str(v)
+        mcp_proc = subprocess.run(
+            [str(sb_spec["command"]), *sb_args],
+            cwd=str(sb_spec.get("cwd") or repo_dir),
+            env=mcp_env,
+            input=mcp_in,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        assert mcp_proc.returncode == 0, f"[{host}] upgraded MCP exited {mcp_proc.returncode}: {mcp_proc.stderr}"
+        mcp_frames = [json.loads(ln) for ln in mcp_proc.stdout.splitlines() if ln.strip()]
+        assert len(mcp_frames) == 3, mcp_frames
+        assert set(t["name"] for t in mcp_frames[1]["result"]["tools"]) == set(EXPECTED_MCP_TOOLS)
+        assert not mcp_frames[2]["result"].get("isError"), mcp_frames[2]
+
+        host_reports[host] = {
+            "ok": True,
+            "upgraded_from": "engine.mcp.server",
+            "upgraded_to": "lever_secondbrain.mcp.server",
+            "backup_created": True,
+            "third_party_preserved": True,
+            "secret_preserved": True,
+            "stdio_mcp_booted": True,
+        }
+
+    return {"ok": True, "hosts_count": len(host_reports), "hosts": host_reports}
+
+
 def run_cleanroom() -> dict[str, Any]:
     t0 = time.perf_counter()
     results: dict[str, Any] = {
         "ok": True,
         "hosts": {},
+        "v010_legacy_mcp_upgrade": None,
         "empty_history_demo": None,
         "remote_and_streamable_http": None,
         "no_root_cwd_and_env_matrix": None,
@@ -869,6 +1102,13 @@ def run_cleanroom() -> dict[str, Any]:
                 results["ok"] = False
                 results["hosts"][host] = {"host": host, "ok": False, "error": str(exc)}
                 results["errors"].append(f"host:{host}: {exc}")
+
+        try:
+            results["v010_legacy_mcp_upgrade"] = _test_v010_legacy_mcp_upgrade_matrix(base_tmp)
+        except Exception as exc:  # noqa: BLE001
+            results["ok"] = False
+            results["v010_legacy_mcp_upgrade"] = {"ok": False, "error": str(exc)}
+            results["errors"].append(f"v010_legacy_mcp_upgrade: {exc}")
 
         try:
             results["empty_history_demo"] = _test_empty_history_demo(base_tmp)
@@ -916,6 +1156,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[cleanroom_e2e] {status} ({rep['elapsed_ms']} ms)")
         for host, item in rep["hosts"].items():
             print(f"  - host:{host:<12} {'PASS' if item.get('ok') else 'FAIL'}")
+        upg = rep["v010_legacy_mcp_upgrade"] or {}
+        upg_hosts = upg.get("hosts") or {}
+        print(f"  - v010_upgrade    {'PASS' if upg.get('ok') else 'FAIL'} ({len(upg_hosts)}/{len(ALL_MCP_HOSTS)} hosts)")
         print(f"  - empty_demo      {'PASS' if (rep['empty_history_demo'] or {}).get('ok') else 'FAIL'}")
         print(f"  - remote_http_mcp {'PASS' if (rep['remote_and_streamable_http'] or {}).get('ok') else 'FAIL'}")
         print(f"  - no_root_matrix  {'PASS' if (rep['no_root_cwd_and_env_matrix'] or {}).get('ok') else 'FAIL'}")

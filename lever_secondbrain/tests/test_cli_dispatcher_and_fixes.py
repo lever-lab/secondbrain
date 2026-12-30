@@ -491,7 +491,7 @@ class FixesAndRegressionsTests(unittest.TestCase):
         self.assertFalse(cog_dir.exists())
 
         with self.assertRaises(KS.KnowledgeError):
-            KS.capture_thought("sk-UnitTestSyntheticSecret1234567890", repo_root=self.root, dry_run=True)
+            KS.capture_thought("sk-" + "UnitTestSyntheticSecret1234567890", repo_root=self.root, dry_run=True)
 
         # Via MCP server tool call
         audit_file = AUDIT.audit_log_path(self.root)

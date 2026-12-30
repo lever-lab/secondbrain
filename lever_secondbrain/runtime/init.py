@@ -849,11 +849,12 @@ _TOML_KEY_EQ_RE = re.compile(r'^(\s*)([A-Za-z0-9_.-]+|"[^"]+"|\'[^\']+\')(\s*=\s
 
 def _toml_section_parts(section: str) -> list[str]:
     """Split a TOML table header or dotted key into unquoted path segments."""
-    parts: list[str] = []
+    parts: list[tuple[str, bool]] = []
     buf: list[str] = []
-    has_segment = False
+    was_quoted = False
     quote: str | None = None
     escaped = False
+    saw_dot = False
     esc_map = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
     for ch in section.strip():
         if escaped:
@@ -871,18 +872,25 @@ def _toml_section_parts(section: str) -> list[str]:
             continue
         if ch in ('"', "'"):
             quote = ch
-            has_segment = True
+            was_quoted = True
         elif ch == ".":
             seg = "".join(buf)
-            parts.append(seg if has_segment else seg.strip())
+            if not was_quoted and not seg:
+                return []
+            parts.append((seg if was_quoted else seg.strip(), was_quoted))
             buf = []
-            has_segment = False
+            was_quoted = False
+            saw_dot = True
         elif not ch.isspace():
             buf.append(ch)
+    if quote is not None:
+        return []
     seg = "".join(buf)
-    if has_segment or seg.strip():
-        parts.append(seg if has_segment else seg.strip())
-    return [p for p in parts if p]
+    if was_quoted or seg.strip():
+        parts.append((seg if was_quoted else seg.strip(), was_quoted))
+    elif saw_dot:
+        return []
+    return [part for part, quoted in parts if quoted or part]
 
 
 def _parse_toml_header_parts(line: str) -> list[str] | None:

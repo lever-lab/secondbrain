@@ -25,11 +25,23 @@ fi
 LOG_DIR="${SB_LOG_DIR:-.runtime/logs}"
 LOG_FILE="${LOG_DIR}/scheduled_nightly.log"
 MAX_BYTES="${SB_LOG_MAX_BYTES:-5242880}"
+KEEP="${SB_LOG_ROTATIONS:-3}"
+if ! [ "${KEEP}" -ge 1 ] 2>/dev/null; then
+  KEEP=3
+fi
 mkdir -p "${LOG_DIR}"
 
 if [ -f "${LOG_FILE}" ]; then
   CUR_BYTES="$(wc -c < "${LOG_FILE}" | tr -d ' ')"
-  if [ -n "${CUR_BYTES}" ] && [ "${CUR_BYTES}" -ge "${MAX_BYTES}" ]; then
+  if [ -n "${CUR_BYTES}" ] && [ "${CUR_BYTES}" -ge "${MAX_BYTES}" ] 2>/dev/null; then
+    i="${KEEP}"
+    while [ "${i}" -gt 1 ]; do
+      prev=$((i - 1))
+      if [ -f "${LOG_FILE}.${prev}" ]; then
+        mv -f "${LOG_FILE}.${prev}" "${LOG_FILE}.${i}"
+      fi
+      i="${prev}"
+    done
     mv -f "${LOG_FILE}" "${LOG_FILE}.1"
   fi
 fi

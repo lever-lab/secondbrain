@@ -25,6 +25,108 @@ from lever_secondbrain.capture.writer import load_paths
 CURSOR_VERSION = 1
 CURSOR_FILENAME = "capture_cursor.json"
 HEAD_HASH_BYTES = 256
+# quota-ok: per-cursor meta field byte ceiling matching GCConfig.cursor_meta_max_bytes
+DEFAULT_META_MAX_BYTES = 4096
+_TRUNCATED_SUFFIX = "...[truncated]"
+
+
+def _resolve_meta_max_bytes(repo_root: Path | None = None) -> int:
+    if repo_root is None:
+        return DEFAULT_META_MAX_BYTES
+    try:
+        from lever_secondbrain.runtime.config import load_gc_config
+
+        return max(128, int(load_gc_config(repo_root).cursor_meta_max_bytes))
+    except (OSError, ValueError):
+        return DEFAULT_META_MAX_BYTES
+
+
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    suffix_bytes = _TRUNCATED_SUFFIX.encode("utf-8")
+    if max_bytes <= len(suffix_bytes):
+        return encoded[:max_bytes].decode("utf-8", errors="ignore")
+    budget = max_bytes - len(suffix_bytes)
+    head = encoded[:budget].decode("utf-8", errors="ignore")
+    candidate = head + _TRUNCATED_SUFFIX
+    while len(candidate.encode("utf-8")) > max_bytes and head:
+        head = head[:-1]
+        candidate = head + _TRUNCATED_SUFFIX
+    return candidate
+
+
+def _bound_meta_value(value: Any, max_field_bytes: int) -> tuple[Any, bool]:
+    if isinstance(value, str):
+        if len(value.encode("utf-8")) <= max_field_bytes:
+            return value, False
+        return _truncate_utf8(value, max_field_bytes), True
+    if isinstance(value, (list, dict)):
+        raw = json.dumps(value, ensure_ascii=False)
+        raw_bytes = raw.encode("utf-8")
+        if len(raw_bytes) <= max_field_bytes:
+            return value, False
+        summary: dict[str, Any] = {
+            "_truncated": True,
+            "original_bytes": len(raw_bytes),
+            "sha256": hashlib.sha256(raw_bytes).hexdigest()[:16],
+        }
+        if len(json.dumps(summary, ensure_ascii=False).encode("utf-8")) <= max_field_bytes:
+            return summary, True
+        return _truncate_utf8(raw, max_field_bytes), True
+    return value, False
+
+
+def _compact_meta_with_flag(
+    meta: dict[str, Any],
+    max_field_bytes: int = DEFAULT_META_MAX_BYTES,
+) -> tuple[dict[str, Any], bool]:
+    """Compact cursor ``meta`` losslessly: migrate raw ``last_user_content`` to SHA-256 and bound oversized fields."""
+    if not isinstance(meta, dict):
+        return {}, False
+    limit = max(64, int(max_field_bytes))
+    out: dict[str, Any] = {}
+    changed = False
+
+    if "last_user_content" in meta:
+        changed = True
+        raw_user = meta.get("last_user_content")
+        existing_sha = meta.get("last_user_sha256")
+        if (
+            isinstance(raw_user, str)
+            and raw_user
+            and not (isinstance(existing_sha, str) and existing_sha.strip())
+        ):
+            out["last_user_sha256"] = hashlib.sha256(raw_user.encode("utf-8")).hexdigest()
+
+    for key, val in meta.items():
+        if key == "last_user_content":
+            continue
+        if key == "last_user_sha256":
+            if val is None or (isinstance(val, str) and not val.strip()):
+                changed = True
+                continue
+            if "last_user_sha256" not in out:
+                bounded, field_changed = _bound_meta_value(str(val).strip(), limit)
+                if field_changed or bounded != val:
+                    changed = True
+                out["last_user_sha256"] = bounded
+            continue
+        bounded, field_changed = _bound_meta_value(val, limit)
+        if field_changed:
+            changed = True
+        out[key] = bounded
+
+    return out, changed
+
+
+def _compact_meta(
+    meta: dict[str, Any],
+    max_field_bytes: int = DEFAULT_META_MAX_BYTES,
+) -> dict[str, Any]:
+    compacted, _ = _compact_meta_with_flag(meta, max_field_bytes)
+    return compacted
 
 
 def default_cursor_path(repo_root: Path | None = None) -> Path:
@@ -90,6 +192,7 @@ def load_cursor(repo_root: Path | None = None) -> dict[str, Any]:
         )
         return empty_cursor()
     # Normalize to a plain, editable state dict while preserving optional offset fields.
+    max_field_bytes = _resolve_meta_max_bytes(repo_root)
     files: dict[str, Any] = {}
     for key, entry in state["files"].items():
         item: dict[str, Any] = {
@@ -106,19 +209,41 @@ def load_cursor(repo_root: Path | None = None) -> dict[str, Any]:
             item["head_sha256"] = head_hash
         meta = entry.get("meta")
         if isinstance(meta, dict):
-            item["meta"] = dict(meta)
+            compacted = _compact_meta(meta, max_field_bytes)
+            if compacted:
+                item["meta"] = compacted
         files[key] = item
     return {"version": CURSOR_VERSION, "files": files}
 
 
-def save_cursor(state: dict[str, Any], repo_root: Path | None = None) -> Path:
-    """Atomically write cursor state as JSON (temp file in the same dir + os.replace)."""
-    path = default_cursor_path(repo_root)
+def _compact_files_payload(
+    raw_files: Any,
+    max_field_bytes: int,
+) -> tuple[dict[str, Any], int]:
+    if not isinstance(raw_files, dict):
+        return {}, 0
+    compacted_files: dict[str, Any] = {}
+    compacted_entries = 0
+    for key, entry in raw_files.items():
+        if not isinstance(entry, dict):
+            compacted_files[key] = entry
+            continue
+        item = dict(entry)
+        meta = entry.get("meta")
+        if isinstance(meta, dict):
+            compacted_meta, changed = _compact_meta_with_flag(meta, max_field_bytes)
+            if changed:
+                compacted_entries += 1
+            if compacted_meta:
+                item["meta"] = compacted_meta
+            else:
+                item.pop("meta", None)
+        compacted_files[key] = item
+    return compacted_files, compacted_entries
+
+
+def _write_cursor_payload(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "version": CURSOR_VERSION,
-        "files": state.get("files", {}) if isinstance(state, dict) else {},
-    }
     fd, tmp_name = tempfile.mkstemp(
         dir=str(path.parent),
         prefix=f".{CURSOR_FILENAME}.",
@@ -138,7 +263,107 @@ def save_cursor(state: dict[str, Any], repo_root: Path | None = None) -> Path:
         except OSError:
             pass
         raise
+
+
+def save_cursor(state: dict[str, Any], repo_root: Path | None = None) -> Path:
+    """Atomically write cursor state as JSON (temp file in the same dir + os.replace)."""
+    path = default_cursor_path(repo_root)
+    max_field_bytes = _resolve_meta_max_bytes(repo_root)
+    raw_files = state.get("files", {}) if isinstance(state, dict) else {}
+    compacted_files, _ = _compact_files_payload(raw_files, max_field_bytes)
+    payload = {
+        "version": CURSOR_VERSION,
+        "files": compacted_files,
+    }
+    _write_cursor_payload(path, payload)
     return path
+
+
+def compact_cursor(
+    repo_root: Path | None = None,
+    *,
+    dry_run: bool = False,
+    max_field_bytes: int | None = None,
+) -> dict[str, Any]:
+    """Losslessly migrate legacy ``last_user_content`` to SHA-256 and bound oversized cursor ``meta`` fields."""
+    path = default_cursor_path(repo_root)
+    if not path.is_file():
+        return {
+            "exists": False,
+            "path": str(path),
+            "dry_run": dry_run,
+            "changed": False,
+            "compacted_entries": 0,
+            "before_bytes": 0,
+            "after_bytes": 0,
+            "saved_bytes": 0,
+        }
+    try:
+        before_bytes = int(path.stat().st_size)
+        raw = path.read_text(encoding="utf-8")
+        state = json.loads(raw)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return {
+            "exists": True,
+            "path": str(path),
+            "dry_run": dry_run,
+            "changed": False,
+            "compacted_entries": 0,
+            "before_bytes": 0,
+            "after_bytes": 0,
+            "saved_bytes": 0,
+            "error": str(exc),
+        }
+    if not _valid_state(state):
+        return {
+            "exists": True,
+            "path": str(path),
+            "dry_run": dry_run,
+            "changed": False,
+            "compacted_entries": 0,
+            "before_bytes": before_bytes,
+            "after_bytes": before_bytes,
+            "saved_bytes": 0,
+            "error": "invalid cursor shape",
+        }
+
+    limit = max(64, int(max_field_bytes)) if max_field_bytes is not None else _resolve_meta_max_bytes(repo_root)
+    compacted_files, compacted_entries = _compact_files_payload(state["files"], limit)
+    if compacted_entries == 0:
+        return {
+            "exists": True,
+            "path": str(path),
+            "dry_run": dry_run,
+            "changed": False,
+            "compacted_entries": 0,
+            "before_bytes": before_bytes,
+            "after_bytes": before_bytes,
+            "saved_bytes": 0,
+        }
+
+    payload = {
+        "version": CURSOR_VERSION,
+        "files": compacted_files,
+    }
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    after_bytes = len(serialized.encode("utf-8"))
+    if not dry_run:
+        _write_cursor_payload(path, payload)
+        try:
+            after_bytes = int(path.stat().st_size)
+        except OSError:
+            pass
+
+    return {
+        "exists": True,
+        "path": str(path),
+        "dry_run": dry_run,
+        "changed": True,
+        "compacted_entries": compacted_entries,
+        "before_bytes": before_bytes,
+        "after_bytes": after_bytes,
+        "saved_bytes": max(0, before_bytes - after_bytes),
+    }
 
 
 def file_signature(path: Path) -> tuple[int, int]:
@@ -265,6 +490,8 @@ def mark_done(
     if byte_offset is not None and byte_offset >= 0:
         rec["byte_offset"] = int(byte_offset)
     if meta:
-        rec["meta"] = dict(meta)
+        compacted = _compact_meta(meta, DEFAULT_META_MAX_BYTES)
+        if compacted:
+            rec["meta"] = compacted
     files[cursor_key(adapter, path)] = rec
     return state

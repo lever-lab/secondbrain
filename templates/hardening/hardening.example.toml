@@ -1,0 +1,34 @@
+# Copy to `.runtime/hardening.toml` (gitignored, chmod 600) to enable OS-level
+# immutable sealing, custom plane overrides, and lifecycle GC thresholds.
+# When `.runtime/hardening.toml` is absent, sealing defaults to `off` so fresh
+# workspaces and test fixtures remain unsealed until opted in.
+
+[seal]
+# Seal level: "soft" (unprivileged user default), "hard" (root/Admin OS flags), or "off"
+mode = "soft"
+# quota-ok: offline multi-device backfill grace window (days)
+grace_days = 7
+# Optional extra repo-relative or vault-relative paths locked read-only
+immutable_extra = []
+
+[planes]
+# Optional user custom plane bindings (longest-prefix match; precedence: immutable > curated > ephemeral)
+# immutable = ["vault/custom-immutable"]
+# curated = ["vault/02-spaces/custom-curated"]
+# ephemeral = ["vault/02-spaces/knowledge/scratch"]
+
+[gc]
+# quota-ok: single operational log rotation threshold (5 MiB)
+log_max_bytes = 5242880
+# quota-ok: rotated log generation count
+log_rotations = 3
+# quota-ok: disposable temp artifact TTL
+temp_ttl_days = 7
+# quota-ok: manual pre-backup temp archive TTL
+temp_backup_ttl_days = 14
+# quota-ok: .runtime directory bloat alert threshold (MiB)
+idle_dir_warn_mb = 100
+# quota-ok: checklist-only review age for _archived/superseded items
+archive_review_days = 90
+# quota-ok: per-cursor meta field byte ceiling preventing JSON bloat
+cursor_meta_max_bytes = 4096

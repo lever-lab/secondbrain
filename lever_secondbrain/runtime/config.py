@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import stat
 from pathlib import Path
 from typing import Any, Literal, Mapping
 
@@ -82,8 +83,14 @@ def hardening_config_path(repo_root: Path | None = None) -> Path:
 
 
 def _load_toml_dict(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
         return None
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"invalid {path.name}: symlink config files are not allowed")
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"invalid {path.name}: expected regular file")
     data = load_toml_file(path)
     if not isinstance(data, dict):
         raise ValueError(f"invalid {path.name}: top-level table expected")

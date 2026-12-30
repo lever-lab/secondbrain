@@ -413,11 +413,30 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
         RP.suppress_entry(res_supp.coordinate, "withdrawn", repo_root=self.root)
         bad_spaced = "my notes/2026-12-25__note-app.md#missing-id"
 
+        # Valid coordinate containing consecutive spaces on the same line as a dropped placeholder
+        dbl_space_dir = self.root / "vault" / "01-memory" / "team  notes"
+        dbl_space_dir.mkdir(parents=True)
+        (dbl_space_dir / "day.md").write_text(
+            "---\n"
+            "schema: sb-mem-v2\n"
+            "date: 2026-12-25\n"
+            "source: notes\n"
+            "stream: note\n"
+            "---\n\n"
+            "## [11:10] note \u00b7 id:id1\n"
+            "<!-- ts: 2026-12-25T11:10:00+08:00 -->\n"
+            "double space note\n",
+            encoding="utf-8",
+        )
+        dbl_coord = "team  notes/day.md#id1"
+        bad_placeholder = "team  notes/day.md#20261225-none"
+
         def fake_llm(system: str, user: str) -> str:
             return json.dumps({
                 "daily": (
                     "# Daily digest 2026-12-25\n\ncutoff: 2026-12-25 11:00\n\n"
                     f"- Kept (`{res_valid.coordinate}`)\n"
+                    f"- Kept double space (`{dbl_coord}`, `{bad_placeholder}`)\n"
                     f"- Dropped invalid (`{bad_spaced}`)\n"
                     f"- Dropped suppressed (`{res_supp.coordinate}`)\n"
                 ),
@@ -427,10 +446,12 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
 
         rep = VB.build_views("2026-12-25", repo_root=self.root, llm=fake_llm)
         self.assertTrue(rep["ok"])
-        self.assertEqual(rep["sanitized_coords"], 2)
-        self.assertEqual(rep["dropped_invalid_coords"], [bad_spaced, res_supp.coordinate])
+        self.assertEqual(rep["sanitized_coords"], 3)
+        self.assertEqual(rep["dropped_invalid_coords"], [bad_placeholder, bad_spaced, res_supp.coordinate])
         daily_txt = Path(rep["outputs"]["daily"]).read_text(encoding="utf-8")
         self.assertIn(res_valid.coordinate, daily_txt)
+        self.assertIn(f"`{dbl_coord}`", daily_txt)
+        self.assertNotIn(bad_placeholder, daily_txt)
         self.assertNotIn(bad_spaced, daily_txt)
         self.assertNotIn(res_supp.coordinate, daily_txt)
         first_line = daily_txt.splitlines()[0]

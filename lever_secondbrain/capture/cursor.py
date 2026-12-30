@@ -78,16 +78,22 @@ def _needs_literal_escape(value: Any) -> bool:
     return isinstance(value, dict) and (ZLIB_ENVELOPE_KEY in value or LITERAL_ESCAPE_KEY in value)
 
 
-def _decode_zlib_envelope(value: Any) -> tuple[Any, bool]:
-    if not _is_zlib_envelope(value):
-        return value, False
-    b64_text = value[ZLIB_ENVELOPE_KEY]
-    try:
-        compressed = base64.b64decode(b64_text.encode("ascii"), validate=True)
-        raw = zlib.decompress(compressed)
-        return json.loads(raw.decode("utf-8")), True
-    except (ValueError, TypeError, zlib.error, UnicodeDecodeError):
-        return value, False
+def _decode_zlib_envelope(value: Any, *, strict: bool = False) -> tuple[Any, bool]:
+    if isinstance(value, dict) and ZLIB_ENVELOPE_KEY in value:
+        if len(value) != 1 or not isinstance(value.get(ZLIB_ENVELOPE_KEY), str):
+            if strict:
+                raise ValueError("corrupt reserved zlib envelope in v2 cursor")
+            return value, False
+        b64_text = value[ZLIB_ENVELOPE_KEY]
+        try:
+            compressed = base64.b64decode(b64_text.encode("ascii"), validate=True)
+            raw = zlib.decompress(compressed)
+            return json.loads(raw.decode("utf-8")), True
+        except (ValueError, TypeError, zlib.error, UnicodeDecodeError) as exc:
+            if strict:
+                raise ValueError(f"corrupt reserved zlib envelope in v2 cursor: {exc}") from exc
+            return value, False
+    return value, False
 
 
 def _serialized_field_bytes(value: Any) -> int:
@@ -125,10 +131,12 @@ def _bound_meta_value(
 ) -> tuple[Any, bool]:
     limit = _validate_max_field_bytes(max_field_bytes)
     if already_encoded:
-        if _is_zlib_envelope(value):
-            if _serialized_field_bytes(value) <= limit:
+        if isinstance(value, dict) and ZLIB_ENVELOPE_KEY in value:
+            if _is_zlib_envelope(value) and _serialized_field_bytes(value) <= limit:
+                # Validate envelope integrity even when within limit.
+                _decode_zlib_envelope(value, strict=strict)
                 return value, False
-            restored, decoded = _decode_zlib_envelope(value)
+            restored, decoded = _decode_zlib_envelope(value, strict=strict)
             if decoded and _serialized_field_bytes(restored) <= limit:
                 return restored, True
             if strict:
@@ -245,7 +253,7 @@ def _restore_meta_for_load(
         if key == "last_user_sha256":
             out[key] = val
             continue
-        decoded, _ = _decode_zlib_envelope(val)
+        decoded, _ = _decode_zlib_envelope(val, strict=True)
         if _is_literal_escape(decoded):
             out[key] = decoded[LITERAL_ESCAPE_KEY]
         else:
@@ -335,6 +343,7 @@ def _load_cursor_unlocked(
     repo_root: Path | None = None,
     *,
     max_field_bytes: int | None = None,
+    fail_on_corrupt: bool = False,
 ) -> dict[str, Any]:
     path = default_cursor_path(repo_root)
     limit = (
@@ -348,12 +357,16 @@ def _load_cursor_unlocked(
         raw = path.read_text(encoding="utf-8")
         state = json.loads(raw)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        if fail_on_corrupt:
+            raise ValueError(f"corrupt capture cursor {path}: {exc}") from exc
         print(
             f"WARNING: cannot read capture cursor {path} ({exc}); recovering with an empty cursor",
             file=sys.stderr,
         )
         return empty_cursor()
     if not _valid_state(state):
+        if fail_on_corrupt:
+            raise ValueError(f"invalid capture cursor shape in {path}")
         print(
             f"WARNING: invalid capture cursor shape in {path}; recovering with an empty cursor",
             file=sys.stderr,
@@ -492,6 +505,7 @@ def update_cursor(
     mutator: Callable[[dict[str, Any]], dict[str, Any] | None],
     *,
     max_field_bytes: int | None = None,
+    fail_on_corrupt: bool = True,
 ) -> dict[str, Any]:
     """Perform a locked read-modify-write cycle on ``capture_cursor.json``."""
     limit = (
@@ -500,7 +514,9 @@ def update_cursor(
         else _resolve_meta_max_bytes(repo_root)
     )
     with file_lock(cursor_lock_path(repo_root), exclusive=True):
-        state = _load_cursor_unlocked(repo_root, max_field_bytes=limit)
+        state = _load_cursor_unlocked(
+            repo_root, max_field_bytes=limit, fail_on_corrupt=fail_on_corrupt
+        )
         res = mutator(state)
         next_state = res if isinstance(res, dict) else state
         _save_cursor_unlocked(next_state, repo_root, max_field_bytes=limit)
@@ -512,6 +528,7 @@ def _compact_cursor_body(
     *,
     dry_run: bool,
     limit: int,
+    fail_on_corrupt: bool = True,
 ) -> dict[str, Any]:
     path = default_cursor_path(repo_root)
     if not path.is_file():
@@ -530,6 +547,8 @@ def _compact_cursor_body(
         raw = path.read_text(encoding="utf-8")
         state = json.loads(raw)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        if fail_on_corrupt:
+            raise ValueError(f"corrupt capture cursor {path}: {exc}") from exc
         return {
             "exists": True,
             "path": str(path),
@@ -542,6 +561,8 @@ def _compact_cursor_body(
             "error": str(exc),
         }
     if not _valid_state(state):
+        if fail_on_corrupt:
+            raise ValueError(f"invalid capture cursor shape in {path}")
         return {
             "exists": True,
             "path": str(path),
@@ -601,6 +622,7 @@ def compact_cursor(
     *,
     dry_run: bool = False,
     max_field_bytes: int | None = None,
+    fail_on_corrupt: bool = True,
 ) -> dict[str, Any]:
     """Losslessly migrate legacy ``last_user_content`` to SHA-256 and bound oversized cursor ``meta`` fields."""
     limit = (
@@ -610,9 +632,13 @@ def compact_cursor(
     )
     if dry_run:
         with _cursor_snapshot_read_lock(repo_root):
-            return _compact_cursor_body(repo_root, dry_run=True, limit=limit)
+            return _compact_cursor_body(
+                repo_root, dry_run=True, limit=limit, fail_on_corrupt=fail_on_corrupt
+            )
     with file_lock(cursor_lock_path(repo_root), exclusive=True):
-        return _compact_cursor_body(repo_root, dry_run=False, limit=limit)
+        return _compact_cursor_body(
+            repo_root, dry_run=False, limit=limit, fail_on_corrupt=fail_on_corrupt
+        )
 
 
 def file_signature(path: Path) -> tuple[int, int]:

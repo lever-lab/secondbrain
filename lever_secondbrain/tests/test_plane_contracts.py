@@ -613,9 +613,21 @@ ephemeral = ["vault/01-memory"]
                 P.load_suppressed_entries(self.root)
         supp_file.unlink()
 
-        # Broken symlink raises PlaneError
+        # Broken/dangling symlink raises PlaneError (caught via os.lstat before open)
         try:
             os.symlink(self.root / ".runtime" / "missing_target.txt", supp_file)
+        except OSError:
+            pass
+        else:
+            with self.assertRaises(P.PlaneError):
+                P.load_suppressed_entries(self.root)
+            supp_file.unlink()
+
+        # Valid symlink also raises PlaneError (symlinks disallowed)
+        real_supp = self.root / ".runtime" / "real_supp.txt"
+        real_supp.write_text("id-real\n", encoding="utf-8")
+        try:
+            os.symlink(real_supp, supp_file)
         except OSError:
             pass
         else:
@@ -749,6 +761,35 @@ ephemeral = ["vault/01-memory"]
             hpath.write_text(bad_toml, encoding="utf-8")
             with self.assertRaises(ValueError):
                 CFG.load_seal_config(self.root) if "[seal]" in bad_toml else CFG.load_gc_config(self.root)
+
+        # Directory or symlink hardening.toml must fail closed rather than looking absent
+        hpath.unlink()
+        hpath.mkdir()
+        with self.assertRaises(ValueError):
+            CFG.load_seal_config(self.root)
+        with self.assertRaises(ValueError):
+            CFG.load_gc_config(self.root)
+        hpath.rmdir()
+
+        real_cfg = self.root / ".runtime" / "real_hardening.toml"
+        real_cfg.write_text('[seal]\nmode = "soft"\n', encoding="utf-8")
+        try:
+            os.symlink(real_cfg, hpath)
+        except OSError:
+            pass
+        else:
+            with self.assertRaises(ValueError):
+                CFG.load_seal_config(self.root)
+            hpath.unlink()
+
+        # _rel_posix with vault_prefix="." never emits "./..."
+        rel_dot = P._rel_posix(
+            (self.root / "vault" / "archive").resolve(),
+            self.root.resolve(),
+            self.root.resolve(),
+            vault_prefix=".",
+        )
+        self.assertEqual(rel_dot, "repo/vault/archive")
 
         # Existing hub.toml loader preserved
         (self.root / ".runtime" / "hub.toml").write_text('[hub]\nhub_url = "https://hub.example.invalid"\n', encoding="utf-8")

@@ -1258,6 +1258,52 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
         self.assertFalse(sub_will_empty.exists())
         self.assertTrue(sub_kept.is_dir())
 
+    def test_transactional_cursor_preserves_corrupt_files_and_v2_rejects_corrupt_envelope(self) -> None:
+        cpath = C.default_cursor_path(self.root)
+        corrupt_json = "{corrupt json"
+        cpath.write_text(corrupt_json, encoding="utf-8")
+
+        # Transactional update_cursor & compact_cursor fail closed and preserve disk bytes.
+        with self.assertRaises(ValueError):
+            C.update_cursor(self.root, lambda st: st)
+        self.assertEqual(cpath.read_text(encoding="utf-8"), corrupt_json)
+        with self.assertRaises(ValueError):
+            C.compact_cursor(self.root, dry_run=False)
+        self.assertEqual(cpath.read_text(encoding="utf-8"), corrupt_json)
+
+        # Plain load_cursor keeps warning + empty fallback for resilience.
+        self.assertEqual(C.load_cursor(self.root), C.empty_cursor())
+
+        # Invalid shape also preserved by update_cursor / compact_cursor.
+        bad_shape = json.dumps({"version": 1, "files": []})
+        cpath.write_text(bad_shape, encoding="utf-8")
+        with self.assertRaises(ValueError):
+            C.update_cursor(self.root, lambda st: st)
+        self.assertEqual(cpath.read_text(encoding="utf-8"), bad_shape)
+        with self.assertRaises(ValueError):
+            C.compact_cursor(self.root, dry_run=True)
+
+        # v2 cursor with undecodable/corrupt reserved ZLIB_ENVELOPE_KEY raises ValueError.
+        v2_corrupt_env = {
+            "version": 1,
+            "encoding_version": 2,
+            "files": {
+                "agy|/tmp/corrupt.jsonl": {
+                    "mtime_ns": 1,
+                    "size": 10,
+                    "last_run_at": "2026-12-30T10:00:00+00:00",
+                    "meta": {"bad_env": {C.ZLIB_ENVELOPE_KEY: "not-valid-b64!"}},
+                }
+            },
+        }
+        cpath.write_text(json.dumps(v2_corrupt_env), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            C.load_cursor(self.root)
+        with self.assertRaises(ValueError):
+            C.update_cursor(self.root, lambda st: st)
+        with self.assertRaises(ValueError):
+            C.compact_cursor(self.root, dry_run=True)
+
 
 if __name__ == "__main__":
     unittest.main()

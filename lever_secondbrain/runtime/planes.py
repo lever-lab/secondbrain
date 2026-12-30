@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -114,7 +115,10 @@ def _rel_posix(
             if r_parts
         )
         if collides_reserved or has_repo_conflict:
-            prefix = vault_prefix or vault_dir.name or "vault"
+            prefix = next(
+                ("/".join(_prefix_parts(p)) for p in (vault_prefix, vault_dir.name, "vault") if _prefix_parts(p)),
+                "vault",
+            )
             return f"{prefix}/{vrel}"
         return vrel
     if _is_under(path, repo_root):
@@ -606,12 +610,18 @@ def _parse_suppressed_lines(lines: list[str]) -> tuple[frozenset[str], frozenset
 
 
 def _load_suppressed_entries_from_path(path: Path) -> tuple[frozenset[str], frozenset[str]]:
-    if path.is_symlink() and not path.exists():
-        raise PlaneError(f"broken symlink for suppression registry: {path}")
     try:
-        text = path.read_text(encoding="utf-8")
+        st = os.lstat(path)
     except FileNotFoundError:
         return frozenset(), frozenset()
+    except OSError as exc:
+        raise PlaneError(f"cannot stat suppression registry {path}: {exc}") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise PlaneError(f"symlink not allowed for suppression registry: {path}")
+    if not stat.S_ISREG(st.st_mode):
+        raise PlaneError(f"suppression registry is not a regular file: {path}")
+    try:
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise PlaneError(f"cannot read suppression registry {path}: {exc}") from exc
     return _parse_suppressed_lines(text.splitlines())

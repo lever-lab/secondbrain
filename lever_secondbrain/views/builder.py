@@ -507,17 +507,22 @@ def _target_memory_dir(root: Path, vault: Path | None) -> Path:
     return memory_dir_for(root, vault)
 
 
-def _collect_valid_coordinates(root: Path, vault: Path | None = None) -> set[str]:
+def _collect_valid_coordinates(
+    root: Path,
+    vault: Path | None = None,
+    *,
+    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
+) -> set[str]:
     from lever_secondbrain.query import reader
 
     mdir = _target_memory_dir(root, vault)
     if not mdir.is_dir():
         return set()
-    suppressed = load_suppressed_entries(root)
+    active_suppressed = suppressed if suppressed is not None else load_suppressed_entries(root)
     valid: set[str] = set()
     for md in reader.iter_memory_files(mdir, repo_root=root):
         for hit in reader._parse_file(md, mdir):
-            if is_entry_suppressed(hit.entry_id, hit.coordinate, suppressed):
+            if is_entry_suppressed(hit.entry_id, hit.coordinate, active_suppressed):
                 continue
             valid.add(hit.coordinate)
     return valid
@@ -528,6 +533,9 @@ def _is_valid_coordinate(coord: str, valid_coords: set[str]) -> bool:
     if not cleaned or _is_placeholder_coordinate(cleaned):
         return False
     return cleaned in valid_coords
+
+
+_BACKTICK_SPAN_SPLIT_RE = re.compile(r"(`[^`\r\n]+`)")
 
 
 def _cleanup_dropped_coord_line(line: str) -> str:
@@ -549,7 +557,11 @@ def _cleanup_dropped_coord_line(line: str) -> str:
         if body == prev:
             break
     body = body.replace(_DROP_COORD_SENTINEL, "")
-    body = re.sub(r"[ \t]{2,}", " ", body).rstrip()
+    parts = _BACKTICK_SPAN_SPLIT_RE.split(body)
+    body = "".join(
+        seg if idx % 2 == 1 else re.sub(r"[ \t]{2,}", " ", seg)
+        for idx, seg in enumerate(parts)
+    ).rstrip()
     return (indent + body) if body else indent.rstrip()
 
 
@@ -1075,7 +1087,7 @@ def build_views(
             f"Regenerate all three documents and tighten hot_memory so it fits cleanly on one screen."
         )
         data = _extract_json(call(system, retry_user))
-    valid_coords = _collect_valid_coordinates(root, vault)
+    valid_coords = _collect_valid_coordinates(root, vault, suppressed=initial_suppressed)
     data, sanitized_count, dropped_coords = _sanitize_views_payload(data, valid_coords)
     hot = data["hot_memory"].strip()
 

@@ -841,7 +841,7 @@ def _get_vault_coordinate(root: Path, vault: Path | None, coordinate: str) -> QR
 
 
 def _valid_hhmm(hhmm: str) -> bool:
-    if not re.fullmatch(r"\d{2}:\d{2}", hhmm):
+    if not hhmm.isascii() or not re.fullmatch(r"\d{2}:\d{2}", hhmm):
         return False
     hh, mm = int(hhmm[:2]), int(hhmm[3:])
     return 0 <= hh <= 23 and 0 <= mm <= 59
@@ -849,10 +849,9 @@ def _valid_hhmm(hhmm: str) -> bool:
 
 def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | None, str | None]:
     """Extract (cutoff_display, cutoff_date, cutoff_hhmm) in document order, failing on first invalid/mismatched cutoff."""
-    lines = (raw_digest or "").splitlines()
-    for idx, line in enumerate(lines[:30]):
+    for line in (raw_digest or "").splitlines():
         s = line.strip()
-        if idx < 5 and s.startswith("<!--"):
+        if s.startswith("<!--"):
             header_body = s.split("-->", 1)[0]
             if re.search(r"(?:^|\||\s)cutoff\s*:", header_body, re.I):
                 m_seg = re.search(r"(?:^|\||\s)cutoff\s*:\s*([^|\n]*)", header_body, re.I)
@@ -869,6 +868,7 @@ def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | No
                             except ValueError:
                                 pass
                 return None, None, None
+            continue
 
         m_body_key = re.match(r"^\s*(?:[-*]\s*)?cutoff\s*:(.*)$", line, re.I)
         if m_body_key:
@@ -888,18 +888,24 @@ def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | No
 
 
 def _parse_digest_suppressed_hash(raw_digest: str) -> str | None:
+    found: list[str] = []
     for line in (raw_digest or "").splitlines()[:5]:
         s = line.strip()
-        if s.startswith("<!--"):
-            header_body = s.split("-->", 1)[0]
-            matches = re.findall(r"(?:^|\||\s)suppressed_hash\s*:\s*([^\s|>]+)", header_body, re.I)
-            if len(matches) == 1:
-                val = matches[0].strip()
-                if re.fullmatch(r"[0-9a-fA-F]{12}", val):
-                    return val.lower()
+        if not s.startswith("<!--"):
+            continue
+        header_body = s.split("-->", 1)[0]
+        if not re.search(r"(?:^|\||\s)suppressed_hash\s*:", header_body, re.I):
+            continue
+        matches = re.findall(r"(?:^|\||\s)suppressed_hash\s*:\s*([^\s|>]+)", header_body, re.I)
+        if not matches:
+            return None
+        for raw_val in matches:
+            val = raw_val.strip()
+            if not re.fullmatch(r"[0-9a-fA-F]{12}", val):
                 return None
-            if len(matches) > 1 or re.search(r"(?:^|\||\s)suppressed_hash\s*:", header_body, re.I):
-                return None
+            found.append(val.lower())
+    if len(found) == 1:
+        return found[0]
     return None
 
 
@@ -1209,6 +1215,7 @@ def trace(
             raw_digest: str | None = None
             digest_rel_path: str | None = None
             fallback_reason: str | None = None
+            corrupt_digest = False
 
             if is_filtered:
                 fallback_reason = "filtered_daily_query"
@@ -1232,17 +1239,22 @@ def trace(
                         resolved_ddir = ddir.resolve()
                         resolved_digest = digest_file.resolve()
                         resolved_digest.relative_to(resolved_ddir)
-                        candidate_text = resolved_digest.read_text(encoding="utf-8", errors="replace")
+                        candidate_text = resolved_digest.read_text(encoding="utf-8")
                         if candidate_text and not has_stop_marker(candidate_text):
                             raw_digest = candidate_text
                             try:
                                 digest_rel_path = resolved_digest.relative_to(vault_base).as_posix()
                             except ValueError:
                                 digest_rel_path = resolved_digest.name
+                    except UnicodeDecodeError:
+                        raw_digest = None
+                        corrupt_digest = True
                     except (OSError, ValueError):
                         raw_digest = None
 
-                if raw_digest is None:
+                if corrupt_digest:
+                    fallback_reason = "corrupt_daily_digest"
+                elif raw_digest is None:
                     fallback_reason = "daily_digest_missing"
                 else:
                     digest_supp_hash = _parse_digest_suppressed_hash(raw_digest)
@@ -1275,6 +1287,8 @@ def trace(
                 if truncated:
                     if fallback_reason == "filtered_daily_query":
                         reason_label = f"Daily digest bypassed for filtered query on {day}"
+                    elif fallback_reason == "corrupt_daily_digest":
+                        reason_label = f"Daily digest for {day} is not valid UTF-8"
                     elif fallback_reason == "suppressed_entries_active":
                         reason_label = "Daily digest invalidated by active logical suppressions"
                     else:

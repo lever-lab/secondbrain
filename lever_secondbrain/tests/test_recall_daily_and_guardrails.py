@@ -788,7 +788,7 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
             ),
             (None, None, None),
         )
-        # Malformed trailing seconds/text rejected via fullmatch
+        # Malformed trailing seconds/text and Unicode fullwidth digits rejected via fullmatch + isascii
         self.assertEqual(
             RS._parse_daily_cutoff("# Daily digest 2026-12-29\ncutoff: 23:59:99\n", "2026-12-29"),
             (None, None, None),
@@ -797,7 +797,15 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
             RS._parse_daily_cutoff("<!-- sb-views-1 derived | cutoff: 2026-12-29 23:59:99 -->\n", "2026-12-29"),
             (None, None, None),
         )
-        # Exact structural key + 12-hex validation for _parse_digest_suppressed_hash
+        self.assertEqual(
+            RS._parse_daily_cutoff("# Daily digest 2026-12-29\ncutoff: \uff10\uff11:\uff10\uff10\n", "2026-12-29"),
+            (None, None, None),
+        )
+        self.assertEqual(
+            RS._parse_daily_cutoff("<!-- sb-views-1 derived | cutoff: 2026-12-29 \uff10\uff11:\uff10\uff10 -->\n", "2026-12-29"),
+            (None, None, None),
+        )
+        # Exact structural key + 12-hex validation + conflict rejection for _parse_digest_suppressed_hash
         self.assertEqual(
             RS._parse_digest_suppressed_hash("<!-- sb-views-1 derived | suppressed_hash: AbCdEf123456 -->\n"),
             "abcdef123456",
@@ -808,6 +816,7 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
             "<!-- sb-views-1 derived | suppressed_hash: short123 -->\n",
             "<!-- sb-views-1 derived | suppressed_hash: zzzzzzzzzzzz -->\n",
             "<!-- sb-views-1 derived | suppressed_hash: | generated: 2026-12-29T10:00 -->\n",
+            "<!-- sb-views-1 derived | suppressed_hash: aabbccddeeff -->\n<!-- suppressed_hash: 112233445566 -->\n",
         ):
             self.assertIsNone(RS._parse_digest_suppressed_hash(bad_hash_header), bad_hash_header)
         day = "2026-12-29"
@@ -844,7 +853,16 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
             ],
             repo_root=self.root,
         )
+        # Invalid UTF-8 bytes in daily digest -> live_fallback(corrupt_daily_digest)
         digest_path = self.root / "vault" / "02-spaces" / "state" / "daily" / f"{day}.md"
+        digest_path.parent.mkdir(parents=True, exist_ok=True)
+        digest_path.write_bytes(b"\xff\xfe\x80\x81invalid utf8 digest")
+        corrupt_rep = RS.trace(self.root, "daily", date=day)
+        self.assertEqual(corrupt_rep["status"], "live_fallback")
+        self.assertEqual(corrupt_rep["fallback"], "corrupt_daily_digest")
+        self.assertIsNone(corrupt_rep["digest"])
+        self.assertEqual([e["entry_id"] for e in corrupt_rep["entries"]], ["d29-keep", "d29-asst", "d29-withdraw"])
+
         _write(
             digest_path,
             f"<!-- sb-views-1 derived | date: {day} | cutoff: 2026-12-30 23:55 -->\n# Daily digest {day}\n",

@@ -103,14 +103,21 @@ python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run --json
 > **零历史守卫（`discovered_count == 0`）**：先检查阶段 1 `--discover-summary --json` 返回的 `discovered_count`。**仅当 `discovered_count > 0` 或 `.runtime/capture_sources.toml` 已存在时**才执行 `capture tick --with-index` 与 `--install-scheduler --apply`（`discovered_count == 0` 时 `discover --write-config` 会安全跳过写盘）；若新机器 `discovered_count == 0` 且尚无配置文件，跳过 `tick` 与 `--install-scheduler`（否则 `tick` 会因缺少配置返回退出码 `2` `config_missing`），仅执行 `recall index`、`safeguards integrity init`、`--install-mcp` 与 `health`，并引导用户运行 `--demo` 或从下一条 MCP 对话开始积累。
 
 ```bash
-# 1. 探测并在发现日志源时写入 .runtime/capture_sources.toml（已有配置默认绝不覆盖，除非加 --force）；
-#    当 discovered_count > 0 或 .runtime/capture_sources.toml 已存在时执行首次增量采集 + FTS5 索引
+# 1. 探测并在发现日志源时写入 capture_sources.toml（已有配置默认绝不覆盖，除非加 --force）；
+#    当 discovered_count > 0 或解析出的 config_path 已存在时执行首次增量采集 + FTS5 索引
 #    （大体积渐进首灌可给 tick 加 --since-days 30）
+DISCOVER_JSON="$(
+  python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID" --json
+)"
 DISCOVERED_COUNT="$(
-  python3 -m lever_secondbrain.capture.cli discover --write-config --machine "MACHINE_ID" --json \
+  printf '%s' "$DISCOVER_JSON" \
     | python3 -c 'import json, sys; print(int(json.load(sys.stdin).get("discovered_count", 0)))'
 )"
-if [ "$DISCOVERED_COUNT" -gt 0 ] || [ -f .runtime/capture_sources.toml ]; then
+CONFIG_PATH="$(
+  printf '%s' "$DISCOVER_JSON" \
+    | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("config_path") or "")'
+)"
+if [ "$DISCOVERED_COUNT" -gt 0 ] || { [ -n "$CONFIG_PATH" ] && [ -f "$CONFIG_PATH" ]; }; then
   python3 -m lever_secondbrain.capture.cli tick --with-index --json
 fi
 
@@ -121,10 +128,10 @@ python3 -m lever_secondbrain.safeguards.cli integrity init --json
 # 3. 正式无损写入宿主 MCP 配置（保留首次 .bak 备份不覆盖 + 原子替换；磁盘其他 MCP 密钥原样无损）
 python3 -m lever_secondbrain.runtime.init --install-mcp HOST_NAME --apply --json
 
-# 4. 若 discovered_count > 0（或 .runtime/capture_sources.toml 已存在）且用户阶段 2 未跳过：
+# 4. 若 discovered_count > 0（或解析出的 config_path 已存在）且用户阶段 2 未跳过：
 #    开启并验活每 2 分钟后台自动增量采集闭环
 #    （后续随时可干净卸载：python3 -m lever_secondbrain.runtime.init --uninstall-scheduler --apply --json）
-if [ "$DISCOVERED_COUNT" -gt 0 ] || [ -f .runtime/capture_sources.toml ]; then
+if [ "$DISCOVERED_COUNT" -gt 0 ] || { [ -n "$CONFIG_PATH" ] && [ -f "$CONFIG_PATH" ]; }; then
   python3 -m lever_secondbrain.runtime.init --install-scheduler --apply --json
 fi
 

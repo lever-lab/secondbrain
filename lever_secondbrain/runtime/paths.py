@@ -56,7 +56,6 @@ def _is_editable_install() -> bool:
     """True when running from a source checkout installed in editable mode (PEP 660 or .egg-link)."""
     if _is_installed_wheel():
         return False
-    checkout_root = Path(__file__).resolve().parents[2].resolve()
     try:
         import importlib.metadata as importlib_metadata
 
@@ -71,16 +70,14 @@ def _is_editable_install() -> bool:
                 raw_direct = dist.read_text("direct_url.json")
                 if raw_direct:
                     info = json.loads(raw_direct)
-                    if isinstance(info, dict) and isinstance(info.get("dir_info"), dict) and info["dir_info"].get("editable"):
+                    if (
+                        isinstance(info, dict)
+                        and isinstance(info.get("dir_info"), dict)
+                        and info["dir_info"].get("editable") is True
+                    ):
                         return True
             except Exception:
                 pass
-            dist_path = getattr(dist, "_path", None)
-            if dist_path is not None:
-                try:
-                    Path(dist_path).resolve().relative_to(checkout_root)
-                except (OSError, ValueError):
-                    return True
     except Exception:
         pass
 

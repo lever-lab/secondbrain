@@ -10,6 +10,7 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -17,6 +18,8 @@ from typing import Literal
 
 from lever_secondbrain.runtime.filelock import file_lock
 from lever_secondbrain.runtime.toml_compat import load_toml_file
+
+_LOGGER = logging.getLogger(__name__)
 
 EntryRole = Literal["user", "assistant", "note", "import", "record"]
 
@@ -371,11 +374,10 @@ SUPPRESSED_IDS_FILENAME = "capture_suppressed_ids.txt"
 
 
 def load_suppressed_ids(paths: dict[str, Path]) -> set[str]:
-    """Entry ids already captured earlier under another source label.
+    """Entry ids and coordinates already captured or logically withdrawn.
 
-    Optional runtime file ``<runtime>/capture_suppressed_ids.txt`` (one id per line,
-    ``#`` comments allowed). Used when a source label is renamed so that re-parsing a
-    changed session file does not re-append messages that were already captured.
+    Optional runtime file ``<runtime>/capture_suppressed_ids.txt`` (one entry_id or
+    ``<rel_file>#<entry_id>`` coordinate per line, ``#`` comments allowed).
     A missing or unreadable file means no suppression.
     """
     path = paths["runtime"] / SUPPRESSED_IDS_FILENAME
@@ -385,7 +387,10 @@ def load_suppressed_ids(paths: dict[str, Path]) -> set[str]:
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
         return set()
-    return {line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")}
+    from lever_secondbrain.runtime import planes as runtime_planes
+
+    ids, coords = runtime_planes._parse_suppressed_lines(lines)
+    return set(ids | coords)
 
 
 def append_entries(entries: list[CaptureEntry], repo_root: Path | None = None) -> list[WriteResult]:
@@ -437,7 +442,7 @@ def append_entries(entries: list[CaptureEntry], repo_root: Path | None = None) -
             needs_header = not dest.exists() or dest.stat().st_size == 0
 
             for idx, entry, source_slug, kind_slug, entry_id, _, rel_file, coordinate in group:
-                if entry_id in existing or entry_id in suppressed:
+                if entry_id in existing or entry_id in suppressed or coordinate in suppressed:
                     results[idx] = WriteResult(
                         status="duplicate",
                         path=dest,
@@ -467,6 +472,15 @@ def append_entries(entries: list[CaptureEntry], repo_root: Path | None = None) -
                     out.flush()
                     os.fsync(out.fileno())
                 _update_cursors_batch(paths["cursors"], cursor_updates)
+                try:
+                    from lever_secondbrain.runtime import config as runtime_config
+                    from lever_secondbrain.runtime import seal as runtime_seal
+
+                    seal_cfg = runtime_config.load_seal_config(paths["root"])
+                    if seal_cfg.configured and seal_cfg.mode == "soft":
+                        runtime_seal.apply_soft_after_write(dest, repo_root=paths["root"])
+                except Exception as exc:  # noqa: BLE001 - best-effort soft seal must never abort capture
+                    _LOGGER.warning("soft-seal after write failed for %s: %s", dest, exc)
 
     return [r for r in results if r is not None]
 

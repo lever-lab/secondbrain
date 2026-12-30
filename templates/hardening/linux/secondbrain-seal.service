@@ -1,0 +1,18 @@
+# Root systemd unit template for SecondBrain hard OS sealing (chattr +a / +i).
+# Replace __REPO_ROOT__ and __PYTHON_BIN__, then copy to /etc/systemd/system/.
+
+[Unit]
+Description=SecondBrain Nightly Hard OS Seal
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=__REPO_ROOT__
+Environment=SECONDBRAIN_ROOT=__REPO_ROOT__
+ExecStart=__PYTHON_BIN__ -m lever_secondbrain.runtime.seal seal --root __REPO_ROOT__ --mode hard --apply --json
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Root LaunchDaemon template for nightly hard OS sealing on macOS (`SF_APPEND` / `SF_IMMUTABLE`).
+  Do NOT load directly from this repository. Replace every __PLACEHOLDER__, install
+  to /Library/LaunchDaemons/ with root:wheel 0644 ownership, and audit seal_nightly.sh
+  before loading via `sudo launchctl bootstrap system`.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.secondbrain-seal</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO_ROOT__/templates/hardening/macos/seal_nightly.sh</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__REPO_ROOT__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SECONDBRAIN_ROOT</key>
+    <string>__REPO_ROOT__</string>
+    <key>PYTHON_BIN</key>
+    <string>__PYTHON_BIN__</string>
+  </dict>
+
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/secondbrain-seal.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/secondbrain-seal.err.log</string>
+</dict>
+</plist>

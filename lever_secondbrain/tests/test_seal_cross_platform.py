@@ -376,6 +376,7 @@ class SealCrossPlatformTests(unittest.TestCase):
             today=today,
             runner=fake_runner,  # type: ignore[arg-type]
             win_attrs_fn=fake_win_attrs,
+            win_owner_fn=lambda _p: "BUILTIN\\Administrators",
             privileged_fn=lambda: True,
         )
         self.assertEqual(hard_rep["sealed_readonly"], 2)
@@ -1115,7 +1116,7 @@ class SealCrossPlatformTests(unittest.TestCase):
         self.assertEqual(list(export_dir.glob("*.md")), [])
         self.assertTrue(IG.verify_integrity(self.root, advance=False)["ok"])
 
-        # 5. Failed OS re-seal verification raises explicit SealError (no false ok=True)
+        # 5. Failed OS re-seal verification raises explicit SealError and rolls back source & integrity
         with mock.patch.object(S, "_verify_effective_seal", return_value="mock OS re-seal missing"):
             with self.assertRaises(S.SealError) as re_ctx:
                 S.unseal_and_transform(
@@ -1127,6 +1128,9 @@ class SealCrossPlatformTests(unittest.TestCase):
                     platform_name="linux",
                 )
         self.assertIn("mock OS re-seal missing", str(re_ctx.exception))
+        self.assertIn("rolled back", str(re_ctx.exception))
+        self.assertEqual(special_mem.read_bytes(), raw_content)
+        self.assertTrue(IG.verify_integrity(self.root, advance=False)["ok"])
 
         # Re-initialize fresh file for clean extract + CRLF preservation + collision + repeat-guard test
         special_mem.chmod(0o644)
@@ -1363,6 +1367,229 @@ class SealCrossPlatformTests(unittest.TestCase):
         else:
             with self.assertRaises(OSError):
                 load_suppressed_ids(load_paths(self.root))
+
+    def test_polish_edge_cases_lsattr_toml_lstat_mixed_batch_and_eof_eol(self) -> None:
+        # 1. Empty / malformed lsattr stdout returns None and marks seal_status unverified (no chmod fallback)
+        CFG.hardening_config_path(self.root).write_text('[seal]\nmode = "hard"\ngrace_days = 7\n', encoding="utf-8")
+        self.principle.chmod(0o444)
+
+        def empty_lsattr(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        st_empty = S.seal_status(
+            self.root,
+            platform_name="linux",
+            today=dt.date(2026, 12, 30),
+            runner=empty_lsattr,  # type: ignore[arg-type]
+        )
+        self.assertGreaterEqual(st_empty["unverified"], 1)
+        self.assertTrue(all(item["state"] == "unverified" for item in st_empty["files"]))
+
+        # 2. [[array]] TOML scalar-after-table ordering & nested [[array.nested]] preservation
+        hpath = CFG.hardening_config_path(self.root)
+        hpath.write_text(
+            '[seal]\nmode = "soft"\ngrace_days = 7\n\n'
+            '[[rules]]\n[rules.meta]\nowner = "sec"\n[[rules]]\nname = "r2"\n[rules.sub]\nk = 1\n'
+            '[[rules.nested]]\nid = 9\n',
+            encoding="utf-8",
+        )
+        # Re-serialize via _persist_seal_config and ensure scalar fields remain on [[rules]] (not [rules.meta])
+        S._persist_seal_config(self.root, mode="soft", grace_days=5)
+        reparsed = load_toml_str(hpath.read_text(encoding="utf-8"))
+        self.assertEqual(reparsed["seal"]["grace_days"], 5)
+        self.assertEqual(reparsed["rules"][1]["name"], "r2")
+        self.assertEqual(reparsed["rules"][1]["sub"], {"k": 1})
+        self.assertEqual(reparsed["rules"][1]["nested"], [{"id": 9}])
+
+        # 3. os.lstat config error (symlink or directory hardening.toml) raises SealError
+        hpath.unlink()
+        hpath.mkdir()
+        with self.assertRaises(S.SealError):
+            S._persist_seal_config(self.root, mode="soft", grace_days=7)
+        hpath.rmdir()
+        try:
+            os.symlink(self.root / "missing.toml", hpath)
+        except OSError:
+            pass
+        else:
+            with self.assertRaises(S.SealError):
+                S._persist_seal_config(self.root, mode="soft", grace_days=7)
+            hpath.unlink()
+
+        # 4. Inconclusive off probes & incomplete hard -> off returning ok=False without persisting
+        hpath.write_text('[seal]\nmode = "hard"\ngrace_days = 7\n', encoding="utf-8")
+        with self.assertRaises(S.SealError):
+            S.apply_seal(
+                self.root,
+                mode="off",
+                dry_run=False,
+                platform_name="linux",
+                runner=empty_lsattr,  # type: ignore[arg-type]
+                privileged_fn=lambda: True,
+            )
+        self.assertEqual(CFG.load_seal_config(self.root).mode, "hard")
+
+        def fail_icacls(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            return subprocess.CompletedProcess(cmd, 1, "", "icacls error")
+
+        with self.assertRaises(S.SealError):
+            S.apply_seal(
+                self.root,
+                mode="off",
+                dry_run=False,
+                platform_name="nt",
+                runner=fail_icacls,  # type: ignore[arg-type]
+                privileged_fn=lambda: True,
+            )
+
+        # Incomplete hard -> off returning ok=False when discovery_errors/skipped occurs (e.g. macOS ENOTSUP on chflags)
+        def enotsup_chflags(_p: Path, _f: int) -> None:
+            raise OSError(errno.ENOTSUP, "not supported")
+
+        inc_rep = S.apply_seal(
+            self.root,
+            mode="off",
+            dry_run=False,
+            platform_name="darwin",
+            stat_fn=lambda p: _make_stat_with_flags(os.stat(p), S.SF_IMMUTABLE),  # type: ignore[arg-type]
+            chflags_fn=enotsup_chflags,
+            privileged_fn=lambda: True,
+        )
+        self.assertFalse(inc_rep["ok"])
+        self.assertEqual(CFG.load_seal_config(self.root).mode, "hard")
+
+        # 5. macOS off re-stat verification catches flags not cleared
+        with self.assertRaises(S.SealError) as mac_ctx:
+            S.apply_seal(
+                self.root,
+                mode="off",
+                dry_run=False,
+                platform_name="darwin",
+                stat_fn=lambda p: _make_stat_with_flags(os.stat(p), S.UF_IMMUTABLE),  # type: ignore[arg-type]
+                chflags_fn=lambda _p, _f: None,  # no-op so re-stat still shows UF_IMMUTABLE
+                privileged_fn=lambda: True,
+            )
+        self.assertIn("did not clear seal flags", str(mac_ctx.exception))
+
+        # 6. Mixed soft + hard batch unseal_paths only runs hard reset/chattr on the hard file
+        hpath.write_text('[seal]\nmode = "soft"\ngrace_days = 7\n', encoding="utf-8")
+        batch_cmds: list[list[str]] = []
+
+        def mixed_win_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            batch_cmds.append(list(cmd))
+            target = str(Path(cmd[1]).resolve())
+            if len(cmd) == 2:
+                if target == str(self.principle.resolve()):
+                    return subprocess.CompletedProcess(cmd, 0, f"{target} BUILTIN\\Administrators:(R)\n", "")
+                return subprocess.CompletedProcess(cmd, 0, f"{target} BUILTIN\\Users:(F)\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        unseal_rep = S.unseal_paths(
+            self.root,
+            [self.principle, self.recent_mem],
+            reason="mixed batch",
+            platform_name="nt",
+            runner=mixed_win_runner,  # type: ignore[arg-type]
+            win_attrs_fn=lambda _p, _v: False,
+            win_owner_fn=lambda _p: "BUILTIN\\Administrators",
+            privileged_fn=lambda: True,
+        )
+        self.assertTrue(unseal_rep["hard_detected"])
+        self.assertIn(["icacls", str(self.principle.resolve()), "/reset"], batch_cmds)
+        self.assertNotIn(["icacls", str(self.recent_mem.resolve()), "/reset"], batch_cmds)
+
+        # 7. Non-write permission bits preserved on Linux soft readonly (0o750 -> 0o550)
+        chmod_seen: list[tuple[Path, int]] = []
+
+        def exec_stat(p: Path) -> object:
+            orig = os.stat(p)
+            class _ExecStat:
+                st_mode = stat.S_IFREG | 0o750
+                st_mtime = orig.st_mtime
+                st_size = orig.st_size
+                st_flags = 0
+            return _ExecStat()
+
+        S.apply_seal(
+            self.root,
+            mode="soft",
+            dry_run=False,
+            platform_name="linux",
+            today=dt.date(2026, 12, 30),
+            paths=[self.principle],
+            stat_fn=exec_stat,  # type: ignore[arg-type]
+            chmod_fn=lambda p, m: chmod_seen.append((p.resolve(), m)),
+        )
+        self.assertEqual(chmod_seen, [(self.principle.resolve(), 0o550)])
+
+        # 8. EOF body without trailing newline preserves exact terminal state + temp unlink error cleans up published export
+        no_nl_mem = self.root / "vault" / "01-memory" / "dialogue" / "2026-12-26__nonl.md"
+        no_nl_mem.write_bytes(
+            b"---\nschema: sb-mem-v2\ndate: 2026-12-26\nsource: nonl\nstream: dialogue\n---\n\n"
+            b"## [11:00] user \xc2\xb7 id:eid-nonl\n"
+            b"body without trailing newline"
+        )
+        export_dir = self.root / "vault" / "02-spaces" / "curated-exports"
+        IG.init_integrity(self.root, force=True)
+        ext_nonl = S.unseal_and_transform(
+            self.root,
+            coordinate="dialogue/2026-12-26__nonl.md#eid-nonl",
+            action="extract",
+            reason="eof no newline",
+            target_dir=export_dir,
+            dry_run=False,
+            platform_name="linux",
+            today=dt.date(2026, 12, 30),
+        )
+        exp_nonl_bytes = Path(ext_nonl["export_path"]).read_bytes()
+        self.assertTrue(exp_nonl_bytes.endswith(b"body without trailing newline"))
+
+        # _create_unique_export_file cleans up published_path if temp unlink fails
+        orig_unlink = Path.unlink
+
+        def fail_tmp_unlink(self_p: Path, *a: object, **kw: object) -> None:
+            if self_p.name.endswith(".tmp"):
+                raise OSError(errno.EPERM, "simulated tmp unlink failure")
+            orig_unlink(self_p, *a, **kw)
+
+        with mock.patch.object(Path, "unlink", fail_tmp_unlink):
+            with self.assertRaises(S.SealError):
+                S._create_unique_export_file(
+                    export_dir, "clean-test", "id1", b"hello", root=self.root, vault=None
+                )
+        self.assertFalse((export_dir / "clean-test__id1.md").exists())
+        for leftover in export_dir.glob(".clean-test.*.tmp"):
+            orig_unlink(leftover)
+
+        # 9. Canonical resolved lock key + OS restore failure rolling back source & integrity (or preserving export on double failure)
+        lock_paths_seen: list[Path] = []
+        orig_fl = S.file_lock
+
+        @contextlib.contextmanager
+        def spy_lock(p: Path, **kw: object):  # type: ignore[no-untyped-def]
+            lock_paths_seen.append(p)
+            with orig_fl(p, **kw):
+                yield
+
+        no_nl_mem.chmod(0o644)
+        no_nl_mem.write_bytes(
+            b"---\nschema: sb-mem-v2\ndate: 2026-12-26\nsource: nonl\nstream: dialogue\n---\n\n"
+            b"## [11:00] user \xc2\xb7 id:eid-nonl-2\nbody\n"
+        )
+        IG.init_integrity(self.root, force=True)
+        with mock.patch.object(S, "file_lock", side_effect=spy_lock):
+            S.unseal_and_transform(
+                self.root,
+                coordinate="dialogue/2026-12-26__nonl.md#eid-nonl-2",
+                action="extract",
+                reason="lock key check",
+                target_dir=export_dir,
+                dry_run=False,
+                platform_name="linux",
+                today=dt.date(2026, 12, 30),
+            )
+        expected_key = hashlib.sha256(str(no_nl_mem.resolve()).encode("utf-8")).hexdigest()[:16]
+        self.assertTrue(any(lp.name == f"capture-{expected_key}.lock" for lp in lock_paths_seen))
 
     def test_no_circular_imports_with_seal_and_writer(self) -> None:
         env = dict(os.environ)

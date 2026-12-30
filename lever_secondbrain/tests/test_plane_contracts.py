@@ -387,6 +387,111 @@ ephemeral = ["vault/01-memory"]
             self.assertEqual(P._target_candidate(b.rel_path, custom_policy).resolve(), b.path, b.rel_path)
             self.assertEqual(P.classify_path(b.rel_path, policy=custom_policy), b.plane, b.rel_path)
 
+    def test_multi_component_vault_prefix_and_reserved_vault_repo_collision(self) -> None:
+        # 1. Multi-component vault_prefix="data/books" with <vault>/data/books/archive
+        (self.root / "data" / "books" / "00-principles").mkdir(parents=True)
+        (self.root / "data" / "books" / "01-memory" / "dialogue").mkdir(parents=True)
+        (self.root / "data" / "books" / "data" / "books" / "archive").mkdir(parents=True)
+        (self.root / "data" / "books" / "data" / "bookshelf").mkdir(parents=True)
+        (self.root / ".runtime" / "paths.local.toml").write_text(
+            '[text]\nvault = "data/books"\n'
+            'principles_layer = "data/books/00-principles"\n'
+            'memory = "data/books/01-memory"\n'
+            'spaces = "data/books/02-spaces"\n'
+            'state = "data/books/02-spaces/state"\n'
+            'cognition = "data/books/02-spaces/cognition"\n'
+            'knowledge = "data/books/02-spaces/knowledge"\n'
+            'safeguards = "data/books/02-spaces/safeguards"\n'
+            'leverage = "data/books/02-spaces/leverage"\n'
+            'assets = "data/books/02-spaces/assets"\n'
+            'views = "data/books/02-spaces/state"\n'
+            'changelog = "data/books/evolution-log.md"\n',
+            encoding="utf-8",
+        )
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            '[planes]\nephemeral = ["data/books/data/books/archive", "data/books/data/bookshelf"]\n',
+            encoding="utf-8",
+        )
+        pol_books = P.resolve_planes(self.root)
+        self.assertEqual(pol_books.vault_prefix, "data/books")
+        nested_books = next(
+            b for b in pol_books.bindings
+            if b.path == (self.root / "data" / "books" / "data" / "books" / "archive").resolve()
+        )
+        self.assertEqual(nested_books.rel_path, "data/books/data/books/archive")
+        shelf_binding = next(
+            b for b in pol_books.bindings
+            if b.path == (self.root / "data" / "books" / "data" / "bookshelf").resolve()
+        )
+        # Complete component match does NOT trigger on partial name "data/bookshelf"
+        self.assertEqual(shelf_binding.rel_path, "data/bookshelf")
+        self.assertEqual(P.classify_path("data/books/archive/keep.md", policy=pol_books), "curated")
+        for b in pol_books.bindings:
+            self.assertEqual(P._target_candidate(b.rel_path, pol_books).resolve(), b.path, b.rel_path)
+            self.assertEqual(P.classify_path(b.rel_path, policy=pol_books), b.plane, b.rel_path)
+
+        # 2. Custom vault_prefix="notes" with repo-level <repo>/vault/archive colliding with reserved "vault"
+        (self.root / "notes" / "00-principles").mkdir(parents=True)
+        (self.root / "notes" / "01-memory" / "dialogue").mkdir(parents=True)
+        (self.root / "vault" / "archive").mkdir(parents=True)
+        repo_vault_archive = (self.root / "vault" / "archive").resolve()
+        (self.root / ".runtime" / "paths.local.toml").write_text(
+            '[text]\nvault = "notes"\n'
+            'principles_layer = "notes/00-principles"\n'
+            'memory = "notes/01-memory"\n'
+            'spaces = "notes/02-spaces"\n'
+            'state = "notes/02-spaces/state"\n'
+            'cognition = "notes/02-spaces/cognition"\n'
+            'knowledge = "notes/02-spaces/knowledge"\n'
+            'safeguards = "notes/02-spaces/safeguards"\n'
+            'leverage = "notes/02-spaces/leverage"\n'
+            'assets = "notes/02-spaces/assets"\n'
+            'views = "notes/02-spaces/state"\n'
+            'changelog = "notes/evolution-log.md"\n',
+            encoding="utf-8",
+        )
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            f'[planes]\nimmutable = ["{repo_vault_archive.as_posix()}"]\n',
+            encoding="utf-8",
+        )
+        pol_notes = P.resolve_planes(self.root)
+        repo_binding = next(b for b in pol_notes.bindings if b.path == repo_vault_archive)
+        # Unambiguous path emitted (does not emit ambiguous "vault/archive")
+        self.assertNotEqual(repo_binding.rel_path, "vault/archive")
+        self.assertEqual(P._target_candidate(repo_binding.rel_path, pol_notes).resolve(), repo_vault_archive)
+        self.assertEqual(P.classify_path(repo_binding.rel_path, policy=pol_notes), "immutable")
+        self.assertEqual(P.classify_path("vault/archive/inside_notes.md", policy=pol_notes), "curated")
+        for b in pol_notes.bindings:
+            self.assertEqual(P._target_candidate(b.rel_path, pol_notes).resolve(), b.path, b.rel_path)
+            self.assertEqual(P.classify_path(b.rel_path, policy=pol_notes), b.plane, b.rel_path)
+
+    def test_default_non_immutable_paths_under_core_blocked_unless_allow_core_downgrade(self) -> None:
+        self._init_en_vault()
+        # [runtime].cache pointing under vault/01-memory must fail closed unless allow_core_downgrade=true
+        (self.root / ".runtime" / "paths.local.toml").write_text(
+            '[runtime]\ncache = "vault/01-memory/cache"\n',
+            encoding="utf-8",
+        )
+        with self.assertRaises(P.PlaneViolationError):
+            P.resolve_planes(self.root)
+
+        # [text].knowledge pointing under vault/00-principles must also fail closed
+        (self.root / ".runtime" / "paths.local.toml").write_text(
+            '[text]\nknowledge = "vault/00-principles/sub-principles"\n',
+            encoding="utf-8",
+        )
+        with self.assertRaises(P.PlaneViolationError):
+            P.resolve_planes(self.root)
+
+        # With allow_core_downgrade=true, explicit override succeeds
+        (self.root / ".runtime" / "paths.local.toml").write_text(
+            '[runtime]\ncache = "vault/01-memory/cache"\n'
+            '[planes]\nallow_core_downgrade = true\n',
+            encoding="utf-8",
+        )
+        pol = P.resolve_planes(self.root)
+        self.assertEqual(P.classify_path("vault/01-memory/cache/item.bin", policy=pol), "ephemeral")
+
     def test_symlink_escape_rejection(self) -> None:
         self._init_en_vault()
         outside_dir = (Path(self.tmp.name) / "outside").resolve()
@@ -537,6 +642,12 @@ ephemeral = ["vault/01-memory"]
 
         self.assertFalse((self.root / ".runtime" / "capture_suppressed_ids.txt").exists())
 
+        supp_path = self.root / ".runtime" / "capture_suppressed_ids.txt"
+        with mock.patch.object(P, "load_suppressed_entries", side_effect=AssertionError("should reuse supp_path")):
+            dry_res = P.suppress_entry("dialogue/2026-12-30__agy.md#dry-only", "dry check", repo_root=self.root, dry_run=True)
+        self.assertEqual(dry_res["status"], "dry_run")
+        self.assertFalse(supp_path.exists())
+
         targets = [f"dialogue/2026-12-30__agy.md#concurrent-{i:02d}" for i in range(12)]
         with ThreadPoolExecutor(max_workers=6) as pool:
             results = list(
@@ -546,7 +657,7 @@ ephemeral = ["vault/01-memory"]
                 )
             )
         self.assertTrue(all(r["status"] == "suppressed" for r in results))
-        self.assertTrue((self.root / ".runtime" / "cache" / "locks" / "suppressed_ids.lock").exists())
+        self.assertTrue(supp_path.with_name(f".{supp_path.name}.lock").exists())
         _, coords = P.load_suppressed_entries(self.root)
         self.assertEqual(coords, frozenset(targets))
 

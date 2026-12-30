@@ -768,7 +768,7 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertIn("session_summary", frames[1]["error"]["message"])
 
     def test_daily_cutoff_date_mismatch_and_suppression_invalidates_stale_digest(self) -> None:
-        # 1. Cross-day mismatched cutoff date (header and conflicting body lines) -> delta_from_start_of_day
+        # 1. Cross-day mismatched cutoff date, document order, and malformed trailing components -> delta_from_start_of_day
         self.assertEqual(
             RS._parse_daily_cutoff("<!-- sb-views-1 derived | cutoff: 2026-12-30 23:55 -->\n", "2026-12-29"),
             (None, None, None),
@@ -780,6 +780,36 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
             ),
             (None, None, None),
         )
+        # First invalid body cutoff followed by valid comment cutoff must still reject in document order
+        self.assertEqual(
+            RS._parse_daily_cutoff(
+                "# Daily digest 2026-12-29\ncutoff: 2026-12-30 14:00\n<!-- sb-views-1 derived | cutoff: 2026-12-29 23:55 -->\n",
+                "2026-12-29",
+            ),
+            (None, None, None),
+        )
+        # Malformed trailing seconds/text rejected via fullmatch
+        self.assertEqual(
+            RS._parse_daily_cutoff("# Daily digest 2026-12-29\ncutoff: 23:59:99\n", "2026-12-29"),
+            (None, None, None),
+        )
+        self.assertEqual(
+            RS._parse_daily_cutoff("<!-- sb-views-1 derived | cutoff: 2026-12-29 23:59:99 -->\n", "2026-12-29"),
+            (None, None, None),
+        )
+        # Exact structural key + 12-hex validation for _parse_digest_suppressed_hash
+        self.assertEqual(
+            RS._parse_digest_suppressed_hash("<!-- sb-views-1 derived | suppressed_hash: AbCdEf123456 -->\n"),
+            "abcdef123456",
+        )
+        for bad_hash_header in (
+            "<!-- sb-views-1 derived | previous_suppressed_hash: abcdef123456 -->\n",
+            "<!-- sb-views-1 derived | suppressed_hash: abcdef123456extra -->\n",
+            "<!-- sb-views-1 derived | suppressed_hash: short123 -->\n",
+            "<!-- sb-views-1 derived | suppressed_hash: zzzzzzzzzzzz -->\n",
+            "<!-- sb-views-1 derived | suppressed_hash: | generated: 2026-12-29T10:00 -->\n",
+        ):
+            self.assertIsNone(RS._parse_digest_suppressed_hash(bad_hash_header), bad_hash_header)
         day = "2026-12-29"
         tz = dt.timezone(dt.timedelta(hours=8))
         res = append_entries(
@@ -791,6 +821,15 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
                     content="Normal entry on 2026-12-29.",
                     kind="dialogue",
                     entry_id="d29-keep",
+                    session="sess-29",
+                ),
+                CaptureEntry(
+                    timestamp=dt.datetime(2026, 12, 29, 10, 5, 0, tzinfo=tz),
+                    source="agy",
+                    role="assistant",
+                    content="Assistant reply on 2026-12-29.",
+                    kind="dialogue",
+                    entry_id="d29-asst",
                     session="sess-29",
                 ),
                 CaptureEntry(
@@ -814,9 +853,9 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual(mismatch_rep["status"], "partial_with_delta")
         self.assertIsNone(mismatch_rep["cutoff"])
         self.assertEqual(mismatch_rep["delta_scope"], "delta_from_start_of_day")
-        self.assertEqual(mismatch_rep["delta_count"], 2)
+        self.assertEqual(mismatch_rep["delta_count"], 3)
 
-        # Filtered mode='daily' (session_id / source / stream) bypasses whole-day digest -> live_fallback
+        # Filtered mode='daily' (session_id / source / stream / role) bypasses whole-day digest -> live_fallback
         _write(
             digest_path,
             (
@@ -824,19 +863,17 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
                 f"# Daily digest {day}\n\nWhole day digest.\n"
             ),
         )
-        for filter_kw, expected_eid in (
-            ({"session_id": "sess-29"}, "d29-keep"),
-            ({"source": "dsh"}, "d29-withdraw"),
-            ({"stream": "dialogue"}, None),
+        for filter_kw, expected_eids in (
+            ({"session_id": "sess-29"}, ["d29-keep", "d29-asst"]),
+            ({"source": "dsh"}, ["d29-withdraw"]),
+            ({"stream": "dialogue"}, ["d29-keep", "d29-asst", "d29-withdraw"]),
+            ({"role": "user"}, ["d29-keep", "d29-withdraw"]),
         ):
             f_rep = RS.trace(self.root, "daily", date=day, **filter_kw)
             self.assertEqual(f_rep["status"], "live_fallback")
             self.assertEqual(f_rep["fallback"], "filtered_daily_query")
             self.assertIsNone(f_rep["digest"])
-            if expected_eid:
-                self.assertEqual([e["entry_id"] for e in f_rep["entries"]], [expected_eid])
-            else:
-                self.assertEqual(len(f_rep["entries"]), 2)
+            self.assertEqual([e["entry_id"] for e in f_rep["entries"]], expected_eids)
 
         # 2. Build valid complete daily digest -> suppress entry -> trace(mode='daily') invalidates stale digest
         _write(
@@ -850,13 +887,13 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual(pre_rep["status"], "complete")
         self.assertIn("WITHDRAWN_DIGEST_SECRET_999", pre_rep["digest"])
 
-        PL.suppress_entry(res[1].coordinate, "withdraw after digest built", repo_root=self.root)
+        PL.suppress_entry(res[2].coordinate, "withdraw after digest built", repo_root=self.root)
         stale_rep = RS.trace(self.root, "daily", date=day)
         self.assertEqual(stale_rep["status"], "live_fallback")
         self.assertEqual(stale_rep["fallback"], "suppressed_entries_active")
         self.assertIsNone(stale_rep["digest"])
         self.assertIsNone(stale_rep["cutoff"])
-        self.assertEqual([e["entry_id"] for e in stale_rep["entries"]], ["d29-keep"])
+        self.assertEqual([e["entry_id"] for e in stale_rep["entries"]], ["d29-keep", "d29-asst"])
         self.assertNotIn("WITHDRAWN_DIGEST_SECRET_999", json.dumps(stale_rep))
 
         # 3. End-to-end: suppress A -> build_views (assert prompt excludes A & includes B) -> trace succeeds
@@ -883,7 +920,7 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
 
         rebuilt_rep = RS.trace(self.root, "daily", date=day)
         self.assertEqual(rebuilt_rep["status"], "partial_with_delta")
-        self.assertEqual(rebuilt_rep["cutoff"], f"{day} 10:00")
+        self.assertEqual(rebuilt_rep["cutoff"], f"{day} 10:05")
         self.assertEqual(rebuilt_rep["delta_count"], 0)
         self.assertIn("Rebuilt clean digest", rebuilt_rep["digest"])
 
@@ -895,7 +932,7 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual(swap_rep["status"], "live_fallback")
         self.assertEqual(swap_rep["fallback"], "suppressed_entries_active")
         self.assertIsNone(swap_rep["digest"])
-        self.assertEqual([e["entry_id"] for e in swap_rep["entries"]], ["d29-withdraw"])
+        self.assertEqual([e["entry_id"] for e in swap_rep["entries"]], ["d29-asst", "d29-withdraw"])
 
         # Unsuppressing all invalidates previously built suppressed_hash digest until rebuilt
         supp_file.write_text("", encoding="utf-8")
@@ -903,7 +940,7 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual(unsup_rep["status"], "live_fallback")
         self.assertEqual(unsup_rep["fallback"], "suppressed_entries_active")
         self.assertIsNone(unsup_rep["digest"])
-        self.assertEqual([e["entry_id"] for e in unsup_rep["entries"]], ["d29-keep", "d29-withdraw"])
+        self.assertEqual([e["entry_id"] for e in unsup_rep["entries"]], ["d29-keep", "d29-asst", "d29-withdraw"])
 
         # Rebuilding with 0 suppressions restores normal digest serving
         build_rep2 = VB.build_views(day, repo_root=self.root, lang="en", llm=_fake_llm)

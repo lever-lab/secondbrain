@@ -361,16 +361,17 @@ def _discover_immutable_targets(
             if strict:
                 raise SealError(f"refusing excluded system path: {fp!s}")
             return
-        if fp.is_symlink():
-            if strict:
-                raise SealError(f"refusing symlink path: {fp!s}")
-            return
         try:
+            is_sym = fp.is_symlink()
             is_reg = fp.is_file()
         except OSError as exc:
             if strict:
                 raise SealError(f"cannot inspect target path {fp!s}: {exc}") from exc
             discovery_errors.append({"path": _rel_error_path(fp), "error": str(exc)})
+            return
+        if is_sym:
+            if strict:
+                raise SealError(f"refusing symlink path: {fp!s}")
             return
         if not is_reg:
             if strict:
@@ -540,6 +541,28 @@ def _dump_toml_table(data: dict[str, Any]) -> str:
     def _is_array_of_tables(val: Any) -> bool:
         return isinstance(val, list) and bool(val) and all(isinstance(item, dict) for item in val)
 
+    def _emit_array_items(items: list[dict[str, Any]], header_prefix: list[str]) -> None:
+        arr_header = ".".join(_format_toml_key(p) for p in header_prefix)
+        for item in items:
+            lines.append(f"[[{arr_header}]]")
+            item_scalars: list[tuple[str, Any]] = []
+            item_subtables: list[tuple[str, dict[str, Any]]] = []
+            item_arrays: list[tuple[str, list[dict[str, Any]]]] = []
+            for ik, iv in item.items():
+                if isinstance(iv, dict):
+                    item_subtables.append((ik, iv))
+                elif _is_array_of_tables(iv):
+                    item_arrays.append((ik, iv))
+                else:
+                    item_scalars.append((ik, iv))
+            for ik, iv in item_scalars:
+                lines.append(f"{_format_toml_key(ik)} = {_dump_toml_value(iv)}")
+            lines.append("")
+            for ik, sub in item_subtables:
+                _emit_table(sub, [*header_prefix, ik])
+            for ik, nested_arr in item_arrays:
+                _emit_array_items(nested_arr, [*header_prefix, ik])
+
     def _emit_table(tbl: dict[str, Any], prefix: list[str]) -> None:
         scalars: list[tuple[str, Any]] = []
         subtables: list[tuple[str, dict[str, Any]]] = []
@@ -565,15 +588,7 @@ def _dump_toml_table(data: dict[str, Any]) -> str:
         for k, sub in subtables:
             _emit_table(sub, [*prefix, k])
         for k, items in array_tables:
-            arr_header = ".".join(_format_toml_key(p) for p in [*prefix, k])
-            for item in items:
-                lines.append(f"[[{arr_header}]]")
-                for ik, iv in item.items():
-                    if isinstance(iv, dict):
-                        _emit_table(iv, [*prefix, k, ik])
-                    else:
-                        lines.append(f"{_format_toml_key(ik)} = {_dump_toml_value(iv)}")
-                lines.append("")
+            _emit_array_items(items, [*prefix, k])
 
     for k, v in data.items():
         if not isinstance(v, dict) and not _is_array_of_tables(v):
@@ -584,14 +599,7 @@ def _dump_toml_table(data: dict[str, Any]) -> str:
         if isinstance(v, dict):
             _emit_table(v, [k])
         elif _is_array_of_tables(v):
-            for item in v:
-                lines.append(f"[[{_format_toml_key(k)}]]")
-                for ik, iv in item.items():
-                    if isinstance(iv, dict):
-                        _emit_table(iv, [k, ik])
-                    else:
-                        lines.append(f"{_format_toml_key(ik)} = {_dump_toml_value(iv)}")
-                lines.append("")
+            _emit_array_items(v, [k])
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -625,7 +633,18 @@ def _persist_seal_config(root: Path, *, mode: str, grace_days: int) -> Path:
     lock_path = root / ".runtime" / "locks" / "hardening.lock"
     with file_lock(lock_path):
         original_data: dict[str, Any] = {}
-        if hpath.is_file():
+        try:
+            st = os.lstat(hpath)
+        except FileNotFoundError:
+            st = None
+        except OSError as exc:
+            raise SealError(f"cannot inspect {hpath.name}: {exc}") from exc
+
+        if st is not None:
+            if stat.S_ISLNK(st.st_mode):
+                raise SealError(f"refusing symlinked config file: {hpath}")
+            if not stat.S_ISREG(st.st_mode):
+                raise SealError(f"refusing non-regular config file: {hpath}")
             try:
                 loaded = load_toml_file(hpath)
             except Exception as exc:  # noqa: BLE001
@@ -668,14 +687,19 @@ def _linux_read_attrs(
     except FileNotFoundError:
         return None, True, "lsattr command not found"
     except OSError as exc:
-        return None, True, str(exc)
+        return None, _is_unsupported_oserror(exc), str(exc)
     if proc.returncode != 0:
         msg = (proc.stderr or proc.stdout).strip() or f"lsattr exited {proc.returncode}"
         if _is_unsupported_cmd_output(proc) or _is_priv_cmd_output(proc):
             return None, True, msg
-        return None, True, msg
-    tokens = proc.stdout.strip().split()
-    return (tokens[0] if tokens else ""), False, None
+        return None, False, msg
+    lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return None, False, "empty lsattr output"
+    tokens = lines[0].split()
+    if len(tokens) < 2 or not re.fullmatch(r"[A-Za-z-]+", tokens[0]):
+        return None, False, f"malformed lsattr output: {lines[0]!r}"
+    return tokens[0], False, None
 
 
 def _win_owner_matches_admin(owner: str) -> bool:
@@ -816,8 +840,8 @@ def _inspect_file_seal(
     if plat == "linux":
         if configured_mode == "hard":
             attrs, unsup, reason = _linux_read_attrs(path, runner)
-            if unsup or attrs is None:
-                return "unverified", "none", True, reason
+            if attrs is None:
+                return "unverified", "none", unsup, reason
             if "i" in attrs:
                 return "readonly", "hard", False, None
             if "a" in attrs:
@@ -1041,6 +1065,7 @@ def _apply_one_file_seal(
     win_attrs_fn: WinAttrsFn | None,
     win_owner_fn: WinOwnerFn | None = None,
     privileged: bool = False,
+    hard_expected: bool = False,
 ) -> tuple[str, bool, str | None]:
     """Apply or clear seal on one file. Returns ``(action, unsupported_fs, reason)``."""
     try:
@@ -1051,6 +1076,10 @@ def _apply_one_file_seal(
                 new_flags = cur_flags & ~ALL_SEAL_FLAGS
                 if new_flags != cur_flags:
                     chflags_fn(path, new_flags)
+                post_st = stat_fn(path)
+                post_flags = int(getattr(post_st, "st_flags", 0))
+                if post_flags & ALL_SEAL_FLAGS:
+                    raise SealError(f"chflags did not clear seal flags on {path}: {hex(post_flags)}")
                 return "unsealed", False, None
             if mode == "soft":
                 flag = UF_IMMUTABLE if desired == "readonly" else UF_APPEND
@@ -1067,8 +1096,11 @@ def _apply_one_file_seal(
 
         if plat == "linux":
             if mode == "off":
-                attrs, unsup, _reason = _linux_read_attrs(path, runner)
-                if not unsup and attrs is not None and ("i" in attrs or "a" in attrs):
+                attrs, unsup, attr_reason = _linux_read_attrs(path, runner)
+                if attrs is None:
+                    if hard_expected or not unsup:
+                        raise SealError(f"failed to inspect Linux attributes on {path}: {attr_reason}")
+                elif "i" in attrs or "a" in attrs:
                     if not privileged:
                         raise SealPrivilegeError(
                             f"unsealing Linux hard attributes on {path} requires root privileges"
@@ -1094,7 +1126,7 @@ def _apply_one_file_seal(
             if mode == "soft":
                 if desired == "readonly":
                     if (st.st_mode & 0o222) != 0:
-                        chmod_fn(path, 0o444)
+                        chmod_fn(path, (st.st_mode & 0o777) & ~0o222)
                     return "sealed_readonly", False, None
                 if (st.st_mode & 0o200) == 0:
                     chmod_fn(path, (st.st_mode & 0o777) | 0o200)
@@ -1102,8 +1134,10 @@ def _apply_one_file_seal(
 
             # hard: chattr with prior attribute preservation & lsattr verification
             attrs, unsup, reason = _linux_read_attrs(path, runner)
-            if unsup or attrs is None:
+            if unsup:
                 return "skipped_unsupported", True, reason
+            if attrs is None:
+                raise SealError(f"failed to inspect Linux attributes on {path}: {reason}")
             had_i = "i" in attrs
             had_a = "a" in attrs
             want_char = "i" if desired == "readonly" else "a"
@@ -1120,35 +1154,45 @@ def _apply_one_file_seal(
                         raise SealPrivilegeError(msg)
                     raise SealError(f"failed to clear {clear_flag} on {path}: {msg}")
 
-                proc = runner(["chattr", add_flag, str(path)])
-                if proc.returncode != 0:
-                    msg = (proc.stderr or proc.stdout).strip() or f"chattr {add_flag} exited {proc.returncode}"
-                    restore_flag = "+a" if had_a else "+i"
-                    restore_char = "a" if had_a else "i"
+                restore_flag = "+a" if had_a else "+i"
+                restore_char = "a" if had_a else "i"
+                try:
+                    proc = runner(["chattr", add_flag, str(path)])
+                    if proc.returncode != 0:
+                        msg = (proc.stderr or proc.stdout).strip() or f"chattr {add_flag} exited {proc.returncode}"
+                        raise SealError(f"chattr {add_flag} failed ({msg})")
+                    post_attrs, post_unsup, post_reason = _linux_read_attrs(path, runner)
+                    if post_unsup or post_attrs is None or want_char not in post_attrs:
+                        raise SealError(
+                            f"lsattr verification failed after chattr {add_flag} on {path}: "
+                            f"{post_reason or post_attrs!r}"
+                        )
+                except SealError as switch_err:
                     rb = runner(["chattr", restore_flag, str(path)])
                     rb_attrs, rb_unsup, rb_reason = _linux_read_attrs(path, runner)
                     if rb.returncode != 0 or rb_unsup or rb_attrs is None or restore_char not in rb_attrs:
                         rb_msg = (rb.stderr or rb.stdout).strip() or rb_reason or f"lsattr={rb_attrs!r}"
                         raise SealError(
-                            f"chattr {add_flag} failed ({msg}) and rollback {restore_flag} failed/unverified ({rb_msg})"
-                        )
+                            f"{switch_err} and rollback {restore_flag} failed/unverified ({rb_msg})"
+                        ) from switch_err
                     raise SealError(
-                        f"chattr {add_flag} failed ({msg}); prior {restore_flag} attribute restored and verified"
-                    )
-            elif (want_char == "i" and not had_i) or (want_char == "a" and not had_a):
-                proc = runner(["chattr", add_flag, str(path)])
-                if proc.returncode != 0:
-                    msg = (proc.stderr or proc.stdout).strip() or f"chattr {add_flag} exited {proc.returncode}"
-                    if _is_unsupported_cmd_output(proc) or _is_priv_cmd_output(proc):
-                        return "skipped_unsupported", True, msg
-                    raise SealError(msg)
+                        f"{switch_err}; prior {restore_flag} attribute restored and verified"
+                    ) from switch_err
+            else:
+                if (want_char == "i" and not had_i) or (want_char == "a" and not had_a):
+                    proc = runner(["chattr", add_flag, str(path)])
+                    if proc.returncode != 0:
+                        msg = (proc.stderr or proc.stdout).strip() or f"chattr {add_flag} exited {proc.returncode}"
+                        if _is_unsupported_cmd_output(proc) or _is_priv_cmd_output(proc):
+                            return "skipped_unsupported", True, msg
+                        raise SealError(msg)
 
-            post_attrs, post_unsup, post_reason = _linux_read_attrs(path, runner)
-            if post_unsup or post_attrs is None or want_char not in post_attrs:
-                raise SealError(
-                    f"lsattr verification failed after chattr {add_flag} on {path}: "
-                    f"{post_reason or post_attrs!r}"
-                )
+                post_attrs, post_unsup, post_reason = _linux_read_attrs(path, runner)
+                if post_unsup or post_attrs is None or want_char not in post_attrs:
+                    raise SealError(
+                        f"lsattr verification failed after chattr {add_flag} on {path}: "
+                        f"{post_reason or post_attrs!r}"
+                    )
             return ("sealed_readonly" if desired == "readonly" else "sealed_append"), False, None
 
         # Windows ("nt")
@@ -1164,15 +1208,42 @@ def _apply_one_file_seal(
                     raise OSError(errno.EACCES, msg)
 
         if mode == "off":
-            # Detect existing hard ACL protection and restore via privileged icacls /reset
             hard_acl_present = False
+            probe_err: str | None = None
             try:
                 probe = runner(["icacls", str(path)])
-                if probe.returncode == 0:
-                    w_state, w_level, _ = _parse_win_icacls(path, probe.stdout or "", win_owner_fn=win_owner_fn)
-                    hard_acl_present = (w_level == "hard") or (w_state == "unverified")
-            except FileNotFoundError:
-                hard_acl_present = False
+            except FileNotFoundError as exc:
+                if hard_expected:
+                    raise SealError(f"icacls command not found while removing hard ACLs on {path}") from exc
+                probe = None
+            except OSError as exc:
+                if hard_expected or not _is_unsupported_oserror(exc):
+                    raise SealError(f"icacls probe failed on {path}: {exc}") from exc
+                probe = None
+
+            if probe is not None:
+                if probe.returncode != 0:
+                    msg = (probe.stderr or probe.stdout).strip() or f"icacls exited {probe.returncode}"
+                    if hard_expected or not _is_unsupported_cmd_output(probe):
+                        raise SealError(f"icacls probe failed on {path}: {msg}")
+                else:
+                    w_state, w_level, w_reason = _parse_win_icacls(
+                        path, probe.stdout or "", win_owner_fn=win_owner_fn
+                    )
+                    if w_level == "hard":
+                        hard_acl_present = True
+                    elif w_state == "unverified":
+                        reason_l = str(w_reason or "").lower()
+                        is_inconclusive = any(
+                            tok in reason_l
+                            for tok in ("unable to confirm", "ambiguous", "empty", "unsupported")
+                        )
+                        if hard_expected or is_inconclusive:
+                            probe_err = w_reason
+                        if "administrators:(" in (probe.stdout or "").lower():
+                            hard_acl_present = True
+                    if probe_err is not None and not hard_acl_present:
+                        raise SealError(f"inconclusive icacls state on {path}: {probe_err}")
 
             if hard_acl_present:
                 if not privileged:
@@ -1189,9 +1260,11 @@ def _apply_one_file_seal(
                 post_state, post_level, post_reason = _parse_win_icacls(
                     path, verify_proc.stdout or "", win_owner_fn=win_owner_fn
                 )
+                post_reason_l = str(post_reason or "").lower()
                 if post_level == "hard" or (
                     post_state == "unverified"
-                    and not str(post_reason or "").startswith("non-Administrators principal ")
+                    and not post_reason_l.startswith("non-administrators principal ")
+                    and not post_reason_l.startswith("file owner is ")
                 ):
                     raise SealError(
                         f"icacls /reset verification failed on {path}: state={post_state}, reason={post_reason}"
@@ -1220,7 +1293,21 @@ def _apply_one_file_seal(
             msg = (p_acl.stderr or p_acl.stdout).strip() or f"icacls /grant exited {p_acl.returncode}"
             if _is_unsupported_cmd_output(p_acl) or "access is denied" in msg.lower():
                 return "skipped_unsupported", True, msg
-            raise SealError(msg)
+            rb_reset = runner(["icacls", str(path), "/reset"])
+            rb_note = "ACL reset attempted" if rb_reset.returncode == 0 else f"ACL reset also failed ({rb_reset.returncode})"
+            raise SealError(f"icacls /grant failed after /setowner Administrators ({msg}); {rb_note}")
+        verify_proc = runner(["icacls", str(path)])
+        if verify_proc.returncode != 0:
+            msg = (verify_proc.stderr or verify_proc.stdout).strip() or f"icacls verify exited {verify_proc.returncode}"
+            raise SealError(f"failed to verify Windows hard ACL after icacls /grant on {path}: {msg}")
+        post_state, post_level, post_reason = _parse_win_icacls(
+            path, verify_proc.stdout or "", win_owner_fn=win_owner_fn
+        )
+        if post_level != "hard" or post_state != desired:
+            raise SealError(
+                f"icacls verification failed on {path}: expected state={desired!r}/hard, "
+                f"got state={post_state!r}/level={post_level!r} ({post_reason})"
+            )
         return ("sealed_readonly" if desired == "readonly" else "sealed_append"), False, None
     except SealPrivilegeError:
         raise
@@ -1252,6 +1339,9 @@ def _unseal_one_file(
         new_flags = cur_flags & ~mask
         if new_flags != cur_flags:
             chflags_fn(path, new_flags)
+            post_flags = int(getattr(stat_fn(path), "st_flags", 0))
+            if post_flags & mask:
+                raise SealError(f"chflags did not clear seal flags on {path}: {hex(post_flags)}")
         return
     if plat == "linux":
         if hard_active:
@@ -1299,12 +1389,12 @@ def apply_seal(
     privileged_fn: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Apply ``off``/``soft``/``hard`` OS sealing across the ``immutable`` plane."""
+    from lever_secondbrain.capture.writer import load_paths
     from lever_secondbrain.runtime import config as runtime_config
     from lever_secondbrain.runtime import paths as runtime_paths
 
     root = runtime_paths.repo_root_of(repo_root)
     plat = _current_platform(platform_name)
-    cfg = runtime_config.load_seal_config(root)
 
     if mode is not None:
         norm_mode = str(mode).strip().lower()
@@ -1312,130 +1402,170 @@ def apply_seal(
             norm_mode = "off"
         if norm_mode not in runtime_config.SEAL_MODES:
             raise ValueError(f"invalid seal mode {mode!r}; expected one of {runtime_config.SEAL_MODES}")
-        target_mode: Literal["off", "soft", "hard"] = norm_mode  # type: ignore[assignment]
-    elif cfg.configured:
-        target_mode = cfg.mode
     else:
-        target_mode = "soft"
+        norm_mode = None
 
     if grace_days is not None:
         if isinstance(grace_days, bool) or not isinstance(grace_days, int) or grace_days < 0:
             raise ValueError("grace_days must be a non-negative integer")
-        target_grace_days = grace_days
-    else:
-        target_grace_days = cfg.grace_days
-
-    priv_ok = privileged_fn() if privileged_fn is not None else is_privileged(platform_name=plat)
-    if target_mode == "hard" and not dry_run and not priv_ok:
-        raise SealPrivilegeError("hard seal mode requires root (POSIX) or Administrator (Windows) privileges")
 
     act_runner = runner or _default_runner
     act_stat = stat_fn or os.stat
     act_chflags = chflags_fn or _default_chflags
     act_chmod = chmod_fn or os.chmod
 
-    targets, discovery_errors = _discover_immutable_targets(root, vault, explicit_paths=paths)
+    def _run_apply() -> dict[str, Any]:
+        cfg = runtime_config.load_seal_config(root)
+        if norm_mode is not None:
+            target_mode: Literal["off", "soft", "hard"] = norm_mode  # type: ignore[assignment]
+        elif cfg.configured:
+            target_mode = cfg.mode
+        else:
+            target_mode = "soft"
 
-    if target_mode == "off" and not dry_run and cfg.configured and cfg.mode == "hard" and not priv_ok:
-        raise SealPrivilegeError("transitioning from hard seal to off requires root (POSIX) or Administrator (Windows) privileges")
+        target_grace_days = grace_days if grace_days is not None else cfg.grace_days
 
-    if discovery_errors and not dry_run and target_mode in ("hard", "off"):
-        first_err = discovery_errors[0]
-        raise SealError(
-            f"cannot apply {target_mode} seal while immutable target discovery failed "
-            f"({first_err['path']}: {first_err['error']})"
+        priv_ok = privileged_fn() if privileged_fn is not None else is_privileged(platform_name=plat)
+        if target_mode == "hard" and not dry_run and not priv_ok:
+            raise SealPrivilegeError("hard seal mode requires root (POSIX) or Administrator (Windows) privileges")
+
+        targets, discovery_errors = _discover_immutable_targets(root, vault, explicit_paths=paths)
+
+        hard_transition_off = target_mode == "off" and cfg.configured and cfg.mode == "hard"
+        if hard_transition_off and not dry_run and not priv_ok:
+            raise SealPrivilegeError(
+                "transitioning from hard seal to off requires root (POSIX) or Administrator (Windows) privileges"
+            )
+
+        if discovery_errors and not dry_run and target_mode in ("hard", "off"):
+            first_err = discovery_errors[0]
+            raise SealError(
+                f"cannot apply {target_mode} seal while immutable target discovery failed "
+                f"({first_err['path']}: {first_err['error']})"
+            )
+
+        sealed_readonly = 0
+        sealed_append = 0
+        within_grace = 0
+        unsealed = 0
+        unsupported_fs = bool(discovery_errors)
+        unsupported_reason: str | None = (
+            f"{discovery_errors[0]['path']}: {discovery_errors[0]['error']}"
+            if discovery_errors
+            else None
         )
+        actions: list[dict[str, Any]] = []
+        had_incomplete_off = False
 
-    sealed_readonly = 0
-    sealed_append = 0
-    within_grace = 0
-    unsealed = 0
-    unsupported_fs = bool(discovery_errors)
-    unsupported_reason: str | None = (
-        f"{discovery_errors[0]['path']}: {discovery_errors[0]['error']}"
-        if discovery_errors
-        else None
-    )
-    actions: list[dict[str, Any]] = []
+        for tgt in targets:
+            desired = _desired_tier(tgt.seal_mode, tgt.path, target_grace_days, today=today)
+            if dry_run:
+                if target_mode == "off":
+                    planned = "would_unseal"
+                elif target_mode == "soft" and plat != "darwin" and desired == "append":
+                    planned = "within_grace_writable"
+                    within_grace += 1
+                elif desired == "readonly":
+                    planned = "would_seal_readonly"
+                    sealed_readonly += 1
+                else:
+                    planned = "would_seal_append"
+                    sealed_append += 1
+                actions.append({
+                    "path": tgt.rel_vault_posix,
+                    "binding_mode": tgt.seal_mode,
+                    "desired_tier": desired,
+                    "action": planned,
+                })
+                continue
 
-    for tgt in targets:
-        desired = _desired_tier(tgt.seal_mode, tgt.path, target_grace_days, today=today)
-        if dry_run:
-            if target_mode == "off":
-                planned = "would_unseal"
-            elif target_mode == "soft" and plat != "darwin" and desired == "append":
-                planned = "within_grace_writable"
-                within_grace += 1
-            elif desired == "readonly":
-                planned = "would_seal_readonly"
+            action, unsup, reason = _apply_one_file_seal(
+                tgt.path,
+                plat,
+                target_mode,
+                desired,
+                runner=act_runner,
+                stat_fn=act_stat,
+                chflags_fn=act_chflags,
+                chmod_fn=act_chmod,
+                win_attrs_fn=win_attrs_fn,
+                win_owner_fn=win_owner_fn,
+                privileged=priv_ok,
+                hard_expected=hard_transition_off,
+            )
+            if unsup and not unsupported_fs:
+                unsupported_fs = True
+                unsupported_reason = reason
+            if hard_transition_off and (unsup or action != "unsealed"):
+                had_incomplete_off = True
+            if action == "sealed_readonly":
                 sealed_readonly += 1
-            else:
-                planned = "would_seal_append"
+            elif action == "sealed_append":
                 sealed_append += 1
+            elif action == "within_grace_writable":
+                within_grace += 1
+            elif action == "unsealed":
+                unsealed += 1
             actions.append({
                 "path": tgt.rel_vault_posix,
                 "binding_mode": tgt.seal_mode,
                 "desired_tier": desired,
-                "action": planned,
+                "action": action,
+                "reason": reason,
             })
-            continue
 
-        action, unsup, reason = _apply_one_file_seal(
-            tgt.path,
-            plat,
-            target_mode,
-            desired,
-            runner=act_runner,
-            stat_fn=act_stat,
-            chflags_fn=act_chflags,
-            chmod_fn=act_chmod,
-            win_attrs_fn=win_attrs_fn,
-            win_owner_fn=win_owner_fn,
-            privileged=priv_ok,
-        )
-        if unsup and not unsupported_fs:
-            unsupported_fs = True
-            unsupported_reason = reason
-        if action == "sealed_readonly":
-            sealed_readonly += 1
-        elif action == "sealed_append":
-            sealed_append += 1
-        elif action == "within_grace_writable":
-            within_grace += 1
-        elif action == "unsealed":
-            unsealed += 1
-        actions.append({
-            "path": tgt.rel_vault_posix,
-            "binding_mode": tgt.seal_mode,
-            "desired_tier": desired,
-            "action": action,
-            "reason": reason,
-        })
+        if not dry_run and hard_transition_off and (had_incomplete_off or unsupported_fs or discovery_errors):
+            return {
+                "ok": False,
+                "dry_run": False,
+                "mode": target_mode,
+                "grace_days": target_grace_days,
+                "platform": plat,
+                "privileged": priv_ok,
+                "requires_privilege": False,
+                "config_path": None,
+                "targets": len(targets),
+                "sealed_readonly": sealed_readonly,
+                "sealed_append": sealed_append,
+                "within_grace": within_grace,
+                "unsealed": unsealed,
+                "unsupported_fs": unsupported_fs,
+                "unsupported_reason": unsupported_reason or "incomplete hard-to-off transition",
+                "discovery_errors": discovery_errors,
+                "actions": actions,
+            }
 
-    # Persist configuration ONLY AFTER all file transitions succeed cleanly
-    persisted_config_path: str | None = None
-    if not dry_run and paths is None:
-        persisted_config_path = str(_persist_seal_config(root, mode=target_mode, grace_days=target_grace_days))
+        # Persist configuration ONLY AFTER all file transitions succeed cleanly
+        persisted_config_path: str | None = None
+        if not dry_run and paths is None:
+            persisted_config_path = str(_persist_seal_config(root, mode=target_mode, grace_days=target_grace_days))
 
-    return {
-        "ok": True,
-        "dry_run": dry_run,
-        "mode": target_mode,
-        "grace_days": target_grace_days,
-        "platform": plat,
-        "privileged": priv_ok,
-        "requires_privilege": target_mode == "hard",
-        "config_path": persisted_config_path,
-        "targets": len(targets),
-        "sealed_readonly": sealed_readonly,
-        "sealed_append": sealed_append,
-        "within_grace": within_grace,
-        "unsealed": unsealed,
-        "unsupported_fs": unsupported_fs,
-        "unsupported_reason": unsupported_reason,
-        "discovery_errors": discovery_errors,
-        "actions": actions,
-    }
+        return {
+            "ok": True,
+            "dry_run": dry_run,
+            "mode": target_mode,
+            "grace_days": target_grace_days,
+            "platform": plat,
+            "privileged": priv_ok,
+            "requires_privilege": target_mode == "hard",
+            "config_path": persisted_config_path,
+            "targets": len(targets),
+            "sealed_readonly": sealed_readonly,
+            "sealed_append": sealed_append,
+            "within_grace": within_grace,
+            "unsealed": unsealed,
+            "unsupported_fs": unsupported_fs,
+            "unsupported_reason": unsupported_reason,
+            "discovery_errors": discovery_errors,
+            "actions": actions,
+        }
+
+    if dry_run:
+        return _run_apply()
+    cache_dir = load_paths(root)["cache"]
+    apply_lock = cache_dir / "locks" / "seal_apply.lock"
+    with file_lock(apply_lock):
+        return _run_apply()
 
 
 def unseal_paths(
@@ -1472,23 +1602,36 @@ def unseal_paths(
 
     targets = _collect_immutable_targets(root, vault, explicit_paths=raw_list)
 
-    hard_detected = cfg.configured and cfg.mode == "hard"
-    if not hard_detected:
-        for tgt in targets:
+    per_file_hard: dict[Path, bool] = {}
+    for tgt in targets:
+        file_hard = False
+        if plat == "darwin":
+            flags = int(getattr(act_stat(tgt.path), "st_flags", 0))
+            file_hard = bool(flags & SYS_SEAL_FLAGS)
+        elif plat == "linux":
+            attrs, _unsup, _r = _linux_read_attrs(tgt.path, act_runner)
+            if attrs is not None:
+                file_hard = ("i" in attrs) or ("a" in attrs)
+            elif cfg.configured and cfg.mode == "hard":
+                file_hard = True
+        else:
             _st, lvl, _u, _r = _inspect_file_seal(
                 tgt.path,
                 plat,
-                "hard" if plat in ("linux", "nt") else cfg.mode,
+                "hard",
                 runner=act_runner,
                 stat_fn=act_stat,
                 chflags_fn=chflags_fn,
                 win_attrs_fn=win_attrs_fn,
                 win_owner_fn=win_owner_fn,
             )
-            if lvl == "hard":
-                hard_detected = True
-                break
+            file_hard = (lvl == "hard")
+            if not file_hard and cfg.configured and cfg.mode == "hard":
+                if _st == "unverified":
+                    file_hard = True
+        per_file_hard[tgt.path] = file_hard
 
+    hard_detected = any(per_file_hard.values())
     priv_ok = privileged_fn() if privileged_fn is not None else is_privileged(platform_name=plat)
     if hard_detected and not dry_run and not priv_ok:
         raise SealPrivilegeError("unsealing hard-sealed files requires root (POSIX) or Administrator (Windows) privileges")
@@ -1496,19 +1639,19 @@ def unseal_paths(
     results: list[dict[str, Any]] = []
     for tgt in targets:
         if dry_run:
-            results.append({"path": tgt.rel_vault_posix, "action": "would_unseal"})
+            results.append({"path": tgt.rel_vault_posix, "action": "would_unseal", "hard": per_file_hard[tgt.path]})
             continue
         _unseal_one_file(
             tgt.path,
             plat,
-            hard_active=hard_detected,
+            hard_active=per_file_hard[tgt.path],
             runner=act_runner,
             stat_fn=act_stat,
             chflags_fn=act_chflags,
             chmod_fn=act_chmod,
             win_attrs_fn=win_attrs_fn,
         )
-        results.append({"path": tgt.rel_vault_posix, "action": "unsealed"})
+        results.append({"path": tgt.rel_vault_posix, "action": "unsealed", "hard": per_file_hard[tgt.path]})
 
     return {
         "ok": True,
@@ -1707,6 +1850,14 @@ def _create_unique_export_file(
     if primary_exc is not None:
         raise primary_exc
     if unlink_exc is not None:
+        if published_path is not None and published_path.exists():
+            try:
+                published_path.unlink()
+            except OSError as pub_ul_exc:
+                raise SealError(
+                    f"failed to remove staged temp export {tmp_path} ({unlink_exc}) and "
+                    f"cleanup of {published_path} failed ({pub_ul_exc})"
+                ) from unlink_exc
         raise SealError(f"failed to remove staged temp export {tmp_path}: {unlink_exc}") from unlink_exc
     assert published_path is not None
     return published_path
@@ -1935,8 +2086,6 @@ def unseal_and_transform(
                 unescaped_ln = unescape_entry_body(core_b.decode("utf-8"))
                 export_chunks.append(unescaped_ln.encode("utf-8") + ln_eol)
             export_bytes = b"".join(export_chunks)
-            if export_bytes and not export_bytes.endswith((b"\r\n", b"\n")):
-                export_bytes += entry_eol
         else:
             export_bytes = b""
 
@@ -1991,11 +2140,10 @@ def unseal_and_transform(
             "would_reseal_os": bool((cfg.configured and cfg.mode != "off") or orig_state != "unsealed"),
         }
 
-    # Acquire the exact same capture lock used by capture.writer.append_entries()
-    lock_target = (paths["memory"] / Path(mem_rel_posix)) if vault is None else resolved_target
+    # Acquire the exact same capture lock used by capture.writer.append_entries() using canonical realpath
     lock_dir = paths["cache"] / "locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_key = hashlib.sha256(str(lock_target).encode("utf-8")).hexdigest()[:16]
+    lock_key = hashlib.sha256(str(resolved_target).encode("utf-8")).hexdigest()[:16]
     capture_lock_path = lock_dir / f"capture-{lock_key}.lock"
 
     with file_lock(capture_lock_path):
@@ -2131,6 +2279,61 @@ def unseal_and_transform(
                 except BaseException as r_exc:
                     restore_exc = r_exc
 
+        if primary_exc is None and restore_exc is not None and source_replaced:
+            # Attempt full rollback (source + integrity) because required OS protection was not restored
+            rb_errors: list[str] = []
+            try:
+                try:
+                    unseal_paths(
+                        root,
+                        [resolved_target],
+                        reason=f"rollback: {clean_reason}",
+                        dry_run=False,
+                        vault=vault,
+                        platform_name=plat,
+                        runner=act_runner,
+                        stat_fn=act_stat,
+                        chflags_fn=act_chflags,
+                        chmod_fn=act_chmod,
+                        win_attrs_fn=win_attrs_fn,
+                        win_owner_fn=win_owner_fn,
+                        privileged_fn=privileged_fn,
+                    )
+                except BaseException:
+                    pass
+                _atomic_write_bytes(resolved_target, orig_bytes)
+            except BaseException as rb_exc:
+                rb_errors.append(f"source rollback failed: {rb_exc}")
+            if not rb_errors and reseal_report is not None:
+                try:
+                    rb_ig = IG.reseal_paths(
+                        root,
+                        [mem_rel_posix],
+                        f"rollback after OS re-seal failure ({action}): {clean_reason}",
+                        vault=vault,
+                    )
+                    if not isinstance(rb_ig, dict) or not rb_ig.get("ok"):
+                        raise SealIntegrityError("integrity rollback reseal_paths did not return ok=True")
+                except BaseException as ig_rb_exc:
+                    rb_errors.append(f"integrity rollback failed: {ig_rb_exc}")
+            if rb_errors:
+                recovery_note = (
+                    f"; preserved export copy for recovery at {created_export_path}"
+                    if created_export_path is not None
+                    else ""
+                )
+                raise SealError(
+                    f"OS re-seal failed ({restore_exc}); {'; '.join(rb_errors)}{recovery_note}"
+                ) from restore_exc
+            if created_export_path is not None and created_export_path.exists():
+                try:
+                    created_export_path.unlink()
+                except OSError as ul_exc:
+                    raise SealError(
+                        f"OS re-seal failed ({restore_exc}); source rolled back but export cleanup failed ({ul_exc})"
+                    ) from restore_exc
+            raise SealError(f"OS re-seal failed ({restore_exc}); source and integrity rolled back") from restore_exc
+
         if primary_exc is not None and restore_exc is not None:
             raise SealError(f"{primary_exc}; OS re-seal failed: {restore_exc}") from primary_exc
         if primary_exc is not None:
@@ -2260,7 +2463,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(rep, ensure_ascii=False, indent=2))
         else:
             print(json.dumps(rep, ensure_ascii=False))
-        return 0
+        return 0 if rep.get("ok", True) else 2
     except (SealError, ValueError, RuntimeError) as exc:
         if getattr(args, "json", False):
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))

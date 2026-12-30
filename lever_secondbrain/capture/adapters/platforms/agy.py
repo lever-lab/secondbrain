@@ -45,7 +45,7 @@ _TRAILING_RUNTIME_RE = re.compile(
     re.DOTALL,
 )
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
-_SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
+_SHA256_HEX_RE = re.compile(r"[0-9a-fA-F]{64}")
 DEFAULT_SETTLE_SECONDS = 180.0
 
 
@@ -373,7 +373,7 @@ class AgyAdapter:
             raw_legacy = cleaned.pop("last_user_content", None)
             existing_sha = cleaned.get("last_user_sha256")
             if _valid_sha256(existing_sha):
-                cleaned["last_user_sha256"] = existing_sha
+                cleaned["last_user_sha256"] = existing_sha.lower()
             else:
                 cleaned.pop("last_user_sha256", None)
                 if isinstance(raw_legacy, str) and raw_legacy:
@@ -410,7 +410,7 @@ class AgyAdapter:
         if start_offset > 0:
             raw_sha = meta.get("last_user_sha256")
             if _valid_sha256(raw_sha):
-                prev_user_sha = raw_sha
+                prev_user_sha = raw_sha.lower()
             else:
                 legacy_text = meta.get("last_user_content")
                 if isinstance(legacy_text, str) and legacy_text:

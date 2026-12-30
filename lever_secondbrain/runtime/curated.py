@@ -120,14 +120,15 @@ def _atomic_write_text(
     vault: Path | None,
     expected_stat: tuple[int, int, int, int] | None = None,
     expected_sha: str | None = None,
+    default_eol: str = "\n",
 ) -> None:
     _assert_writable_target_path(path, action=action, policy=policy, root=root, vault=vault)
     path.parent.mkdir(parents=True, exist_ok=True)
-    content = text if text.endswith("\n") else text + "\n"
+    content = text if text.endswith(("\n", "\r\n")) else text + default_eol
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
@@ -254,31 +255,38 @@ def _decode_strict_utf8(raw_bytes: bytes, source_label: Path | str) -> str:
         raise CuratedError(f"source file is not valid UTF-8: {source_label} ({exc})") from exc
 
 
+def _detect_eol(text: str) -> str:
+    idx = text.find("\n")
+    if idx > 0 and text[idx - 1] == "\r":
+        return "\r\n"
+    return "\n"
+
+
 def _strip_promote_markers(text: str) -> str:
-    """Remove structural `<!-- sb-promoted: ... -->` markers at document/frontmatter head only."""
-    lines = text.splitlines()
+    """Remove structural `<!-- sb-promoted: ... -->` markers line-preservingly."""
+    lines = text.splitlines(keepends=True)
     if not lines:
         return ""
-    if lines[0].strip() == "---":
+    if lines[0].rstrip("\r\n").strip() == "---":
         end_idx: int | None = None
         for idx in range(1, len(lines)):
-            if lines[idx].strip() == "---":
+            if lines[idx].rstrip("\r\n").strip() == "---":
                 end_idx = idx
                 break
         if end_idx is not None:
             i = end_idx + 1
-            if i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i]):
-                while i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i]):
+            if i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i].rstrip("\r\n")):
+                while i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i].rstrip("\r\n")):
                     i += 1
-                return "\n".join(lines[: end_idx + 1] + lines[i:])
+                return "".join(lines[: end_idx + 1] + lines[i:])
             return text
-    i = 0
-    if _PROMOTE_MARKER_LINE_RE.match(lines[0]):
-        while i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i]):
+    if _PROMOTE_MARKER_LINE_RE.match(lines[0].rstrip("\r\n")):
+        i = 0
+        while i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i].rstrip("\r\n")):
             i += 1
-        while i < len(lines) and not lines[i].strip():
+        if i < len(lines) and not lines[i].rstrip("\r\n"):
             i += 1
-        return "\n".join(lines[i:])
+        return "".join(lines[i:])
     return text
 
 
@@ -293,19 +301,23 @@ def _annotate_promoted_link(
     root: Path,
     vault: Path | None,
 ) -> None:
+    eol = _detect_eol(raw_text)
     cleaned = _strip_promote_markers(raw_text)
-    marker = f"<!-- sb-promoted: {coordinate} -->"
-    lines = cleaned.splitlines()
-    if lines and lines[0].strip() == "---":
+    marker_line = f"<!-- sb-promoted: {coordinate} -->{eol}"
+    lines = cleaned.splitlines(keepends=True)
+    if lines and lines[0].rstrip("\r\n").strip() == "---":
         end_idx: int | None = None
         for idx in range(1, len(lines)):
-            if lines[idx].strip() == "---":
+            if lines[idx].rstrip("\r\n").strip() == "---":
                 end_idx = idx
                 break
         if end_idx is not None:
-            head = "\n".join(lines[: end_idx + 1])
-            tail = "\n".join(lines[end_idx + 1 :])
-            updated = f"{head}\n{marker}\n" + (f"{tail}\n" if tail else "")
+            head_lines = list(lines[: end_idx + 1])
+            if not head_lines[-1].endswith(("\n", "\r\n")):
+                head_lines[-1] = head_lines[-1] + eol
+            head = "".join(head_lines)
+            tail = "".join(lines[end_idx + 1 :])
+            updated = f"{head}{marker_line}{tail}"
             _atomic_write_text(
                 src,
                 updated,
@@ -315,10 +327,10 @@ def _annotate_promoted_link(
                 vault=vault,
                 expected_stat=expected_stat,
                 expected_sha=expected_sha,
+                default_eol=eol,
             )
             return
-    body = cleaned.lstrip("\n")
-    updated = f"{marker}\n" + (f"\n{body}" if body else "")
+    updated = f"{marker_line}{eol}{cleaned}" if cleaned else marker_line
     _atomic_write_text(
         src,
         updated,
@@ -328,6 +340,7 @@ def _annotate_promoted_link(
         vault=vault,
         expected_stat=expected_stat,
         expected_sha=expected_sha,
+        default_eol=eol,
     )
 
 
@@ -385,8 +398,8 @@ def _archive_live_note_file(
     arch_dir = lndir / live_notes.ARCHIVED_DIRNAME
     if src.parent.resolve() == arch_dir.resolve():
         return src
-    post_stat, post_bytes, post_sha = _snapshot_source_bytes(src)
-    raw = _decode_strict_utf8(post_bytes, src)
+    auth_stat, auth_bytes, auth_sha = _snapshot_source_bytes(src)
+    raw = _decode_strict_utf8(auth_bytes, src)
     meta, body = live_notes.parse_live_note_text(raw)
     title = meta.get("title") or src.stem
     content = body.strip() or title.strip()
@@ -395,22 +408,27 @@ def _archive_live_note_file(
         raise CuratedError(
             f"conflict: live note {src} was modified concurrently during promotion; source preserved"
         )
-    if expected_coordinate and (meta.get("frozen_coord") or "").strip() not in {"", expected_coordinate}:
+    if expected_coordinate and (meta.get("frozen_coord") or "").strip() != expected_coordinate:
         raise CuratedError(
-            f"conflict: live note {src} frozen coordinate changed concurrently; source preserved"
+            f"conflict: live note {src} frozen coordinate mismatch ({meta.get('frozen_coord')!r} != {expected_coordinate!r}); source preserved"
+        )
+    pre_stat, pre_bytes, pre_sha = _snapshot_source_bytes(src)
+    if pre_stat != auth_stat or pre_sha != auth_sha or pre_bytes != auth_bytes:
+        raise CuratedError(
+            f"conflict: live note {src} changed before archive write; source preserved"
         )
     target = _write_exclusive_no_clobber(
         arch_dir,
         src.stem,
         src.suffix,
-        post_bytes,
+        auth_bytes,
         action="archive live note",
         policy=policy,
         root=root,
         vault=vault,
     )
     final_stat, final_bytes, final_sha = _snapshot_source_bytes(src)
-    if final_stat != post_stat or final_sha != post_sha or final_bytes != post_bytes:
+    if final_stat != auth_stat or final_sha != auth_sha or final_bytes != auth_bytes:
         try:
             target.unlink()
         except OSError:
@@ -433,8 +451,11 @@ def _verify_memory_entry_present(
     hits = reader._parse_file(mem_path, memory_root)
     for hit in hits:
         if hit.entry_id == entry_id:
-            if expected_content is not None and hit.content.strip() != expected_content.strip():
-                return False, "content_mismatch"
+            if expected_content is not None:
+                norm_hit = "\n".join(hit.content.splitlines()).strip()
+                norm_exp = "\n".join(expected_content.splitlines()).strip()
+                if norm_hit != norm_exp:
+                    return False, "content_mismatch"
             return True, "ok"
     return False, "missing_target"
 
@@ -830,18 +851,34 @@ def _build_curated_gitignore(
     return lines
 
 
+_GITIGNORE_BEGIN = "# BEGIN secondbrain-curated-gitignore"
+_GITIGNORE_END = "# END secondbrain-curated-gitignore"
+
+
 def _merge_gitignore(existing_text: str, required_lines: list[str]) -> str:
+    managed_block = "\n".join([_GITIGNORE_BEGIN, *required_lines, _GITIGNORE_END])
     if not existing_text.strip():
-        return "\n".join(required_lines) + "\n"
-    existing_set = {ln.strip() for ln in existing_text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")}
-    additions = [
-        ln for ln in required_lines
-        if ln.strip() and not ln.lstrip().startswith("#") and ln.strip() not in existing_set
-    ]
-    if not additions:
-        return existing_text if existing_text.endswith("\n") else existing_text + "\n"
-    base = existing_text.rstrip("\n")
-    return base + "\n\n# Added by curated.init_curated_git\n" + "\n".join(additions) + "\n"
+        return managed_block + "\n"
+
+    # Strip any previous managed block so the updated block always sits at the END
+    # of .gitignore (overriding any earlier user `!negation` rules).
+    preserved: list[str] = []
+    in_managed = False
+    for line in existing_text.splitlines():
+        stripped = line.strip()
+        if stripped == _GITIGNORE_BEGIN:
+            in_managed = True
+            continue
+        if stripped == _GITIGNORE_END:
+            in_managed = False
+            continue
+        if not in_managed:
+            preserved.append(line)
+
+    user_part = "\n".join(preserved).rstrip("\n")
+    if not user_part.strip():
+        return managed_block + "\n"
+    return user_part + "\n\n" + managed_block + "\n"
 
 
 def init_curated_git(

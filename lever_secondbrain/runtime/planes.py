@@ -75,6 +75,17 @@ def _is_under(path: Path, base: Path) -> bool:
         return False
 
 
+def _prefix_parts(prefix: str) -> tuple[str, ...]:
+    norm = _normalize_rel_posix(prefix).strip("/")
+    if not norm or norm == ".":
+        return ()
+    return tuple(p for p in Path(norm).parts if p and p != ".")
+
+
+def _path_parts(posix_raw: str) -> tuple[str, ...]:
+    return tuple(p for p in Path(posix_raw).parts if p and p != ".")
+
+
 def _rel_posix(
     path: Path,
     vault_dir: Path,
@@ -84,24 +95,35 @@ def _rel_posix(
     runtime_prefix: str = ".runtime",
     repo_rel_conflicts: frozenset[str] = frozenset(),
 ) -> str:
+    vpfx_list = tuple(p for p in (vault_prefix, vault_dir.name, "vault") if _prefix_parts(p))
+    rpfx_list = tuple(p for p in (".runtime", runtime_prefix) if _prefix_parts(p))
+
     if _is_under(path, vault_dir):
         vrel = path.relative_to(vault_dir).as_posix()
         if not vrel:
             return "."
-        first_seg = vrel.split("/", 1)[0]
-        vpfx_set = {p for p in (vault_prefix, vault_dir.name, "vault") if p}
-        rpfx_set = {p for p in (".runtime", runtime_prefix) if p}
-        has_conflict = any(
-            vrel == r or vrel.startswith(r + "/") or r.startswith(vrel + "/")
-            for r in repo_rel_conflicts
+        vrel_parts = _path_parts(vrel)
+        collides_reserved = (
+            any(_match_prefix(vrel, pfx) is not None for pfx in (*vpfx_list, *rpfx_list))
+            or (bool(vrel_parts) and vrel_parts[0] == "..")
         )
-        if first_seg in vpfx_set or first_seg in rpfx_set or first_seg == ".." or has_conflict:
+        has_repo_conflict = any(
+            vrel_parts[: min(len(vrel_parts), len(r_parts))] == r_parts[: min(len(vrel_parts), len(r_parts))]
+            for r in repo_rel_conflicts
+            for r_parts in (_prefix_parts(r),)
+            if r_parts
+        )
+        if collides_reserved or has_repo_conflict:
             prefix = vault_prefix or vault_dir.name or "vault"
             return f"{prefix}/{vrel}"
         return vrel
     if _is_under(path, repo_root):
         rel = path.relative_to(repo_root).as_posix()
-        return rel if rel else "."
+        if not rel:
+            return "."
+        if any(_match_prefix(rel, pfx) is not None for pfx in vpfx_list):
+            return path.as_posix()
+        return rel
     return path.as_posix()
 
 
@@ -113,13 +135,15 @@ def _normalize_rel_posix(raw: str) -> str:
 
 
 def _match_prefix(posix_raw: str, prefix: str) -> str | None:
-    if not prefix:
+    pfx_parts = _prefix_parts(prefix)
+    if not pfx_parts:
         return None
-    if posix_raw == prefix:
-        return ""
-    if posix_raw.startswith(prefix + "/"):
-        return posix_raw[len(prefix) + 1 :].lstrip("/")
-    return None
+    raw_parts = _path_parts(posix_raw)
+    if len(raw_parts) < len(pfx_parts):
+        return None
+    if raw_parts[: len(pfx_parts)] != pfx_parts:
+        return None
+    return "/".join(raw_parts[len(pfx_parts) :])
 
 
 def _resolve_override_candidate(
@@ -327,6 +351,22 @@ def resolve_planes(repo_root: Path | None = None, vault: Path | None = None) -> 
     downgraded_core_paths: set[Path] = set()
     explicit_specs: list[tuple[str, PlaneName, Path, Literal["dir", "file"], Literal["readonly", "append_grace", "none"], bool]] = []
 
+    def _check_core_downgrade(plane_name: PlaneName, target_path: Path, label: str) -> None:
+        if plane_name not in ("curated", "ephemeral"):
+            return
+        for core_dir in core_immutable_dirs:
+            if target_path == core_dir or _is_under(target_path, core_dir):
+                if not allow_downgrade:
+                    raise PlaneViolationError(
+                        f"cannot downgrade core immutable path {label!r} to {plane_name!r} "
+                        "(set [planes].allow_core_downgrade = true to override)"
+                    )
+                if target_path == core_dir:
+                    downgraded_core_paths.add(target_path)
+
+    for _prov, plane_name, target_path, _kind, _seal_mode, _derived in raw_specs:
+        _check_core_downgrade(plane_name, target_path, _rel_posix(target_path, resolved_vault, resolved_root, vault_prefix=vault_cfg_rel, runtime_prefix=runtime_cfg_rel))
+
     for plane, raw in custom_entries:
         candidate = _resolve_override_candidate(raw, root, vdir, vault_cfg_rel, runtime_cfg_rel)
         try:
@@ -339,16 +379,7 @@ def resolve_planes(repo_root: Path | None = None, vault: Path | None = None) -> 
                 f"plane override path {raw!r} escapes repository/vault root: {resolved_cand}"
             )
 
-        if plane in ("curated", "ephemeral"):
-            for core_dir in core_immutable_dirs:
-                if resolved_cand == core_dir or _is_under(resolved_cand, core_dir):
-                    if not allow_downgrade:
-                        raise PlaneViolationError(
-                            f"cannot downgrade core immutable path {raw!r} to {plane!r} "
-                            "(set [planes].allow_core_downgrade = true to override)"
-                        )
-                    if resolved_cand == core_dir:
-                        downgraded_core_paths.add(resolved_cand)
+        _check_core_downgrade(plane, resolved_cand, raw)
 
         kind: Literal["dir", "file"] = "file" if resolved_cand.is_file() else "dir"
         seal_mode: Literal["readonly", "append_grace", "none"] = (
@@ -574,9 +605,7 @@ def _parse_suppressed_lines(lines: list[str]) -> tuple[frozenset[str], frozenset
     return frozenset(entry_ids), frozenset(coordinates)
 
 
-def load_suppressed_entries(repo_root: Path | None = None) -> tuple[frozenset[str], frozenset[str]]:
-    """Load suppressed entry_ids and full coordinates from ``capture_suppressed_ids.txt``."""
-    path = _suppressed_file_path(repo_root)
+def _load_suppressed_entries_from_path(path: Path) -> tuple[frozenset[str], frozenset[str]]:
     if path.is_symlink() and not path.exists():
         raise PlaneError(f"broken symlink for suppression registry: {path}")
     try:
@@ -586,6 +615,11 @@ def load_suppressed_entries(repo_root: Path | None = None) -> tuple[frozenset[st
     except (OSError, UnicodeDecodeError) as exc:
         raise PlaneError(f"cannot read suppression registry {path}: {exc}") from exc
     return _parse_suppressed_lines(text.splitlines())
+
+
+def load_suppressed_entries(repo_root: Path | None = None) -> tuple[frozenset[str], frozenset[str]]:
+    """Load suppressed entry_ids and full coordinates from ``capture_suppressed_ids.txt``."""
+    return _load_suppressed_entries_from_path(_suppressed_file_path(repo_root))
 
 
 def suppressed_state_hash(
@@ -688,17 +722,17 @@ def suppress_entry(
     root = repo_root_of(repo_root)
     paths = load_paths(root)
     supp_path = paths["runtime"] / SUPPRESSED_IDS_FILENAME
-    lock_path = paths["cache"] / "locks" / "suppressed_ids.lock"
+    if supp_path.is_symlink():
+        raise PlaneViolationError(f"refusing symlink suppression registry: {supp_path}")
+
+    lock_path = supp_path.with_name(f".{supp_path.name}.lock")
     iso_ts = dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
     def _already_present(ids: frozenset[str], coords: frozenset[str]) -> bool:
         return (target_clean in coords) if "#" in target_clean else (target_clean in ids)
 
-    if supp_path.is_symlink():
-        raise PlaneViolationError(f"refusing symlink suppression registry: {supp_path}")
-
     if dry_run:
-        ids, coords = load_suppressed_entries(root)
+        ids, coords = _load_suppressed_entries_from_path(supp_path)
         already = _already_present(ids, coords)
         return {
             "status": "already_suppressed" if already else "dry_run",

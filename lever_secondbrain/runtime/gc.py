@@ -135,11 +135,20 @@ def _parse_iso_ts(raw: object) -> float | None:
 def _resolve_formal_backup_dir(root: Path) -> Path | None:
     """Read ``backup.local_dir`` directly from ``.runtime/backup.toml`` (never requires ``age``).
 
-    Fails closed (raises ``GCError``) when ``backup.toml`` exists and is malformed.
+    Fails closed (raises ``GCError``) when ``backup.toml`` exists (including dirs/symlinks/unreadable)
+    and is malformed. Only ``FileNotFoundError`` is treated as absent.
     """
     cfg_path = root / ".runtime" / "backup.toml"
-    if not cfg_path.is_file():
+    try:
+        st = os.lstat(cfg_path)
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise GCError(f"cannot stat backup.toml ({exc}); refusing GC backup operations") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise GCError("malformed backup.toml: symlinked backup.toml is forbidden")
+    if not stat.S_ISREG(st.st_mode):
+        raise GCError("malformed backup.toml: regular file expected")
     try:
         raw = load_toml_file(cfg_path)
     except (OSError, ValueError) as exc:
@@ -294,7 +303,12 @@ def _inspect_ephemeral_tree(
     ):
         return False, "overlaps_formal_backup_dir", {}
 
-    if target.is_file():
+    if stat.S_ISREG(root_st.st_mode):
+        try:
+            with target.open("rb") as fh:
+                fh.read(0)
+        except OSError as exc:
+            return False, f"unreadable:{exc}", {}
         return True, None, {
             "is_dir": False,
             "dev": int(root_st.st_dev),
@@ -304,7 +318,7 @@ def _inspect_ephemeral_tree(
             "bytes": int(root_st.st_size),
         }
 
-    if not target.is_dir():
+    if not stat.S_ISDIR(root_st.st_mode):
         return False, "unsupported_file_type", {}
 
     newest_ns = int(root_st.st_mtime_ns)
@@ -328,6 +342,8 @@ def _inspect_ephemeral_tree(
                 return False, f"nested_protected_or_non_ephemeral:{dp}", {}
             try:
                 dst = dp.lstat()
+                if not stat.S_ISDIR(dst.st_mode):
+                    return False, f"non_directory_dir_entry:{dp}", {}
                 if int(dst.st_mtime_ns) > newest_ns:
                     newest_ns = int(dst.st_mtime_ns)
             except OSError as exc:
@@ -340,6 +356,10 @@ def _inspect_ephemeral_tree(
                 return False, f"nested_protected_or_non_ephemeral:{fp}", {}
             try:
                 fst = fp.lstat()
+                if not stat.S_ISREG(fst.st_mode):
+                    return False, f"non_regular_file:{fp}", {}
+                with fp.open("rb") as fh:
+                    fh.read(0)
                 total_bytes += int(fst.st_size)
                 if int(fst.st_mtime_ns) > newest_ns:
                     newest_ns = int(fst.st_mtime_ns)
@@ -454,6 +474,20 @@ def _excess_log_generations(target: Path, keep: int) -> list[Path]:
     return out
 
 
+def _open_regular_lock_file(lock_path: Path, *, stop: Path | None) -> Any:
+    if _has_symlink_component(lock_path, stop):
+        raise GCError(f"refusing symlink log lock path: {lock_path}")
+    try:
+        st = os.lstat(lock_path)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise GCError(f"refusing non-regular log lock path: {lock_path}")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    return lock_path.open("a+", encoding="utf-8")
+
+
 def _reconcile_log_recovery_artifacts(
     target: Path,
     *,
@@ -464,24 +498,39 @@ def _reconcile_log_recovery_artifacts(
     """Reconcile any pre-existing ``.rotating`` / ``.bak`` recovery files under lock."""
     first = target.with_name(f"{target.name}.1")
     top_dst = target.with_name(f"{target.name}.{keep}")
+
+    def _restore_shifted_gap() -> None:
+        for idx in range(2, keep):
+            cur_slot = target.with_name(f"{target.name}.{idx}")
+            nxt_slot = target.with_name(f"{target.name}.{idx + 1}")
+            if not cur_slot.exists() and nxt_slot.exists():
+                os.replace(nxt_slot, cur_slot)
+        if not top_dst.exists() and keep_bak.exists():
+            os.replace(keep_bak, top_dst)
+        elif keep_bak.exists():
+            keep_bak.unlink()
+
     if stage.exists():
         if not first.exists():
             os.replace(stage, first)
             if keep_bak.exists():
                 keep_bak.unlink()
+        elif keep_bak.exists():
+            _restore_shifted_gap()
+            if not target.exists():
+                os.replace(stage, target)
+            else:
+                raise GCError(
+                    f"ambiguous pre-existing rotation artifact {stage} alongside {target} and {first}"
+                )
         elif not target.exists():
             os.replace(stage, target)
-            if keep_bak.exists() and not top_dst.exists():
-                os.replace(keep_bak, top_dst)
         else:
             raise GCError(
                 f"ambiguous pre-existing rotation artifact {stage} alongside {target} and {first}"
             )
     elif keep_bak.exists():
-        if not top_dst.exists():
-            os.replace(keep_bak, top_dst)
-        else:
-            keep_bak.unlink()
+        _restore_shifted_gap()
 
 
 def _rotate_log_file_unlocked(
@@ -615,8 +664,8 @@ def rotate_log_file(
             return False
 
     lock_path = log_lock_path(target)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fh = lock_path.open("a+", encoding="utf-8")
+    stop = _repo_stop_ancestor(lock_path, pol.repo_root) if pol is not None else None
+    fh = _open_regular_lock_file(lock_path, stop=stop)
     locked = False
     try:
         if blocking:
@@ -665,13 +714,13 @@ def append_log_with_rotation(
 
     pol: planes.PlanePolicy | None = None
     fb: Path | None = None
-    corrupt_config = False
+    corrupt_hardening = False
     try:
         pol, fb = _resolve_log_protection_context(target, repo_root=repo_root)
-    except (OSError, ValueError, GCError):
-        corrupt_config = True
+    except ValueError:
+        corrupt_hardening = True
 
-    if not corrupt_config:
+    if not corrupt_hardening:
         _assert_regular_log_participant(target, policy=pol, formal_backup_dir=fb)
     else:
         if repo_root is None:
@@ -679,8 +728,13 @@ def append_log_with_rotation(
                 f"refusing log operation without established ephemeral plane policy: {target}"
             )
         root_p = repo_root_of(Path(repo_root))
+        fb = _resolve_formal_backup_dir(root_p)
         if _has_symlink_component(target, _repo_stop_ancestor(target, root_p)):
             raise GCError(f"refusing to rotate symlink log path: {target}")
+        if fb is not None and _is_under_or_equal(target.resolve(strict=False), fb):
+            raise planes.PlaneViolationError(
+                f"refusing to rotate log path inside formal backup dir: {target}"
+            )
         if privacy.is_protected_path(target, root_p) or privacy.is_protected_path(target):
             raise planes.PlaneViolationError(f"refusing protected log path: {target}")
         logs_dir = load_paths(root_p)["logs"].resolve(strict=False)
@@ -700,25 +754,27 @@ def append_log_with_rotation(
             pass
 
     lock_path = log_lock_path(target)
+    stage = target.with_name(f".{target.name}.rotating")
+    keep_bak = target.with_name(f".{target.name}.{keep}.bak")
     try:
         cur_size = int(target.stat().st_size) if target.is_file() else 0
     except OSError:
         cur_size = 0
 
-    if not lock_path.exists() and cur_size < max_bytes:
+    if not lock_path.exists() and not stage.exists() and not keep_bak.exists() and cur_size < max_bytes:
         target.parent.mkdir(parents=True, exist_ok=True)
         _write_append_bytes(target, payload)
         return True
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fh = lock_path.open("a+", encoding="utf-8")
+    stop_lock = _repo_stop_ancestor(lock_path, pol.repo_root if pol is not None else repo_root_of(Path(repo_root)))
+    fh = _open_regular_lock_file(lock_path, stop=stop_lock)
     locked = False
     try:
         if try_lock_exclusive(fh):
             locked = True
-            if not corrupt_config:
+            if not corrupt_hardening:
                 _assert_regular_log_participant(target, policy=pol, formal_backup_dir=fb)
-            if not corrupt_config and target.is_file():
+            if not corrupt_hardening and (target.is_file() or stage.exists() or keep_bak.exists()):
                 try:
                     _rotate_log_file_unlocked(
                         target,
@@ -740,7 +796,7 @@ def append_log_with_rotation(
         fh.close()
 
     # Non-blocking fallback if rotation lock is currently busy: re-verify target before writing.
-    if not corrupt_config:
+    if not corrupt_hardening:
         _assert_regular_log_participant(target, policy=pol, formal_backup_dir=fb)
     _write_append_bytes(target, payload)
     return True
@@ -1184,12 +1240,15 @@ def collect_gc_status(
     if _is_protected_target(cpath, policy=policy, formal_backup_dir=formal_backup_dir):
         compactable_entries = 0
     else:
-        cursor_report = capture_cursor.compact_cursor(
-            root,
-            dry_run=True,
-            max_field_bytes=cfg.cursor_meta_max_bytes,
-        )
-        compactable_entries = int(cursor_report.get("compacted_entries") or 0)
+        try:
+            cursor_report = capture_cursor.compact_cursor(
+                root,
+                dry_run=True,
+                max_field_bytes=cfg.cursor_meta_max_bytes,
+            )
+            compactable_entries = int(cursor_report.get("compacted_entries") or 0)
+        except ValueError:
+            compactable_entries = 0
 
     return {
         "runtime_bytes": int(runtime_bytes),
@@ -1334,14 +1393,33 @@ def run_gc(
 
     oversized_logs = _scan_oversized_logs(root, cfg, policy, formal_backup_dir)
     temp_items = _scan_temp_items(root, cfg, policy, formal_backup_dir, now_ts=now_ts)
-    stale_tmp_subdirs = (
-        _collect_stale_tmp_subdirs(root, cfg, policy, formal_backup_dir, now_ts=now_ts)
-        if apply
-        else []
-    )
     eligible_backups, skipped_backups = _scan_temp_backups(
         root, cfg, policy, formal_backup_dir, now_ts=now_ts
     )
+    will_delete_paths = {
+        (root / item["path"]).resolve(strict=False)
+        for item in (*temp_items, *eligible_backups)
+    }
+    raw_stale_subdirs = _collect_stale_tmp_subdirs(
+        root, cfg, policy, formal_backup_dir, now_ts=now_ts
+    )
+    stale_tmp_subdirs: list[dict[str, Any]] = []
+    prunable_dir_set: set[Path] = set()
+    for sd in raw_stale_subdirs:
+        dp: Path = sd["path"]
+        try:
+            children = list(dp.iterdir())
+        except OSError:
+            continue
+        all_gone = True
+        for ch in children:
+            ch_res = ch.resolve(strict=False)
+            if ch_res not in will_delete_paths and ch_res not in prunable_dir_set:
+                all_gone = False
+                break
+        if all_gone:
+            stale_tmp_subdirs.append(sd)
+            prunable_dir_set.add(dp.resolve(strict=False))
 
     cpath = capture_cursor.default_cursor_path(root)
     cursor_protected = _is_protected_target(cpath, policy=policy, formal_backup_dir=formal_backup_dir)
@@ -1372,6 +1450,7 @@ def run_gc(
 
     rotated_logs: list[dict[str, Any]] = []
     pruned_temp_items: list[dict[str, Any]] = []
+    pruned_tmp_subdirs: list[str] = []
     pruned_temp_backups: list[dict[str, Any]] = []
     reclaimed_bytes = int(cursor_report.get("saved_bytes") or 0)
 
@@ -1430,6 +1509,9 @@ def run_gc(
             _prune_empty_tmp_subdirs(
                 stale_tmp_subdirs, policy=policy, formal_backup_dir=formal_backup_dir
             )
+            for sd in stale_tmp_subdirs:
+                if not sd["path"].exists():
+                    pruned_tmp_subdirs.append(_rel_to_root(sd["path"], root))
 
             backup_cutoff = now_ts - float(cfg.temp_backup_ttl_days) * 86400.0
             for item in eligible_backups:
@@ -1472,6 +1554,8 @@ def run_gc(
         "rotated_logs": rotated_logs if apply else [],
         "temp_items": temp_items,
         "pruned_temp_items": pruned_temp_items if apply else [],
+        "stale_tmp_subdirs": [_rel_to_root(item["path"], root) for item in stale_tmp_subdirs],
+        "pruned_tmp_subdirs": pruned_tmp_subdirs if apply else [],
         "temp_backups": eligible_backups,
         "pruned_temp_backups": pruned_temp_backups if apply else [],
         "skipped_temp_backups": skipped_backups,
@@ -1538,7 +1622,9 @@ def run_rotate_logs(
                     "bytes": size,
                     "max_bytes": eff_max,
                 })
-        if apply and oversized:
+        stage = cand.with_name(f".{cand.name}.rotating")
+        keep_bak = cand.with_name(f".{cand.name}.{eff_keep}.bak")
+        if apply and (oversized or stage.exists() or keep_bak.exists()):
             try:
                 if rotate_log_file(
                     cand,
@@ -1552,12 +1638,15 @@ def run_rotate_logs(
                 ):
                     rotated.extend(oversized)
             except (OSError, GCError, ValueError, planes.PlaneViolationError) as exc:
-                errors.append(f"rotate {oversized[0]['path']}: {exc}")
+                label = oversized[0]["path"] if oversized else _rel_to_root(cand, root)
+                errors.append(f"rotate {label}: {exc}")
     else:
         oversized = _scan_oversized_logs(root, eff_cfg, policy, formal_backup_dir)
         if apply:
             logs_dir = load_paths(root)["logs"]
+            seen_names: set[str] = set()
             for item in oversized:
+                seen_names.add(item["name"])
                 cand = logs_dir / item["name"]
                 try:
                     planes.assert_not_immutable(cand, action="gc rotate log", policy=policy)
@@ -1574,6 +1663,28 @@ def run_rotate_logs(
                         rotated.append(item)
                 except (OSError, GCError, ValueError, planes.PlaneViolationError) as exc:
                     errors.append(f"rotate {item['path']}: {exc}")
+            if logs_dir.is_dir():
+                for name in TARGET_LOG_NAMES:
+                    if name in seen_names:
+                        continue
+                    cand = logs_dir / name
+                    stage = cand.with_name(f".{cand.name}.rotating")
+                    keep_bak = cand.with_name(f".{cand.name}.{eff_keep}.bak")
+                    if stage.exists() or keep_bak.exists():
+                        try:
+                            planes.assert_not_immutable(cand, action="gc rotate log", policy=policy)
+                            rotate_log_file(
+                                cand,
+                                max_bytes=eff_max,
+                                keep=eff_keep,
+                                repo_root=root,
+                                vault=vault,
+                                policy=policy,
+                                formal_backup_dir=formal_backup_dir,
+                                blocking=True,
+                            )
+                        except (OSError, GCError, ValueError, planes.PlaneViolationError) as exc:
+                            errors.append(f"rotate {_rel_to_root(cand, root)}: {exc}")
 
     return {
         "status": "error" if errors else ("applied" if apply else "dry_run"),

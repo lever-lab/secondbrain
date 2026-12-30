@@ -712,7 +712,7 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
                     "size": ident["size"],
                     "last_run_at": "2026-12-30T10:00:00+00:00",
                     "meta": {
-                        "last_user_sha256": "DEAD" * 16,  # uppercase invalid
+                        "last_user_sha256": "ZZZZ" * 16,  # non-hex invalid
                         "last_user_content": prompt,
                     },
                 }
@@ -1090,6 +1090,173 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
             GC.append_log_with_rotation(loop_log, b"nope\n", repo_root=self.root)
         with self.assertRaises(GC.GCError):
             GC.rotate_log_file(loop_log, max_bytes=64, keep=3, repo_root=self.root)
+
+    def test_v1_literal_migration_uppercase_sha_and_incompressible_limit(self) -> None:
+        import base64
+        import zlib
+
+        src = self.base / "v1_mig.jsonl"
+        src.write_text('{"k": 1}\n', encoding="utf-8")
+        ident = C.file_identity(src)
+        fake_b64 = base64.b64encode(zlib.compress(b'{"hijacked": 1}')).decode("ascii")
+        v1_lit_a = {C.LITERAL_ESCAPE_KEY: "v1-literal"}
+        v1_lit_b = {C.ZLIB_ENVELOPE_KEY: fake_b64}
+        prompt = "uppercase sha prompt"
+        upper_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest().upper()
+
+        # Legacy v1 cursor (no encoding_version) containing literal reserved keys and uppercase SHA-256.
+        v1_cursor = {
+            "version": 1,
+            "files": {
+                C.cursor_key("agy", src): {
+                    "mtime_ns": ident["mtime_ns"],
+                    "size": ident["size"],
+                    "last_run_at": "2026-12-30T10:00:00+00:00",
+                    "inode": ident["inode"],
+                    "head_sha256": ident["head_sha256"],
+                    "byte_offset": ident["size"],
+                    "meta": {
+                        "last_user_sha256": upper_sha,
+                        "lit_a": v1_lit_a,
+                        "lit_b": v1_lit_b,
+                    },
+                }
+            },
+        }
+        cpath = C.default_cursor_path(self.root)
+        cpath.write_text(json.dumps(v1_cursor, indent=2), encoding="utf-8")
+
+        # load_cursor on v1 must NOT unwrap/decode reserved keys and must normalize uppercase sha to lower.
+        loaded_v1 = C.load_cursor(self.root)
+        m_v1 = loaded_v1["files"][C.cursor_key("agy", src)]["meta"]
+        self.assertEqual(m_v1["last_user_sha256"], upper_sha.lower())
+        self.assertEqual(m_v1["lit_a"], v1_lit_a)
+        self.assertEqual(m_v1["lit_b"], v1_lit_b)
+
+        # compact_cursor upgrades v1 -> encoding_version=2 losslessly.
+        cmp_rep = C.compact_cursor(self.root, dry_run=False)
+        self.assertTrue(cmp_rep["changed"])
+        on_disk_v2 = json.loads(cpath.read_text(encoding="utf-8"))
+        self.assertEqual(on_disk_v2["encoding_version"], 2)
+        loaded_v2 = C.load_cursor(self.root)
+        m_v2 = loaded_v2["files"][C.cursor_key("agy", src)]["meta"]
+        self.assertEqual(m_v2["lit_a"], v1_lit_a)
+        self.assertEqual(m_v2["lit_b"], v1_lit_b)
+        self.assertEqual(C.compact_cursor(self.root, dry_run=True)["compacted_entries"], 0)
+
+        # AGY adapter accepts uppercase 64-hex last_user_sha256 and normalizes to lowercase.
+        transcript = self.base / "agy_brain" / "sess-upper" / ".system_generated" / "logs" / "transcript_full.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.write_text(
+            json.dumps({
+                "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                "status": "DONE", "created_at": "2026-12-30T10:00:00Z",
+                "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>",
+            }) + "\n",
+            encoding="utf-8",
+        )
+        off = transcript.stat().st_size
+        with transcript.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                "status": "DONE", "created_at": "2026-12-30T10:01:00Z",
+                "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>",
+            }) + "\n")
+        res_u, _, meta_u = AgyAdapter().parse_file_incremental(
+            transcript,
+            start_offset=off,
+            prev_meta={"lineno": 2, "has_user_input": True, "last_user_sha256": upper_sha},
+        )
+        self.assertEqual(res_u.entries, [])
+        self.assertEqual(meta_u["last_user_sha256"], upper_sha.lower())
+
+        # Incompressible undersized limit raises explicit ValueError (no silent changed=False).
+        high_entropy = "".join(chr(65 + (i * 7 + (i // 3)) % 26) for i in range(180))
+        with self.assertRaises(ValueError):
+            C.mark_done(C.empty_cursor(), "agy", src, (1, 1), meta={"he": high_entropy}, max_field_bytes=32)
+        st_bad = C.empty_cursor()
+        C.mark_done(st_bad, "agy", src, (1, 1), meta={"he": high_entropy})
+        with self.assertRaises(ValueError):
+            C.save_cursor(st_bad, self.root, max_field_bytes=32)
+        C.save_cursor(st_bad, self.root)
+        with self.assertRaises(ValueError):
+            C.compact_cursor(self.root, dry_run=True, max_field_bytes=32)
+
+    def test_gc_backup_toml_dir_corrupt_append_recovery_and_empty_subdir_parity(self) -> None:
+        now_ts = time.time()
+        # 1. Directory backup.toml fails closed in _resolve_formal_backup_dir and append_log_with_rotation.
+        backup_toml = self.root / ".runtime" / "backup.toml"
+        backup_toml.mkdir()
+        with self.assertRaises(GC.GCError):
+            GC.run_gc(self.root, apply=False, now=now_ts)
+        with self.assertRaises(GC.GCError):
+            GC.append_log_with_rotation(self.root / ".runtime" / "logs" / "jobs.log", b"x\n", repo_root=self.root)
+        backup_toml.rmdir()
+
+        # Malformed backup.toml also fails closed in append_log_with_rotation.
+        backup_toml.write_text("= invalid [\n", encoding="utf-8")
+        with self.assertRaises(GC.GCError):
+            GC.append_log_with_rotation(self.root / ".runtime" / "logs" / "jobs.log", b"x\n", repo_root=self.root)
+        backup_toml.unlink()
+
+        # 2. Interrupted shifted generation sequence (.bak + .3 + missing .2 + .rotating) recovers cleanly.
+        logs_dir = self.root / ".runtime" / "logs"
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[gc]\nlog_max_bytes = 500\nlog_rotations = 3\ntemp_ttl_days = 7\n",
+            encoding="utf-8",
+        )
+        rlog = logs_dir / "shift_rec.log"
+        rstage = logs_dir / ".shift_rec.log.rotating"
+        rbak = logs_dir / ".shift_rec.log.3.bak"
+        rgen1 = logs_dir / "shift_rec.log.1"
+        rgen3 = logs_dir / "shift_rec.log.3"
+        rstage.write_text("active-was-rotating\n", encoding="utf-8")
+        rgen1.write_text("old-gen1\n", encoding="utf-8")
+        rgen3.write_text("old-gen2-shifted-to-3\n", encoding="utf-8")
+        rbak.write_text("old-gen3-in-bak\n", encoding="utf-8")
+
+        # Active log is absent, yet run_rotate_logs --file --apply reconciles .bak/.3/.rotating!
+        rot_rep = GC.run_rotate_logs(self.root, file=rlog, max_bytes=500, keep=3, apply=True)
+        self.assertTrue(rot_rep["ok"], rot_rep)
+        self.assertFalse(rstage.exists())
+        self.assertFalse(rbak.exists())
+        self.assertEqual(rlog.read_text(encoding="utf-8"), "active-was-rotating\n")
+        self.assertEqual(rgen1.read_text(encoding="utf-8"), "old-gen1\n")
+        self.assertEqual((logs_dir / "shift_rec.log.2").read_text(encoding="utf-8"), "old-gen2-shifted-to-3\n")
+        self.assertEqual(rgen3.read_text(encoding="utf-8"), "old-gen3-in-bak\n")
+
+        # 3. Nested FIFO in _inspect_ephemeral_tree is rejected on POSIX.
+        if os.name != "nt" and hasattr(os, "mkfifo"):
+            fifo_dir = self.root / ".runtime" / "tmp-fifo-test"
+            fifo_dir.mkdir(parents=True, exist_ok=True)
+            fifo_path = fifo_dir / "pipe"
+            os.mkfifo(fifo_path)
+            ok, reason, _ = GC._inspect_ephemeral_tree(
+                fifo_dir, policy=P.resolve_planes(self.root), formal_backup_dir=None
+            )
+            self.assertFalse(ok)
+            self.assertIn("non_regular_file", reason or "")
+
+        # 4. Dry-run and apply parity on stale empty tmp subdirs.
+        sub_will_empty = self.root / ".runtime" / "tmp" / "sub_empty_after"
+        sub_kept = self.root / ".runtime" / "tmp" / "sub_kept"
+        sub_will_empty.mkdir(parents=True, exist_ok=True)
+        sub_kept.mkdir(parents=True, exist_ok=True)
+        old_f = sub_will_empty / "old.txt"
+        fresh_f = sub_kept / "fresh.txt"
+        old_f.write_text("old\n", encoding="utf-8")
+        fresh_f.write_text("fresh\n", encoding="utf-8")
+        _set_age_days(old_f, 10, now_ts)
+        _set_age_days(sub_will_empty, 10, now_ts)
+        _set_age_days(sub_kept, 10, now_ts)
+        _set_age_days(fresh_f, 1, now_ts)
+
+        dry_gc = GC.run_gc(self.root, apply=False, now=now_ts)
+        apply_gc = GC.run_gc(self.root, apply=True, now=now_ts)
+        self.assertEqual(dry_gc["stale_tmp_subdirs"], [".runtime/tmp/sub_empty_after"])
+        self.assertEqual(apply_gc["pruned_tmp_subdirs"], dry_gc["stale_tmp_subdirs"])
+        self.assertFalse(sub_will_empty.exists())
+        self.assertTrue(sub_kept.is_dir())
 
 
 if __name__ == "__main__":

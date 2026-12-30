@@ -783,6 +783,9 @@ def _assert_writable_view_path(
     _inspect_view_target(path, policy=policy)
 
 
+_STAT_UNKNOWN = object()
+
+
 def _stat_tuple(path: Path) -> tuple[int, int, int, int] | None:
     try:
         st = path.lstat()
@@ -870,6 +873,7 @@ def _commit_view_target(
     expected_snap: dict | None,
     *,
     policy: PlanePolicy,
+    committed: list[tuple[Path, dict | None, object]] | None = None,
 ) -> tuple[int, int, int, int] | None:
     if path.is_symlink():
         raise ViewsError(f"refusing to write view to symlink: {path}")
@@ -882,7 +886,14 @@ def _commit_view_target(
         if path.exists() or path.is_symlink():
             raise ViewsError(f"conflict: target file was created concurrently: {path}")
         _create_new_exclusive(path, payload)
-        return _stat_tuple(path)
+        commit_idx: int | None = None
+        if committed is not None:
+            commit_idx = len(committed)
+            committed.append((path, expected_snap, _STAT_UNKNOWN))
+        post_stat = _stat_tuple(path)
+        if committed is not None and commit_idx is not None:
+            committed[commit_idx] = (path, expected_snap, post_stat)
+        return post_stat
 
     try:
         st = path.lstat()
@@ -906,23 +917,38 @@ def _commit_view_target(
         ):
             raise ViewsError(f"conflict: curated target lost derived marker before commit: {path}")
     _replace_existing_atomic(path, payload)
-    return _stat_tuple(path)
+    commit_idx = None
+    if committed is not None:
+        commit_idx = len(committed)
+        committed.append((path, expected_snap, _STAT_UNKNOWN))
+    post_stat = _stat_tuple(path)
+    if committed is not None and commit_idx is not None:
+        committed[commit_idx] = (path, expected_snap, post_stat)
+    return post_stat
 
 
-def _rollback_view_targets(committed: list[tuple[Path, dict | None, tuple[int, int, int, int] | None]]) -> None:
+def _rollback_view_targets(committed: list[tuple[Path, dict | None, object]]) -> None:
     errors: list[str] = []
     for path, pre_snap, post_stat in reversed(committed):
         try:
             cur_stat = _stat_tuple(path)
         except (OSError, ViewsError) as exc:
-            errors.append(f"rollback stat failed for {path}: {exc}")
+            errors.append(f"rollback unverifiable (stat failed) for {path}: {exc}")
             continue
-        if post_stat is not None and cur_stat != post_stat:
-            errors.append(f"rollback conflict: {path} was modified or removed concurrently")
+        if post_stat is _STAT_UNKNOWN:
+            # Post-write stat was indeterminate, but rollback stat succeeded and verified non-symlink.
+            pass
+        elif cur_stat is None:
+            if post_stat is not None:
+                errors.append(f"rollback conflict: {path} disappeared concurrently")
+                continue
+        elif cur_stat != post_stat:
+            errors.append(f"rollback conflict: {path} was modified concurrently")
             continue
+
         try:
             if pre_snap is None:
-                if path.exists() and not path.is_symlink():
+                if cur_stat is not None:
                     path.unlink()
             else:
                 _replace_existing_atomic(path, pre_snap["bytes"])
@@ -1069,17 +1095,18 @@ def build_views(
             (hpath, _inspect_view_target(hpath, policy=policy), hot_text),
         ]
         t_snap = _inspect_view_target(tpath, policy=policy)
-        committed: list[tuple[Path, dict | None, tuple[int, int, int, int] | None]] = []
+        committed: list[tuple[Path, dict | None, object]] = []
+        timeline_started = False
         try:
             for target_p, snap, content_str in pre_snaps:
-                post_stat = _commit_view_target(target_p, content_str, snap, policy=policy)
-                committed.append((target_p, snap, post_stat))
+                _commit_view_target(target_p, content_str, snap, policy=policy, committed=committed)
             # Re-verify timeline target right before upsert_day_events in case another writer touched it.
             t_cur = _inspect_view_target(tpath, policy=policy)
             if (t_snap is None and t_cur is not None) or (
                 t_snap is not None and (t_cur is None or t_cur["stat"] != t_snap["stat"])
             ):
                 raise ViewsError(f"conflict: timeline target changed concurrently before commit: {tpath}")
+            timeline_started = True
             tl_result = upsert_day_events(
                 date,
                 data.get("timeline_events", []),
@@ -1090,15 +1117,18 @@ def build_views(
                 refresh_week_metrics=True,
             )
             if tl_result.get("file_updated"):
-                committed.append((tpath, t_snap, _stat_tuple(tpath)))
+                tl_idx = len(committed)
+                committed.append((tpath, t_snap, _STAT_UNKNOWN))
+                committed[tl_idx] = (tpath, t_snap, _stat_tuple(tpath))
         except BaseException as exc:
-            t_pre_stat = t_snap["stat"] if t_snap is not None else None
-            try:
-                t_err_stat = _stat_tuple(tpath)
-            except (OSError, ViewsError):
-                t_err_stat = None
-            if not any(p == tpath for p, _, _ in committed) and t_err_stat != t_pre_stat:
-                committed.append((tpath, t_snap, t_err_stat))
+            if timeline_started and not any(p == tpath for p, _, _ in committed):
+                t_pre_stat = t_snap["stat"] if t_snap is not None else None
+                try:
+                    t_err_stat = _stat_tuple(tpath)
+                except (OSError, ViewsError):
+                    t_err_stat = _STAT_UNKNOWN
+                if t_err_stat is _STAT_UNKNOWN or t_err_stat != t_pre_stat:
+                    committed.append((tpath, t_snap, t_err_stat))
             try:
                 _rollback_view_targets(committed)
             except ViewsError as rb_exc:

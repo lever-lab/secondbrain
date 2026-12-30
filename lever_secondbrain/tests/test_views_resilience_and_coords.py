@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -618,6 +620,78 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
         self.assertIn("rollback failed", str(ctx_rb_io.exception))
         self.assertIn("disk read-only", str(ctx_rb_io.exception))
 
+        # Restore baseline derived files after intentional rollback-failure test
+        dpath.write_text("<!-- sb-views-1 derived: base -->\n# Base Daily\n", encoding="utf-8")
+        ipath.write_text("<!-- sb-views-1 derived: base -->\n# Base Index\n", encoding="utf-8")
+        hpath.write_text("<!-- sb-views-1 derived: base -->\n# Base Hot\n", encoding="utf-8")
+
+        # 4. Pre-upsert timeline conflict rolls back daily/index/hot WITHOUT touching concurrent timeline
+        orig_inspect_tl = VB._inspect_view_target
+        tl_inspect_calls = {"count": 0}
+
+        def race_timeline_before_upsert(path: Path, *, policy: RP.PlanePolicy):
+            snap = orig_inspect_tl(path, policy=policy)
+            if path == tpath:
+                tl_inspect_calls["count"] += 1
+                if tl_inspect_calls["count"] == 3:
+                    tpath.write_text("<!-- sb-timeline-1 derived -->\n# Concurrent timeline write\n", encoding="utf-8")
+                    return orig_inspect_tl(path, policy=policy)
+            return snap
+
+        with mock.patch.object(VB, "_inspect_view_target", side_effect=race_timeline_before_upsert):
+            with self.assertRaises(VB.ViewsError) as ctx_pre_tl:
+                VB.build_views("2026-12-25", repo_root=self.root, llm=ok_llm)
+        self.assertIn("timeline target changed concurrently", str(ctx_pre_tl.exception))
+        self.assertIn("# Base Daily", dpath.read_text(encoding="utf-8"))
+        self.assertIn("# Base Index", ipath.read_text(encoding="utf-8"))
+        self.assertIn("# Base Hot", hpath.read_text(encoding="utf-8"))
+        self.assertEqual(tpath.read_text(encoding="utf-8"), "<!-- sb-timeline-1 derived -->\n# Concurrent timeline write\n")
+
+        # 5. Post-write _stat_tuple failure inside _commit_view_target still rolls back the written file
+        orig_stat_tuple = VB._stat_tuple
+        stat_calls = {"count": 0}
+
+        def fail_first_post_write_stat(path: Path):
+            if path == dpath:
+                stat_calls["count"] += 1
+                if stat_calls["count"] == 1:
+                    raise OSError("transient lstat failure after commit")
+            return orig_stat_tuple(path)
+
+        with mock.patch.object(VB, "_stat_tuple", side_effect=fail_first_post_write_stat):
+            with self.assertRaises(OSError):
+                VB.build_views("2026-12-25", repo_root=self.root, llm=ok_llm)
+        self.assertIn("# Base Daily", dpath.read_text(encoding="utf-8"))
+
+        # 6. Unverifiable rollback refusal when _stat_tuple fails during rollback (does not overwrite)
+        committed_snap = VB._inspect_view_target(hpath, policy=RP.resolve_planes(self.root))
+        hpath.write_text("# Indeterminate external state\n", encoding="utf-8")
+        post_stat_h = orig_stat_tuple(hpath)
+        with mock.patch.object(VB, "_stat_tuple", side_effect=PermissionError("unreadable stat")):
+            with self.assertRaises(VB.ViewsError) as ctx_unverifiable:
+                VB._rollback_view_targets([(hpath, committed_snap, post_stat_h)])
+        self.assertIn("unverifiable", str(ctx_unverifiable.exception))
+        self.assertEqual(hpath.read_text(encoding="utf-8"), "# Indeterminate external state\n")
+        hpath.write_text("<!-- sb-views-1 derived: base -->\n# Base Hot\n", encoding="utf-8")
+
+        # 7. _create_new_exclusive hardlink fallback (EXDEV) unlinks partial file on fsync error
+        exdev_target = vdir / "daily" / "2026-12-27.md"
+        orig_fsync = os.fsync
+        fsync_calls = {"count": 0}
+
+        def fail_fallback_fsync(fd: int) -> None:
+            fsync_calls["count"] += 1
+            if fsync_calls["count"] == 2:
+                raise OSError(errno.EIO, "fsync boom")
+            return orig_fsync(fd)
+
+        with mock.patch("os.link", side_effect=OSError(errno.EXDEV, "cross-device")), mock.patch(
+            "os.fsync", side_effect=fail_fallback_fsync
+        ):
+            with self.assertRaises(OSError):
+                VB._create_new_exclusive(exdev_target, b"partial-content")
+        self.assertFalse(exdev_target.exists())
+
     def test_promote_to_immutable_keep_link_archive_and_guards(self) -> None:
         kdir = self.root / "vault" / "02-spaces" / "knowledge"
 
@@ -861,6 +935,30 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
         self.assertIn("<!-- sb-promoted: literal/fm.md#keep-me -->", fm_bytes_2.decode("utf-8"))
         self.assertEqual(fm_bytes_2.decode("utf-8").count("<!-- sb-promoted:"), 2)
 
+        # Trailing double-newline (A\n\n) and CRLF endings remain 100% byte-identical across double link
+        f_dbl_nl = kdir / "double-nl.md"
+        f_dbl_nl.write_bytes(b"Alpha line\n\n")
+        rd1 = RC.promote_to_immutable(self.root, f_dbl_nl, post_action="link")
+        dbl_nl_bytes_1 = f_dbl_nl.read_bytes()
+        rd2 = RC.promote_to_immutable(self.root, f_dbl_nl, post_action="link")
+        dbl_nl_bytes_2 = f_dbl_nl.read_bytes()
+        self.assertEqual(rd1["status"], "promoted")
+        self.assertEqual(rd2["status"], "already_promoted")
+        self.assertEqual(dbl_nl_bytes_1, dbl_nl_bytes_2)
+        self.assertTrue(dbl_nl_bytes_2.endswith(b"Alpha line\n\n"))
+
+        f_crlf = kdir / "crlf-note.md"
+        f_crlf.write_bytes(b"---\r\ntitle: CRLF\r\n---\r\n\r\nCRLF body line\r\n\r\n")
+        rc1 = RC.promote_to_immutable(self.root, f_crlf, post_action="link")
+        crlf_bytes_1 = f_crlf.read_bytes()
+        rc2 = RC.promote_to_immutable(self.root, f_crlf, post_action="link")
+        crlf_bytes_2 = f_crlf.read_bytes()
+        self.assertEqual(rc1["status"], "promoted")
+        self.assertEqual(rc2["status"], "already_promoted")
+        self.assertEqual(crlf_bytes_1, crlf_bytes_2)
+        self.assertNotIn(b"\n\n", crlf_bytes_2.replace(b"\r\n", b""))
+        self.assertTrue(crlf_bytes_2.endswith(b"CRLF body line\r\n\r\n"))
+
         # 3. Archive preserves exact bytes (no trailing newline added) & never clobbers existing archive
         arch_dir = kdir / "_archived"
         arch_dir.mkdir(parents=True, exist_ok=True)
@@ -1011,6 +1109,22 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, f"expected git to ignore custom plane path {ignored_rel}")
+
+        # Earlier user negation (!keep.pdf) must NOT override managed exclusions at the end of .gitignore
+        gi_path = sdir / ".gitignore"
+        existing_gi = gi_path.read_text(encoding="utf-8")
+        gi_path.write_text("!keep.pdf\n\n" + existing_gi, encoding="utf-8")
+        RC.init_curated_git(self.root)
+        updated_gi = gi_path.read_text(encoding="utf-8")
+        self.assertEqual(updated_gi.count(RC._GITIGNORE_BEGIN), 1)
+        self.assertEqual(updated_gi.count(RC._GITIGNORE_END), 1)
+        self.assertLess(updated_gi.index("!keep.pdf"), updated_gi.index(RC._GITIGNORE_BEGIN))
+        proc_pdf = subprocess.run(
+            ["git", "-C", str(sdir), "check-ignore", "-q", "assets/keep.pdf"],
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc_pdf.returncode, 0, "managed block at end must override earlier !keep.pdf negation")
 
 
 if __name__ == "__main__":

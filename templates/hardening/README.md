@@ -43,8 +43,11 @@ These templates configure progressive OS-level immutability on SecondBrain's `im
 
 ### Windows (Task Scheduler & `icacls`, Administrator)
 - Files: `windows/register_seal_task.ps1`, `windows/seal_hard.ps1`
-- Stage `seal_hard.ps1` and `lever_secondbrain\` into `%ProgramFiles%\SecondBrainSeal\` (Administrator/SYSTEM-owned, read-only to standard users), then register from an elevated PowerShell prompt:
+- Stage `seal_hard.ps1`, `register_seal_task.ps1`, and `lever_secondbrain\` into `%ProgramFiles%\SecondBrainSeal\` (Administrator/SYSTEM-owned, read-only to standard users), then register from an elevated PowerShell prompt:
   ```powershell
+  New-Item -ItemType Directory -Force -Path "$env:ProgramFiles\SecondBrainSeal" | Out-Null
+  Copy-Item -Path .\templates\hardening\windows\seal_hard.ps1, .\templates\hardening\windows\register_seal_task.ps1 -Destination "$env:ProgramFiles\SecondBrainSeal\" -Force
+  Copy-Item -Path .\lever_secondbrain -Destination "$env:ProgramFiles\SecondBrainSeal\lever_secondbrain" -Recurse -Force
   powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\SecondBrainSeal\register_seal_task.ps1" `
     -RepoRoot "D:\path\to\secondbrain-data" `
     -CodeDir "$env:ProgramFiles\SecondBrainSeal"

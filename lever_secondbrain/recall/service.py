@@ -848,32 +848,32 @@ def _valid_hhmm(hhmm: str) -> bool:
 
 
 def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | None, str | None]:
-    """Extract (cutoff_display, cutoff_date, cutoff_hhmm) from digest header or body."""
+    """Extract (cutoff_display, cutoff_date, cutoff_hhmm) in document order, failing on first invalid/mismatched cutoff."""
     lines = (raw_digest or "").splitlines()
-    for line in lines[:5]:
+    for idx, line in enumerate(lines[:30]):
         s = line.strip()
-        if s.startswith("<!--") and "cutoff:" in s:
+        if idx < 5 and s.startswith("<!--"):
             header_body = s.split("-->", 1)[0]
-            m_seg = re.search(r"cutoff:\s*([^|\n]*)", header_body, re.I)
-            if m_seg:
-                seg = m_seg.group(1).strip()
-                m_dt = re.fullmatch(r"(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2})", seg)
-                if m_dt:
-                    cdate = m_dt.group(1) or day
-                    chhmm = m_dt.group(2)
-                    if cdate == day and _valid_hhmm(chhmm):
-                        try:
-                            dt.date.fromisoformat(cdate)
-                            return f"{cdate} {chhmm}", cdate, chhmm
-                        except ValueError:
-                            pass
-            return None, None, None
+            if re.search(r"(?:^|\||\s)cutoff\s*:", header_body, re.I):
+                m_seg = re.search(r"(?:^|\||\s)cutoff\s*:\s*([^|\n]*)", header_body, re.I)
+                if m_seg:
+                    seg = m_seg.group(1).strip()
+                    m_dt = re.fullmatch(r"(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2})", seg)
+                    if m_dt:
+                        cdate = m_dt.group(1) or day
+                        chhmm = m_dt.group(2)
+                        if cdate == day and _valid_hhmm(chhmm):
+                            try:
+                                dt.date.fromisoformat(cdate)
+                                return f"{cdate} {chhmm}", cdate, chhmm
+                            except ValueError:
+                                pass
+                return None, None, None
 
-    for line in lines[:30]:
         m_body_key = re.match(r"^\s*(?:[-*]\s*)?cutoff\s*:(.*)$", line, re.I)
         if m_body_key:
             rest = m_body_key.group(1).strip()
-            m_body = re.match(r"^(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2})\b", rest)
+            m_body = re.fullmatch(r"(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2})", rest)
             if m_body:
                 cdate = m_body.group(1) or day
                 chhmm = m_body.group(2)
@@ -890,12 +890,16 @@ def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | No
 def _parse_digest_suppressed_hash(raw_digest: str) -> str | None:
     for line in (raw_digest or "").splitlines()[:5]:
         s = line.strip()
-        if s.startswith("<!--") and "suppressed_hash:" in s:
+        if s.startswith("<!--"):
             header_body = s.split("-->", 1)[0]
-            m = re.search(r"suppressed_hash:\s*([0-9a-fA-F]+)", header_body, re.I)
-            if m:
-                return m.group(1).strip().lower()
-            return None
+            matches = re.findall(r"(?:^|\||\s)suppressed_hash\s*:\s*([^\s|>]+)", header_body, re.I)
+            if len(matches) == 1:
+                val = matches[0].strip()
+                if re.fullmatch(r"[0-9a-fA-F]{12}", val):
+                    return val.lower()
+                return None
+            if len(matches) > 1 or re.search(r"(?:^|\||\s)suppressed_hash\s*:", header_body, re.I):
+                return None
     return None
 
 
@@ -1179,7 +1183,7 @@ def trace(
             sid_filter = (session_id or "").strip() or None
             src_filter = (source or "").strip() or None
             str_filter = (stream or "").strip() or None
-            is_filtered = bool(sid_filter or src_filter or str_filter)
+            is_filtered = bool(sid_filter or src_filter or str_filter or roles_set)
 
             suppressed = load_suppressed_entries(root)
             current_supp_hash = suppressed_state_hash(root, suppressed)

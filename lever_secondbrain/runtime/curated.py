@@ -6,29 +6,31 @@ Pure Python 3.9+ stdlib. Provides:
     ``live_notes.freeze_live_note`` for ``sb-live-note-v1`` files, or appending
     via ``writer.append_entry`` + ``validator.validate_file``).
   * ``init_curated_git(...)``: opt-in standalone Git initialization inside
-    ``spaces_dir`` with a strict ``.gitignore`` excluding ``01-memory/``,
-    ``00-principles/``, ``.runtime/``, protected directory names, derived
-    ephemeral views, and large binary extensions. Never auto-enabled.
+    ``spaces_dir`` with a strict ``.gitignore`` dynamically derived from
+    ``PlanePolicy`` (immutable/ephemeral bindings, runtime root, protected
+    directory names, stop-markers, and large binary extensions). Never auto-enabled.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import itertools
 import os
 import re
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
 from lever_secondbrain.capture import validator, writer
+from lever_secondbrain.query import reader
 from lever_secondbrain.runtime import planes
 from lever_secondbrain.runtime.filelock import file_lock
 from lever_secondbrain.runtime.paths import (
     live_notes_dir,
     memory_dir,
-    principles_dir,
     repo_root_of,
     spaces_dir,
 )
@@ -43,7 +45,7 @@ from lever_secondbrain.state import live_notes
 PostAction = Literal["keep", "archive", "link"]
 VALID_POST_ACTIONS: tuple[str, ...] = ("keep", "archive", "link")
 
-_PROMOTE_MARKER_RE = re.compile(r"^<!--\s*sb-promoted:\s*[^>\n]+-->\s*\n?", re.M)
+_PROMOTE_MARKER_LINE_RE = re.compile(r"^<!--\s*sb-promoted:\s*[^>\n]+-->[ \t]*$")
 
 _BINARY_EXT_EXCLUDES: tuple[str, ...] = (
     "*.bin",
@@ -87,10 +89,38 @@ def _is_under(path: Path, base: Path) -> bool:
         return False
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def _assert_writable_target_path(
+    target: Path,
+    *,
+    action: str,
+    policy: planes.PlanePolicy,
+    root: Path,
+    vault: Path | None,
+) -> None:
+    if target.is_symlink():
+        raise CuratedError(f"refusing to {action} at symlink target: {target}")
+    if is_protected_path(target, policy.vault_dir) or is_protected_path(target, root):
+        raise CuratedError(f"refusing to {action} at protected target: {target}")
+    planes.assert_not_immutable(
+        target,
+        action=action,
+        policy=policy,
+        repo_root=root,
+        vault=vault,
+    )
+
+
+def _atomic_write_text(
+    path: Path,
+    text: str,
+    *,
+    action: str,
+    policy: planes.PlanePolicy,
+    root: Path,
+    vault: Path | None,
+) -> None:
+    _assert_writable_target_path(path, action=action, policy=policy, root=root, vault=vault)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_symlink():
-        raise CuratedError(f"refusing to overwrite symlink: {path}")
     content = text if text.endswith("\n") else text + "\n"
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
@@ -99,6 +129,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
+        _assert_writable_target_path(path, action=action, policy=policy, root=root, vault=vault)
         os.replace(tmp_path, path)
     except BaseException:
         try:
@@ -106,6 +137,54 @@ def _atomic_write_text(path: Path, text: str) -> None:
         except OSError:
             pass
         raise
+
+
+def _write_exclusive_no_clobber(
+    target_dir: Path,
+    stem: str,
+    suffix: str,
+    payload: bytes,
+    *,
+    action: str,
+    policy: planes.PlanePolicy,
+    root: Path,
+    vault: Path | None,
+) -> Path:
+    _assert_writable_target_path(target_dir, action=action, policy=policy, root=root, vault=vault)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(payload).hexdigest()[:8]
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+
+    def _candidate_names():
+        yield f"{stem}{suffix}"
+        yield f"{stem}__{digest}{suffix}"
+        for idx in itertools.count(1):
+            yield f"{stem}__{digest}_{idx}{suffix}"
+
+    for name in _candidate_names():
+        candidate = target_dir / name
+        _assert_writable_target_path(candidate, action=action, policy=policy, root=root, vault=vault)
+        try:
+            fd = os.open(str(candidate), open_flags, 0o644)
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise CuratedError(f"cannot create {action} target {candidate}: {exc}") from exc
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if candidate.read_bytes() != payload:
+                raise CuratedError(f"byte verification failed after writing {candidate}")
+        except BaseException:
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+            raise
+        return candidate
+    raise CuratedError(f"unable to allocate non-colliding {action} path under {target_dir}")
 
 
 def _resolve_source_file(
@@ -136,8 +215,66 @@ def _rel_origin_path(src: Path, vault_dir: Path, root: Path) -> str:
     return src.name
 
 
-def _annotate_promoted_link(src: Path, raw_text: str, coordinate: str) -> None:
-    cleaned = _PROMOTE_MARKER_RE.sub("", raw_text)
+def _source_lock_path(root: Path, src: Path) -> Path:
+    key = hashlib.sha256(str(src.resolve(strict=False)).encode("utf-8")).hexdigest()[:16]
+    return root / ".runtime" / "locks" / f"curated-{key}.lock"
+
+
+def _snapshot_source_bytes(src: Path) -> tuple[tuple[int, int, int, int], bytes, str]:
+    try:
+        st = src.lstat()
+    except OSError as exc:
+        raise CuratedError(f"cannot stat source file {src}: {exc}") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise CuratedError(f"refusing to promote symlinked file: {src}")
+    if not stat.S_ISREG(st.st_mode):
+        raise CuratedError(f"source path is not a regular file: {src}")
+    try:
+        raw_bytes = src.read_bytes()
+    except OSError as exc:
+        raise CuratedError(f"cannot read source file {src}: {exc}") from exc
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size), raw_bytes, digest
+
+
+def _decode_strict_utf8(raw_bytes: bytes, source_label: Path | str) -> str:
+    try:
+        return raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CuratedError(f"source file is not valid UTF-8: {source_label} ({exc})") from exc
+
+
+def _strip_promote_markers(text: str) -> str:
+    """Remove self-generated `<!-- sb-promoted: ... -->` lines idempotently."""
+    lines = text.splitlines()
+    if not lines:
+        return ""
+    out: list[str] = []
+    i = 0
+    # Strip top-of-file promote markers and their single trailing separator blank line.
+    while i < len(lines) and _PROMOTE_MARKER_LINE_RE.match(lines[i]):
+        i += 1
+        while i < len(lines) and not lines[i].strip():
+            i += 1
+    while i < len(lines):
+        if _PROMOTE_MARKER_LINE_RE.match(lines[i]):
+            i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
+def _annotate_promoted_link(
+    src: Path,
+    raw_text: str,
+    coordinate: str,
+    *,
+    policy: planes.PlanePolicy,
+    root: Path,
+    vault: Path | None,
+) -> None:
+    cleaned = _strip_promote_markers(raw_text)
     marker = f"<!-- sb-promoted: {coordinate} -->"
     lines = cleaned.splitlines()
     if lines and lines[0].strip() == "---":
@@ -148,19 +285,35 @@ def _annotate_promoted_link(src: Path, raw_text: str, coordinate: str) -> None:
                 break
         if end_idx is not None:
             head = "\n".join(lines[: end_idx + 1])
-            tail = "\n".join(lines[end_idx + 1 :]).lstrip("\n")
-            updated = f"{head}\n{marker}\n" + (f"\n{tail}\n" if tail else "")
-            _atomic_write_text(src, updated)
+            tail = "\n".join(lines[end_idx + 1 :])
+            updated = f"{head}\n{marker}\n" + (f"{tail}\n" if tail else "")
+            _atomic_write_text(
+                src,
+                updated,
+                action="annotate promoted link",
+                policy=policy,
+                root=root,
+                vault=vault,
+            )
             return
     body = cleaned.lstrip("\n")
     updated = f"{marker}\n" + (f"\n{body}" if body else "")
-    _atomic_write_text(src, updated)
+    _atomic_write_text(
+        src,
+        updated,
+        action="annotate promoted link",
+        policy=policy,
+        root=root,
+        vault=vault,
+    )
 
 
 def _archive_promoted_file(
     src: Path,
-    raw_text: str,
+    raw_bytes: bytes,
     *,
+    expected_stat: tuple[int, int, int, int],
+    expected_sha: str,
     policy: planes.PlanePolicy,
     root: Path,
     vault: Path | None,
@@ -168,15 +321,21 @@ def _archive_promoted_file(
     if src.parent.name == live_notes.ARCHIVED_DIRNAME:
         return src
     arch_dir = src.parent / live_notes.ARCHIVED_DIRNAME
-    if arch_dir.is_symlink() or is_protected_path(arch_dir, policy.vault_dir) or is_protected_path(arch_dir, root):
-        raise CuratedError(f"refusing to archive into protected or symlinked directory: {arch_dir}")
-    planes.assert_not_immutable(arch_dir, action="archive promoted file", policy=policy, repo_root=root, vault=vault)
-
-    target = arch_dir / src.name
-    if target.exists() or target.is_symlink():
-        digest = hashlib.sha256(raw_text.encode("utf-8", errors="replace")).hexdigest()[:8]
-        target = arch_dir / f"{src.stem}__{digest}{src.suffix}"
-    _atomic_write_text(target, raw_text)
+    cur_stat, cur_bytes, cur_sha = _snapshot_source_bytes(src)
+    if cur_stat != expected_stat or cur_sha != expected_sha or cur_bytes != raw_bytes:
+        raise CuratedError(
+            f"conflict: source file {src} was modified concurrently during promotion; source preserved"
+        )
+    target = _write_exclusive_no_clobber(
+        arch_dir,
+        src.stem,
+        src.suffix,
+        raw_bytes,
+        action="archive promoted file",
+        policy=policy,
+        root=root,
+        vault=vault,
+    )
     src.unlink()
     return target
 
@@ -184,6 +343,8 @@ def _archive_promoted_file(
 def _archive_live_note_file(
     src: Path,
     *,
+    expected_content_sha: str,
+    expected_coordinate: str,
     policy: planes.PlanePolicy,
     root: Path,
     vault: Path | None,
@@ -192,16 +353,54 @@ def _archive_live_note_file(
     arch_dir = lndir / live_notes.ARCHIVED_DIRNAME
     if src.parent.resolve() == arch_dir.resolve():
         return src
-    planes.assert_not_immutable(arch_dir, action="archive live note", policy=policy, repo_root=root, vault=vault)
-    raw = src.read_text(encoding="utf-8", errors="replace")
+    _, cur_bytes, _ = _snapshot_source_bytes(src)
+    raw = _decode_strict_utf8(cur_bytes, src)
     meta, body = live_notes.parse_live_note_text(raw)
+    title = meta.get("title") or src.stem
+    content = body.strip() or title.strip()
+    cur_content_sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    if cur_content_sha != expected_content_sha:
+        raise CuratedError(
+            f"conflict: live note {src} was modified concurrently during promotion; source preserved"
+        )
+    if expected_coordinate and (meta.get("frozen_coord") or "").strip() not in {"", expected_coordinate}:
+        raise CuratedError(
+            f"conflict: live note {src} frozen coordinate changed concurrently; source preserved"
+        )
     meta = dict(meta)
     meta["status"] = "archived"
     meta["archived_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
-    target = arch_dir / src.name
-    _atomic_write_text(target, live_notes.render_live_note(meta, body))
+    rendered = live_notes.render_live_note(meta, body)
+    payload = (rendered if rendered.endswith("\n") else rendered + "\n").encode("utf-8")
+    target = _write_exclusive_no_clobber(
+        arch_dir,
+        src.stem,
+        src.suffix,
+        payload,
+        action="archive live note",
+        policy=policy,
+        root=root,
+        vault=vault,
+    )
     src.unlink()
     return target
+
+
+def _verify_memory_entry_present(
+    memory_root: Path,
+    mem_path: Path,
+    entry_id: str,
+    expected_content: str | None = None,
+) -> tuple[bool, str]:
+    if not mem_path.is_file():
+        return False, "missing_target"
+    hits = reader._parse_file(mem_path, memory_root)
+    for hit in hits:
+        if hit.entry_id == entry_id:
+            if expected_content is not None and hit.content.strip() != expected_content.strip():
+                return False, "content_mismatch"
+            return True, "ok"
+    return False, "missing_target"
 
 
 def promote_to_immutable(
@@ -240,14 +439,6 @@ def promote_to_immutable(
     if plane == "immutable":
         raise CuratedError(f"refusing to promote file already in immutable plane: {source_path}")
 
-    try:
-        raw_text = src.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        raise CuratedError(f"cannot read source file {src}: {exc}") from exc
-
-    if has_stop_marker(raw_text):
-        raise CuratedError(f"refusing to promote stop-marked file: {source_path}")
-
     stream_slug = writer.sanitize_slug(stream or "writing", field="stream")
     source_slug = writer.sanitize_slug(source or "curated-promote", field="source")
     rel_path = _rel_origin_path(src, policy.vault_dir, root)
@@ -262,10 +453,18 @@ def promote_to_immutable(
     if is_protected_path(mdir, policy.vault_dir):
         raise CuratedError("refusing to promote into protected memory directory")
 
-    # Delegate sb-live-note-v1 files inside live_notes_dir to live_notes.freeze_live_note.
-    fm_meta, _ = live_notes.parse_live_note_text(raw_text)
+    # Initial strict read to inspect schema/markers.
+    orig_stat, orig_bytes, orig_sha = _snapshot_source_bytes(src)
+    raw_text = _decode_strict_utf8(orig_bytes, source_path)
+    if has_stop_marker(raw_text):
+        raise CuratedError(f"refusing to promote stop-marked file: {source_path}")
+
+    fm_meta, fm_body = live_notes.parse_live_note_text(raw_text)
     lndir = live_notes_dir(root, vault).resolve()
     if fm_meta.get("schema") == live_notes.SCHEMA_NAME and _is_under(src.resolve(), lndir):
+        ln_title = fm_meta.get("title") or src.stem
+        ln_content = fm_body.strip() or ln_title.strip()
+        ln_content_sha = hashlib.sha256(ln_content.encode("utf-8")).hexdigest()
         try:
             freeze_rep = live_notes.freeze_live_note(
                 root,
@@ -277,11 +476,68 @@ def promote_to_immutable(
         except (live_notes.LiveNoteError, ValueError, OSError) as exc:
             raise CuratedError(str(exc)) from exc
 
+        eid = str(freeze_rep.get("entry_id") or "")
+        coord = str(freeze_rep.get("coordinate") or "")
+        suppressed = planes.load_suppressed_entries(root)
+        if not dry_run:
+            if planes.is_entry_suppressed(eid, coord, suppressed):
+                return {
+                    "ok": False,
+                    "status": "suppressed",
+                    "delegated_to": "live_notes.freeze_live_note",
+                    "source_path": str(src),
+                    "rel_path": rel_path,
+                    "source_plane": plane,
+                    "stream": stream_slug,
+                    "post_action": post_action,
+                    "reason": clean_reason,
+                    "entry_id": eid,
+                    "coordinate": coord,
+                    "memory_path": freeze_rep.get("memory_path"),
+                    "archived_path": None,
+                    "validated": False,
+                    "dry_run": False,
+                }
+            mem_file_str = freeze_rep.get("memory_path")
+            if not mem_file_str and "#" in coord:
+                mem_file_str = str(repo_mdir / coord.split("#", 1)[0])
+            mem_ok, mem_reason = _verify_memory_entry_present(
+                repo_mdir,
+                Path(mem_file_str) if mem_file_str else repo_mdir / "__missing__",
+                eid,
+                ln_content,
+            )
+            if not mem_ok:
+                return {
+                    "ok": False,
+                    "status": mem_reason,
+                    "delegated_to": "live_notes.freeze_live_note",
+                    "source_path": str(src),
+                    "rel_path": rel_path,
+                    "source_plane": plane,
+                    "stream": stream_slug,
+                    "post_action": post_action,
+                    "reason": clean_reason,
+                    "entry_id": eid,
+                    "coordinate": coord,
+                    "memory_path": mem_file_str,
+                    "archived_path": None,
+                    "validated": False,
+                    "dry_run": False,
+                }
+
         archived_path: str | None = None
         if not dry_run and post_action == "archive":
             with file_lock(live_notes.lock_path(root)):
                 if src.is_file():
-                    arch_target = _archive_live_note_file(src, policy=policy, root=root, vault=vault)
+                    arch_target = _archive_live_note_file(
+                        src,
+                        expected_content_sha=ln_content_sha,
+                        expected_coordinate=coord,
+                        policy=policy,
+                        root=root,
+                        vault=vault,
+                    )
                     archived_path = str(arch_target)
 
         return {
@@ -302,18 +558,134 @@ def promote_to_immutable(
             "dry_run": dry_run,
         }
 
-    content = raw_text.strip()
-    if not content:
-        raise CuratedError(f"cannot promote empty file: {rel_path}")
+    # Standard curated/ephemeral Markdown promotion under source lock.
+    def _run_regular_promote() -> dict[str, Any]:
+        snap_stat, snap_bytes, snap_sha = _snapshot_source_bytes(src)
+        snap_text = _decode_strict_utf8(snap_bytes, source_path)
+        if has_stop_marker(snap_text):
+            raise CuratedError(f"refusing to promote stop-marked file: {source_path}")
 
-    content_sha = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
-    path_sha = hashlib.sha256(rel_path.encode("utf-8", errors="replace")).hexdigest()[:8]
-    entry_id = f"promoted-{path_sha}-{content_sha[:12]}"
+        content = _strip_promote_markers(snap_text).strip()
+        if not content:
+            raise CuratedError(f"cannot promote empty file: {rel_path}")
 
-    if dry_run:
+        content_sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        path_sha = hashlib.sha256(rel_path.encode("utf-8")).hexdigest()[:8]
+        entry_id = f"promoted-{path_sha}-{content_sha[:12]}"
+
+        if dry_run:
+            return {
+                "ok": True,
+                "status": "dry_run",
+                "delegated_to": None,
+                "source_path": str(src),
+                "rel_path": rel_path,
+                "source_plane": plane,
+                "stream": stream_slug,
+                "post_action": post_action,
+                "reason": clean_reason,
+                "entry_id": entry_id,
+                "coordinate": None,
+                "memory_path": None,
+                "archived_path": None,
+                "validated": False,
+                "dry_run": True,
+            }
+
+        now = dt.datetime.now().astimezone().replace(microsecond=0)
+        entry = writer.CaptureEntry(
+            timestamp=now,
+            source=source_slug,
+            role="note",
+            content=content,
+            kind=stream_slug,
+            entry_id=entry_id,
+            origin=rel_path,
+        )
+        res = writer.append_entry(entry, repo_root=root)
+
+        suppressed = planes.load_suppressed_entries(root)
+        is_suppressed = planes.is_entry_suppressed(res.entry_id, res.coordinate, suppressed)
+        if is_suppressed:
+            return {
+                "ok": False,
+                "status": "suppressed",
+                "delegated_to": None,
+                "source_path": str(src),
+                "rel_path": rel_path,
+                "source_plane": plane,
+                "stream": stream_slug,
+                "post_action": post_action,
+                "reason": clean_reason,
+                "entry_id": res.entry_id,
+                "coordinate": res.coordinate,
+                "memory_path": str(res.path),
+                "archived_path": None,
+                "validated": False,
+                "dry_run": False,
+            }
+
+        mem_ok, mem_reason = _verify_memory_entry_present(repo_mdir, res.path, res.entry_id, content)
+        if not mem_ok:
+            if mem_reason == "content_mismatch":
+                raise CuratedError(
+                    f"conflict: existing memory entry {res.coordinate} has different content; source preserved"
+                )
+            return {
+                "ok": False,
+                "status": mem_reason,
+                "delegated_to": None,
+                "source_path": str(src),
+                "rel_path": rel_path,
+                "source_plane": plane,
+                "stream": stream_slug,
+                "post_action": post_action,
+                "reason": clean_reason,
+                "entry_id": res.entry_id,
+                "coordinate": res.coordinate,
+                "memory_path": str(res.path),
+                "archived_path": None,
+                "validated": False,
+                "dry_run": False,
+            }
+
+        _, errs = validator.validate_file(res.path)
+        if errs:
+            raise CuratedError("promoted memory entry failed validation: " + "; ".join(errs))
+
+        # Re-verify source file identity and content version before performing link or archive.
+        if post_action in ("link", "archive"):
+            cur_stat, cur_bytes, cur_sha = _snapshot_source_bytes(src)
+            if cur_stat != snap_stat or cur_sha != snap_sha or cur_bytes != snap_bytes:
+                raise CuratedError(
+                    f"conflict: source file {rel_path} was modified concurrently during promotion; source preserved"
+                )
+
+        archived_path = None
+        if post_action == "link":
+            _annotate_promoted_link(
+                src,
+                snap_text,
+                res.coordinate,
+                policy=policy,
+                root=root,
+                vault=vault,
+            )
+        elif post_action == "archive":
+            arch_target = _archive_promoted_file(
+                src,
+                snap_bytes,
+                expected_stat=snap_stat,
+                expected_sha=snap_sha,
+                policy=policy,
+                root=root,
+                vault=vault,
+            )
+            archived_path = str(arch_target)
+
         return {
             "ok": True,
-            "status": "dry_run",
+            "status": "promoted" if res.status == "written" else "already_promoted",
             "delegated_to": None,
             "source_path": str(src),
             "rel_path": rel_path,
@@ -321,114 +693,84 @@ def promote_to_immutable(
             "stream": stream_slug,
             "post_action": post_action,
             "reason": clean_reason,
-            "entry_id": entry_id,
-            "coordinate": None,
-            "memory_path": None,
-            "archived_path": None,
-            "validated": False,
-            "dry_run": True,
+            "entry_id": res.entry_id,
+            "coordinate": res.coordinate,
+            "memory_path": str(res.path),
+            "archived_path": archived_path,
+            "validated": True,
+            "dry_run": False,
         }
 
-    now = dt.datetime.now().astimezone().replace(microsecond=0)
-    entry = writer.CaptureEntry(
-        timestamp=now,
-        source=source_slug,
-        role="note",
-        content=content,
-        kind=stream_slug,
-        entry_id=entry_id,
-        origin=rel_path,
-    )
-    res = writer.append_entry(entry, repo_root=root)
-    _, errs = validator.validate_file(res.path)
-    if errs:
-        raise CuratedError("promoted memory entry failed validation: " + "; ".join(errs))
-
-    archived_path = None
-    if post_action == "link":
-        _annotate_promoted_link(src, raw_text, res.coordinate)
-    elif post_action == "archive":
-        arch_target = _archive_promoted_file(src, raw_text, policy=policy, root=root, vault=vault)
-        archived_path = str(arch_target)
-
-    return {
-        "ok": True,
-        "status": "promoted" if res.status == "written" else "already_promoted",
-        "delegated_to": None,
-        "source_path": str(src),
-        "rel_path": rel_path,
-        "source_plane": plane,
-        "stream": stream_slug,
-        "post_action": post_action,
-        "reason": clean_reason,
-        "entry_id": res.entry_id,
-        "coordinate": res.coordinate,
-        "memory_path": str(res.path),
-        "archived_path": archived_path,
-        "validated": True,
-        "dry_run": False,
-    }
+    if dry_run:
+        return _run_regular_promote()
+    with file_lock(_source_lock_path(root, src)):
+        return _run_regular_promote()
 
 
 def _build_curated_gitignore(
     sdir: Path,
     root: Path,
-    vault: Path | None,
     policy: planes.PlanePolicy,
 ) -> list[str]:
     lines: list[str] = [
         "# SecondBrain curated space .gitignore (generated by curated.init_curated_git)",
-        "# Strictly exclude immutable ground truth, runtime state, protected zones,",
+        "# Strictly exclude immutable bindings, runtime state, protected zones,",
         "# derived ephemeral views, and large binaries.",
         "",
-        "# Core immutable & runtime directories (never tracked in curated git)",
+        "# Dynamic immutable & runtime exclusions (resolved via PlanePolicy & paths)",
     ]
 
-    mem_name = memory_dir(root, vault).name
-    prin_name = principles_dir(root, vault).name
-    core_dir_names: list[str] = []
-    for name in ("01-memory", mem_name, "00-principles", prin_name, ".runtime"):
-        if name and name not in core_dir_names:
-            core_dir_names.append(name)
-    for name in core_dir_names:
-        lines.append(f"{name}/")
-        lines.append(f"**/{name}/")
+    seen_rules: set[str] = set()
+
+    def _add_rule(rule: str) -> None:
+        if rule and rule not in seen_rules:
+            seen_rules.add(rule)
+            lines.append(rule)
+
+    runtime_dir = writer.load_paths(root)["runtime"].resolve()
+    if _is_under(runtime_dir, sdir):
+        rel_rt = runtime_dir.relative_to(sdir).as_posix()
+        if rel_rt and rel_rt != ".":
+            _add_rule(f"{rel_rt}/")
+    elif runtime_dir.name:
+        _add_rule(f"{runtime_dir.name}/")
+        _add_rule(f"**/{runtime_dir.name}/")
+
+    for binding in planes.plane_paths("immutable", policy=policy):
+        if _is_under(binding.path, sdir):
+            rel = binding.path.relative_to(sdir).as_posix()
+            if rel and rel != ".":
+                pat = f"{rel}/" if binding.kind == "dir" else rel
+                _add_rule(f"/{pat}")
+                _add_rule(pat)
+        else:
+            name = binding.path.name
+            if name and name != ".":
+                pat = f"{name}/" if binding.kind == "dir" else name
+                _add_rule(pat)
+                _add_rule(f"**/{pat}")
 
     lines.extend(["", "# Protected directories & stop-marker paths"])
     for pname in sorted(PROTECTED_DIR_NAMES):
-        lines.append(f"{pname}/")
-        lines.append(f"**/{pname}/")
+        _add_rule(f"{pname}/")
+        _add_rule(f"**/{pname}/")
     for marker in STOP_MARKERS:
-        lines.append(f"*{marker}*")
+        _add_rule(f"*{marker}*")
 
-    lines.extend(["", "# Derived ephemeral views inside spaces_dir"])
-    ephemeral_patterns: list[str] = []
+    lines.extend(["", "# Dynamic ephemeral views inside spaces_dir"])
     for binding in planes.plane_paths("ephemeral", policy=policy):
         if _is_under(binding.path, sdir):
             rel = binding.path.relative_to(sdir).as_posix()
             if rel and rel != ".":
                 pat = f"{rel}/" if binding.kind == "dir" else rel
-                if pat not in ephemeral_patterns:
-                    ephemeral_patterns.append(pat)
-    for fallback_pat in (
-        "state/daily/",
-        "state/timeline/",
-        "state/event-index.md",
-        "state/hot-memory.md",
-        "cognition/topic-index.md",
-    ):
-        if fallback_pat not in ephemeral_patterns:
-            ephemeral_patterns.append(fallback_pat)
-    lines.extend(ephemeral_patterns)
+                _add_rule(f"/{pat}")
+                _add_rule(pat)
 
     lines.extend(["", "# Logs, temp files, OS artifacts, and large binaries"])
-    lines.extend([
-        "*.log",
-        "*.tmp",
-        ".DS_Store",
-        "__pycache__/",
-    ])
-    lines.extend(_BINARY_EXT_EXCLUDES)
+    for misc in ("*.log", "*.tmp", ".DS_Store", "__pycache__/"):
+        _add_rule(misc)
+    for ext in _BINARY_EXT_EXCLUDES:
+        _add_rule(ext)
     return lines
 
 
@@ -457,17 +799,25 @@ def init_curated_git(
     policy = planes.resolve_planes(root, vault)
     sdir = spaces_dir(root, vault).resolve()
 
-    if sdir.is_symlink():
-        raise CuratedError(f"refusing to initialize git on symlinked spaces_dir: {sdir}")
-    if is_protected_path(sdir, policy.vault_dir) or is_protected_path(sdir, root):
-        raise CuratedError(f"refusing to initialize git on protected spaces_dir: {sdir}")
-    planes.assert_not_immutable(sdir, action="initialize curated git", policy=policy, repo_root=root, vault=vault)
+    _assert_writable_target_path(sdir, action="initialize curated git", policy=policy, root=root, vault=vault)
 
     gitignore_path = sdir / ".gitignore"
     git_dir = sdir / ".git"
+    _assert_writable_target_path(
+        gitignore_path,
+        action="write curated .gitignore",
+        policy=policy,
+        root=root,
+        vault=vault,
+    )
+    if git_dir.is_symlink():
+        raise CuratedError(f"refusing to initialize git with symlinked .git: {git_dir}")
+
     already_initialized = git_dir.exists()
-    required_lines = _build_curated_gitignore(sdir, root, vault, policy)
-    existing_gi = gitignore_path.read_text(encoding="utf-8", errors="replace") if gitignore_path.is_file() else ""
+    required_lines = _build_curated_gitignore(sdir, root, policy)
+    existing_gi = ""
+    if gitignore_path.is_file():
+        existing_gi = _decode_strict_utf8(gitignore_path.read_bytes(), gitignore_path)
     merged_gi = _merge_gitignore(existing_gi, required_lines)
 
     if dry_run:
@@ -483,7 +833,14 @@ def init_curated_git(
         }
 
     sdir.mkdir(parents=True, exist_ok=True)
-    _atomic_write_text(gitignore_path, merged_gi)
+    _atomic_write_text(
+        gitignore_path,
+        merged_gi,
+        action="write curated .gitignore",
+        policy=policy,
+        root=root,
+        vault=vault,
+    )
 
     if not already_initialized:
         proc = subprocess.run(

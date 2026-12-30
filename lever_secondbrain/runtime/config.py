@@ -102,9 +102,7 @@ def _require_nonneg_int(value: Any, field: str) -> int:
     return value
 
 
-def load_seal_config(repo_root: Path | None = None) -> SealConfig:
-    path = hardening_config_path(repo_root)
-    data = _load_toml_dict(path)
+def parse_seal_config(data: dict[str, Any] | None) -> SealConfig:
     if data is None:
         return SealConfig(mode="off", configured=False)
 
@@ -146,9 +144,13 @@ def load_seal_config(repo_root: Path | None = None) -> SealConfig:
     )
 
 
-def load_gc_config(repo_root: Path | None = None) -> GCConfig:
+def load_seal_config(repo_root: Path | None = None) -> SealConfig:
     path = hardening_config_path(repo_root)
     data = _load_toml_dict(path)
+    return parse_seal_config(data)
+
+
+def parse_gc_config(data: dict[str, Any] | None) -> GCConfig:
     if data is None:
         return GCConfig()
 
@@ -177,32 +179,44 @@ def load_gc_config(repo_root: Path | None = None) -> GCConfig:
     )
 
 
+def load_gc_config(repo_root: Path | None = None) -> GCConfig:
+    path = hardening_config_path(repo_root)
+    data = _load_toml_dict(path)
+    return parse_gc_config(data)
+
+
+def extract_plane_section(data: dict[str, Any] | None, label: str) -> tuple[str, dict[str, Any]] | None:
+    if data is None:
+        return None
+    section = data.get("planes")
+    if section is None:
+        return None
+    if not isinstance(section, dict):
+        raise ValueError(f"{label}: [planes] must be a table")
+    return (label, section)
+
+
 def _plane_toml_sources(repo_root: Path | None = None) -> list[tuple[str, dict[str, Any]]]:
     root = repo_root_of(repo_root)
     sources: list[tuple[str, dict[str, Any]]] = []
     for label, path in (
-        ("paths.local.toml", root / ".runtime" / "paths.local.toml"),
         ("hardening.toml", hardening_config_path(root)),
+        ("paths.local.toml", root / ".runtime" / "paths.local.toml"),
     ):
         data = _load_toml_dict(path)
-        if data is None:
-            continue
-        section = data.get("planes")
-        if section is None:
-            continue
-        if not isinstance(section, dict):
-            raise ValueError(f"{label}: [planes] must be a table")
-        sources.append((label, section))
+        extracted = extract_plane_section(data, label)
+        if extracted is not None:
+            sources.append(extracted)
     return sources
 
 
-def load_plane_overrides(repo_root: Path | None = None) -> dict[str, tuple[str, ...]]:
+def parse_plane_overrides(sources: list[tuple[str, dict[str, Any]]]) -> dict[str, tuple[str, ...]]:
     merged: dict[str, tuple[str, ...]] = {
         "immutable": (),
         "curated": (),
         "ephemeral": (),
     }
-    for label, section in _plane_toml_sources(repo_root):
+    for label, section in sources:
         for plane in ("immutable", "curated", "ephemeral"):
             if plane not in section:
                 continue
@@ -220,9 +234,13 @@ def load_plane_overrides(repo_root: Path | None = None) -> dict[str, tuple[str, 
     return merged
 
 
-def load_plane_allow_core_downgrade(repo_root: Path | None = None) -> bool:
+def load_plane_overrides(repo_root: Path | None = None) -> dict[str, tuple[str, ...]]:
+    return parse_plane_overrides(_plane_toml_sources(repo_root))
+
+
+def parse_plane_allow_core_downgrade(sources: list[tuple[str, dict[str, Any]]]) -> bool:
     allow = False
-    for label, section in _plane_toml_sources(repo_root):
+    for label, section in sources:
         if "allow_core_downgrade" not in section:
             continue
         raw = section["allow_core_downgrade"]
@@ -230,3 +248,7 @@ def load_plane_allow_core_downgrade(repo_root: Path | None = None) -> bool:
             raise ValueError(f"{label}: [planes].allow_core_downgrade must be a boolean")
         allow = raw
     return allow
+
+
+def load_plane_allow_core_downgrade(repo_root: Path | None = None) -> bool:
+    return parse_plane_allow_core_downgrade(_plane_toml_sources(repo_root))

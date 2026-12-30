@@ -12,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 from lever_secondbrain.runtime import config as CFG
 from lever_secondbrain.runtime import contracts as C
@@ -205,18 +207,21 @@ changelog = "vault/{ZH_EVLOG}"
         (self.root / "vault" / "tie-curated").mkdir(parents=True)
         (self.root / "vault" / "tie-imm").mkdir(parents=True)
 
-        (self.root / ".runtime" / "paths.local.toml").write_text(
-            '[planes]\nephemeral = ["vault/02-spaces/knowledge/scratch"]\n',
-            encoding="utf-8",
-        )
         (self.root / ".runtime" / "hardening.toml").write_text(
             """[seal]
 mode = "soft"
 immutable_extra = ["vault/custom-imm"]
 
 [planes]
-immutable = ["vault/tie-imm"]
+immutable = ["vault/tie-imm", "vault/conflict-from-hardening"]
 curated = ["vault/tie-curated", "vault/tie-imm"]
+ephemeral = ["vault/02-spaces/knowledge/scratch", "vault/tie-curated", "vault/tie-imm"]
+""",
+            encoding="utf-8",
+        )
+        (self.root / ".runtime" / "paths.local.toml").write_text(
+            """[planes]
+immutable = ["vault/tie-imm", "vault/conflict-from-local"]
 ephemeral = ["vault/02-spaces/knowledge/scratch", "vault/tie-curated", "vault/tie-imm"]
 """,
             encoding="utf-8",
@@ -231,8 +236,13 @@ ephemeral = ["vault/02-spaces/knowledge/scratch", "vault/tie-curated", "vault/ti
         # Tie-breaking: immutable > curated > ephemeral
         self.assertEqual(P.classify_path("vault/tie-curated/a.md", policy=policy), "curated")
         self.assertEqual(P.classify_path("vault/tie-imm/a.md", policy=policy), "immutable")
+        # Conflicting [planes].immutable across hardening.toml and paths.local.toml:
+        # paths.local.toml (loaded second) overrides hardening.toml
+        self.assertEqual(P.classify_path("vault/conflict-from-local/x.md", policy=policy), "immutable")
+        self.assertEqual(P.classify_path("vault/conflict-from-hardening/x.md", policy=policy), "curated")
 
         # Core downgrade refusal (00-principles & 01-memory)
+        (self.root / ".runtime" / "paths.local.toml").unlink()
         for bad_target in (
             "vault/00-principles",
             "vault/00-principles/sub-principles",
@@ -246,13 +256,107 @@ ephemeral = ["vault/02-spaces/knowledge/scratch", "vault/tie-curated", "vault/ti
             with self.assertRaises(P.PlaneViolationError):
                 P.resolve_planes(self.root)
 
-        # Explicit allow_core_downgrade = true unlocks override
+        # Explicit allow_core_downgrade = true unlocks core downgrade ONLY for core defaults,
+        # while preserving explicitly configured non-core immutable and seal.immutable_extra bindings.
+        (self.root / "vault" / "noncore-imm").mkdir(parents=True, exist_ok=True)
+        (self.root / "vault" / "seal-imm").mkdir(parents=True, exist_ok=True)
         (self.root / ".runtime" / "hardening.toml").write_text(
-            '[planes]\nallow_core_downgrade = true\nephemeral = ["vault/01-memory/dialogue"]\n',
+            """[seal]
+mode = "soft"
+immutable_extra = ["vault/seal-imm"]
+
+[planes]
+allow_core_downgrade = true
+immutable = ["vault/noncore-imm"]
+curated = ["vault/noncore-imm", "vault/seal-imm"]
+ephemeral = ["vault/01-memory", "vault/01-memory/dialogue"]
+""",
             encoding="utf-8",
         )
         downgraded_policy = P.resolve_planes(self.root)
         self.assertEqual(P.classify_path("vault/01-memory/dialogue/2026-12-30__agy.md", policy=downgraded_policy), "ephemeral")
+        self.assertEqual(P.classify_path("vault/noncore-imm/a.md", policy=downgraded_policy), "immutable")
+        self.assertEqual(P.classify_path("vault/seal-imm/b.md", policy=downgraded_policy), "immutable")
+
+    def test_resolve_planes_single_snapshot_on_atomic_config_replacement(self) -> None:
+        self._init_en_vault()
+        hpath = CFG.hardening_config_path(self.root)
+        lpath = self.root / ".runtime" / "paths.local.toml"
+        hpath.write_text(
+            '[seal]\nmode = "soft"\nimmutable_extra = ["vault/rev1-imm"]\n'
+            '[planes]\nephemeral = ["vault/rev1-eph"]\n',
+            encoding="utf-8",
+        )
+        lpath.write_text(
+            '[planes]\ncurated = ["vault/rev1-curated"]\n',
+            encoding="utf-8",
+        )
+
+        orig_loader = CFG._load_toml_dict
+        read_counts: dict[str, int] = {}
+
+        def atomic_swap_loader(path: Path):
+            key = path.name
+            read_counts[key] = read_counts.get(key, 0) + 1
+            res = orig_loader(path)
+            if path == hpath and read_counts[key] == 1:
+                tmp = hpath.with_suffix(".toml.tmp")
+                tmp.write_text(
+                    '[seal]\nmode = "soft"\nimmutable_extra = ["vault/rev2-imm"]\n'
+                    '[planes]\nallow_core_downgrade = true\nephemeral = ["vault/01-memory"]\n',
+                    encoding="utf-8",
+                )
+                os.replace(tmp, hpath)
+            return res
+
+        with mock.patch.object(CFG, "_load_toml_dict", side_effect=atomic_swap_loader):
+            policy = P.resolve_planes(self.root)
+
+        self.assertEqual(read_counts.get("hardening.toml"), 1)
+        self.assertEqual(read_counts.get("paths.local.toml"), 1)
+        # Policy reflects rev1 consistently, never rev2
+        self.assertEqual(P.classify_path("vault/rev1-imm/a.md", policy=policy), "immutable")
+        self.assertEqual(P.classify_path("vault/rev1-eph/a.md", policy=policy), "ephemeral")
+        self.assertEqual(P.classify_path("vault/rev2-imm/a.md", policy=policy), "curated")
+        self.assertEqual(P.classify_path("vault/01-memory/dialogue/2026-12-30__agy.md", policy=policy), "immutable")
+
+    def test_rel_path_round_trip_and_deterministic_relative_classification(self) -> None:
+        self._init_en_vault()
+        # Even if a stray repo-level 01-memory or 02-spaces/scratch exists, vault-relative paths
+        # must resolve deterministically against vault_dir.
+        (self.root / "01-memory" / "dialogue").mkdir(parents=True)
+        (self.root / "02-spaces" / "scratch").mkdir(parents=True)
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            '[planes]\nephemeral = ["02-spaces/scratch"]\n',
+            encoding="utf-8",
+        )
+        policy = P.resolve_planes(self.root)
+        self.assertEqual(P.classify_path("01-memory/dialogue/file.md", policy=policy), "immutable")
+        self.assertEqual(P.classify_path("02-spaces/scratch/item.md", policy=policy), "ephemeral")
+        for b in policy.bindings:
+            self.assertEqual(P.classify_path(b.rel_path, policy=policy), b.plane, b.rel_path)
+
+        # Custom --vault directory round-trip
+        custom_vault = (Path(self.tmp.name) / "external_vault").resolve()
+        for rel in (
+            "00-principles",
+            "01-memory/dialogue",
+            "02-spaces/cognition/formal",
+            "02-spaces/knowledge",
+            "02-spaces/assets",
+            "02-spaces/leverage",
+            "02-spaces/safeguards",
+            "02-spaces/state/live-notes",
+            "02-spaces/state/daily",
+            "02-spaces/state/timeline",
+        ):
+            (custom_vault / rel).mkdir(parents=True, exist_ok=True)
+        custom_policy = P.resolve_planes(self.root, vault=custom_vault)
+        self.assertEqual(P.classify_path("01-memory/dialogue/file.md", policy=custom_policy), "immutable")
+        self.assertEqual(P.classify_path("vault/01-memory/dialogue/file.md", policy=custom_policy), "immutable")
+        self.assertEqual(P.classify_path("02-spaces/scratch/item.md", policy=custom_policy), "ephemeral")
+        for b in custom_policy.bindings:
+            self.assertEqual(P.classify_path(b.rel_path, policy=custom_policy), b.plane, b.rel_path)
 
     def test_symlink_escape_rejection(self) -> None:
         self._init_en_vault()
@@ -343,6 +447,76 @@ ephemeral = ["vault/02-spaces/knowledge/scratch", "vault/tie-curated", "vault/ti
 
         again = P.suppress_entry("dialogue/2026-12-30__agy.md#id-new", "second call", repo_root=self.root)
         self.assertEqual(again["status"], "already_suppressed")
+
+    def test_load_suppressed_entries_fails_closed_on_read_or_decode_error(self) -> None:
+        # Absent file returns empty sets
+        self.assertEqual(P.load_suppressed_entries(self.root), (frozenset(), frozenset()))
+
+        supp_file = self.root / ".runtime" / "capture_suppressed_ids.txt"
+        # Invalid UTF-8 raises PlaneError (RuntimeError)
+        supp_file.write_bytes(b"\xff\xfe\xfd")
+        with self.assertRaises(P.PlaneError):
+            P.load_suppressed_entries(self.root)
+        supp_file.unlink()
+
+        # Directory instead of file (OSError / IsADirectoryError) raises PlaneError
+        supp_file.mkdir()
+        with self.assertRaises(P.PlaneError):
+            P.load_suppressed_entries(self.root)
+        supp_file.rmdir()
+
+        # Simulated PermissionError raises PlaneError
+        supp_file.write_text("id-1\n", encoding="utf-8")
+        orig_read_text = Path.read_text
+
+        def fail_on_supp(path_self: Path, *args, **kwargs):
+            if path_self == supp_file:
+                raise PermissionError("denied")
+            return orig_read_text(path_self, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=fail_on_supp):
+            with self.assertRaises(P.PlaneError):
+                P.load_suppressed_entries(self.root)
+        supp_file.unlink()
+
+        # Broken symlink raises PlaneError
+        try:
+            os.symlink(self.root / ".runtime" / "missing_target.txt", supp_file)
+        except OSError:
+            pass
+        else:
+            with self.assertRaises(P.PlaneError):
+                P.load_suppressed_entries(self.root)
+
+    def test_suppress_entry_rejects_malformed_targets_and_concurrent_writes(self) -> None:
+        for bad_target in (
+            "",
+            "   ",
+            "#entry",
+            "  #entry",
+            "a #b",
+            "a\t#b",
+            "line1\nline2",
+            "dialogue/2026-12-30.md#",
+            "#id-only",
+        ):
+            with self.assertRaises(ValueError, msg=f"expected ValueError for {bad_target!r}"):
+                P.suppress_entry(bad_target, "bad target test", repo_root=self.root)
+
+        self.assertFalse((self.root / ".runtime" / "capture_suppressed_ids.txt").exists())
+
+        targets = [f"dialogue/2026-12-30__agy.md#concurrent-{i:02d}" for i in range(12)]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(
+                pool.map(
+                    lambda t: P.suppress_entry(t, "concurrent test", repo_root=self.root),
+                    targets,
+                )
+            )
+        self.assertTrue(all(r["status"] == "suppressed" for r in results))
+        self.assertTrue((self.root / ".runtime" / "cache" / "locks" / "suppressed_ids.lock").exists())
+        _, coords = P.load_suppressed_entries(self.root)
+        self.assertEqual(coords, frozenset(targets))
 
     def test_seal_and_gc_config_loaders_and_hub_preserved(self) -> None:
         # Absent hardening.toml -> SealConfig(mode="off", configured=False)

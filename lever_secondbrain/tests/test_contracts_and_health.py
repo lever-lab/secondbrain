@@ -12,6 +12,7 @@ import importlib
 import json
 import re
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -242,11 +243,45 @@ class HealthContractMonitoringTests(unittest.TestCase):
 
         rep = H.collect_health(self.root)
         self.assertEqual(rep["status"], "attention")
+        self.assertTrue(rep["gc"]["available"])
         self.assertGreater(rep["gc"]["runtime_bytes"], 0)
         self.assertEqual(len(rep["gc"]["oversized_logs"]), 1)
         self.assertEqual(rep["gc"]["oversized_logs"][0]["name"], "jobs.log")
         self.assertEqual(rep["gc"]["cursor_compactable_entries"], 1)
         self.assertTrue(any("oversized log" in w for w in rep["warnings"]))
+
+    def test_gc_import_error_reports_unavailable_and_attention(self) -> None:
+        import lever_secondbrain.runtime as runtime_pkg
+
+        had_attr = hasattr(runtime_pkg, "gc")
+        orig_attr = getattr(runtime_pkg, "gc", None)
+        if had_attr:
+            delattr(runtime_pkg, "gc")
+        try:
+            with mock.patch.dict(sys.modules, {"lever_secondbrain.runtime.gc": None}):
+                rep = H.collect_health(self.root)
+        finally:
+            if had_attr:
+                setattr(runtime_pkg, "gc", orig_attr)
+
+        self.assertEqual(rep["status"], "attention")
+        self.assertIs(rep["gc"]["available"], False)
+        self.assertIn("error", rep["gc"])
+        self.assertTrue(rep["gc"]["error"])
+        self.assertTrue(any("gc health unavailable" in w for w in rep["warnings"]))
+        self.assertIn("available=false", H._format_text(rep))
+
+    def test_gc_runtime_error_reports_unavailable_and_attention(self) -> None:
+        with mock.patch(
+            "lever_secondbrain.runtime.gc.collect_gc_status",
+            side_effect=OSError("mock gc io failure"),
+        ):
+            rep = H.collect_health(self.root)
+
+        self.assertEqual(rep["status"], "attention")
+        self.assertIs(rep["gc"]["available"], False)
+        self.assertIn("mock gc io failure", rep["gc"]["error"])
+        self.assertTrue(any("gc status check error: mock gc io failure" in w for w in rep["warnings"]))
 
     def test_stale_primary_alias_triggers_degraded(self) -> None:
         self._write_jobs({

@@ -160,25 +160,10 @@ def record_access(
     payload = (json.dumps(entry, ensure_ascii=True, separators=(",", ":")) + "\n").encode("utf-8")
     path = audit_log_path(repo_root)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.is_file():
-            try:
-                from lever_secondbrain.runtime.config import GCConfig, load_gc_config
-                from lever_secondbrain.runtime.gc import rotate_log_file
+        from lever_secondbrain.runtime.gc import append_log_with_rotation
 
-                try:
-                    cfg = load_gc_config(Path(repo_root))
-                    max_bytes, keep = cfg.log_max_bytes, cfg.log_rotations
-                except (OSError, ValueError):
-                    defaults = GCConfig()
-                    max_bytes, keep = defaults.log_max_bytes, defaults.log_rotations
-                rotate_log_file(path, max_bytes=max_bytes, keep=keep)
-            except (OSError, ValueError):
-                pass
-        with path.open("ab") as fh:
-            fh.write(payload)
-        return True
-    except OSError:
+        return append_log_with_rotation(path, payload, repo_root=Path(repo_root))
+    except (OSError, ValueError):
         return False
 
 

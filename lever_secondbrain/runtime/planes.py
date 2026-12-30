@@ -36,7 +36,11 @@ SUPPRESSED_IDS_FILENAME = "capture_suppressed_ids.txt"
 _INLINE_COMMENT_RE = re.compile(r"\s+#.*$")
 
 
-class PlaneViolationError(RuntimeError):
+class PlaneError(RuntimeError):
+    """Base error for three-plane policy or suppression registry failures."""
+
+
+class PlaneViolationError(PlaneError):
     """Raised when an operation attempts an unauthorized mutation of an immutable/protected path."""
 
 
@@ -57,6 +61,8 @@ class PlanePolicy:
     vault_dir: Path
     bindings: tuple[PlaneBinding, ...]
     overrides_configured: bool
+    vault_prefix: str = "vault"
+    runtime_prefix: str = ".runtime"
 
 
 def _is_under(path: Path, base: Path) -> bool:
@@ -77,27 +83,52 @@ def _rel_posix(path: Path, vault_dir: Path, repo_root: Path) -> str:
     return path.as_posix()
 
 
-def _resolve_override_candidate(raw: str, root: Path, vdir: Path, vault_cfg_rel: str) -> Path:
-    raw_path = Path(raw)
-    if raw_path.is_absolute():
-        return raw_path
+def _normalize_rel_posix(raw: str) -> str:
     posix_raw = raw.replace("\\", "/")
     while posix_raw.startswith("./"):
         posix_raw = posix_raw[2:]
-    if posix_raw == ".runtime" or posix_raw.startswith(".runtime/"):
-        return root / raw
-    if vault_cfg_rel and (posix_raw == vault_cfg_rel or posix_raw.startswith(vault_cfg_rel + "/")):
-        suffix = posix_raw[len(vault_cfg_rel) :].lstrip("/")
-        return (vdir / suffix) if suffix else vdir
-    root_cand = root / raw
-    if root_cand.exists() or root_cand.is_symlink():
-        return root_cand
-    return vdir / raw
+    return posix_raw
+
+
+def _match_prefix(posix_raw: str, prefix: str) -> str | None:
+    if not prefix:
+        return None
+    if posix_raw == prefix:
+        return ""
+    if posix_raw.startswith(prefix + "/"):
+        return posix_raw[len(prefix) + 1 :].lstrip("/")
+    return None
+
+
+def _resolve_override_candidate(
+    raw: str,
+    root: Path,
+    vdir: Path,
+    vault_cfg_rel: str,
+    runtime_cfg_rel: str = ".runtime",
+) -> Path:
+    raw_path = Path(raw)
+    if raw_path.is_absolute():
+        return raw_path
+    posix_raw = _normalize_rel_posix(raw)
+    if not posix_raw or posix_raw == ".":
+        return vdir
+    parts = Path(posix_raw).parts
+    if parts and parts[0] == "..":
+        return root / posix_raw
+    for rpfx in (".runtime", runtime_cfg_rel):
+        if _match_prefix(posix_raw, rpfx) is not None:
+            return root / posix_raw
+    for vpfx in (vault_cfg_rel, vdir.name, "vault"):
+        suffix = _match_prefix(posix_raw, vpfx)
+        if suffix is not None:
+            return (vdir / suffix) if suffix else vdir
+    return vdir / posix_raw
 
 
 def resolve_planes(repo_root: Path | None = None, vault: Path | None = None) -> PlanePolicy:
     """Resolve the active three-plane policy dynamically for ``repo_root`` and optional ``vault``."""
-    from lever_secondbrain.capture.writer import load_paths, load_paths_config
+    from lever_secondbrain.capture.writer import load_paths
     from lever_secondbrain.knowledge import store as knowledge_store
     from lever_secondbrain.runtime import config as runtime_config
     from lever_secondbrain.runtime import paths as runtime_paths
@@ -106,13 +137,34 @@ def resolve_planes(repo_root: Path | None = None, vault: Path | None = None) -> 
     from lever_secondbrain.views import timeline as views_timeline
 
     root = runtime_paths.repo_root_of(repo_root)
-    cfg = load_paths_config(root)
+
+    # Single-snapshot reads of hardening.toml and paths.local.toml to prevent torn reads.
+    hardening_data = runtime_config._load_toml_dict(runtime_config.hardening_config_path(root))
+    local_paths_data = runtime_config._load_toml_dict(root / ".runtime" / "paths.local.toml")
+
+    paths_toml = root / "lever_secondbrain" / "paths.toml"
+    if not paths_toml.is_file():
+        pkg_paths = Path(__file__).resolve().parents[1] / "paths.toml"
+        if pkg_paths.is_file():
+            paths_toml = pkg_paths
+    cfg = runtime_config._load_toml_dict(paths_toml) or {}
+    if local_paths_data:
+        for section, values in local_paths_data.items():
+            if isinstance(values, dict):
+                merged_sec = dict(cfg.get(section, {})) if isinstance(cfg.get(section), dict) else {}
+                merged_sec.update(values)
+                cfg[section] = merged_sec
+
+    text_cfg = cfg.get("text", {}) or {}
+    runtime_cfg = cfg.get("runtime", {}) or {}
+    vault_cfg_rel = str(text_cfg.get("vault") or "vault").rstrip("/")
+    runtime_cfg_rel = str(runtime_cfg.get("root") or ".runtime").rstrip("/")
+
     raw_paths = load_paths(root)
-    vdir = vault.resolve() if vault is not None else raw_paths["vault"].resolve()
-    rdir = raw_paths["runtime"].resolve()
-    logs_dir = raw_paths["logs"].resolve()
-    cache_dir = raw_paths["cache"].resolve()
-    vault_cfg_rel = str((cfg.get("text", {}) or {}).get("vault") or "vault").rstrip("/")
+    vdir = vault.resolve() if vault is not None else (root / vault_cfg_rel).resolve()
+    rdir = (root / runtime_cfg_rel).resolve()
+    logs_dir = (root / str(runtime_cfg.get("logs") or raw_paths["logs"])).resolve()
+    cache_dir = (root / str(runtime_cfg.get("cache") or raw_paths["cache"])).resolve()
 
     pdir = runtime_paths.principles_dir(root, vdir).resolve()
     mdir = runtime_paths.memory_dir(root, vdir).resolve()
@@ -147,23 +199,25 @@ def resolve_planes(repo_root: Path | None = None, vault: Path | None = None) -> 
         seal_mode: Literal["readonly", "append_grace", "none"],
         *,
         derived_marker_required: bool = False,
-    ) -> None:
+    ) -> PlaneBinding:
         resolved = path.resolve()
-        bindings.append(
-            PlaneBinding(
-                plane=plane,
-                path=resolved,
-                rel_path=_rel_posix(resolved, vdir, root),
-                kind=kind,
-                seal_mode=seal_mode,
-                protected_from_gc=(plane in ("immutable", "curated")),
-                derived_marker_required=derived_marker_required,
-            )
+        b = PlaneBinding(
+            plane=plane,
+            path=resolved,
+            rel_path=_rel_posix(resolved, vdir, root),
+            kind=kind,
+            seal_mode=seal_mode,
+            protected_from_gc=(plane in ("immutable", "curated")),
+            derived_marker_required=derived_marker_required,
         )
+        bindings.append(b)
+        return b
 
     # 1. Immutable defaults
-    add_binding("immutable", pdir, "dir", "readonly")
-    add_binding("immutable", mdir, "dir", "append_grace")
+    core_default_bindings: list[PlaneBinding] = [
+        add_binding("immutable", pdir, "dir", "readonly"),
+        add_binding("immutable", mdir, "dir", "append_grace"),
+    ]
 
     # 2. Curated defaults
     for path_item, kind in (
@@ -210,10 +264,15 @@ def resolve_planes(repo_root: Path | None = None, vault: Path | None = None) -> 
     add_binding("ephemeral", cache_dir, "dir", "none")
     add_binding("ephemeral", rdir / "tmp", "dir", "none")
 
-    # 4. User custom [planes] overrides and [seal].immutable_extra
-    overrides = runtime_config.load_plane_overrides(root)
-    allow_downgrade = runtime_config.load_plane_allow_core_downgrade(root)
-    seal_cfg = runtime_config.load_seal_config(root)
+    # 4. User custom [planes] overrides and [seal].immutable_extra from single snapshot
+    plane_sources: list[tuple[str, dict[str, Any]]] = []
+    for label, data in (("hardening.toml", hardening_data), ("paths.local.toml", local_paths_data)):
+        extracted = runtime_config.extract_plane_section(data, label)
+        if extracted is not None:
+            plane_sources.append(extracted)
+    overrides = runtime_config.parse_plane_overrides(plane_sources)
+    allow_downgrade = runtime_config.parse_plane_allow_core_downgrade(plane_sources)
+    seal_cfg = runtime_config.parse_seal_config(hardening_data)
 
     custom_entries: list[tuple[PlaneName, str]] = []
     for plane in ("immutable", "curated", "ephemeral"):
@@ -225,9 +284,10 @@ def resolve_planes(repo_root: Path | None = None, vault: Path | None = None) -> 
     resolved_root = root.resolve()
     resolved_vault = vdir.resolve()
     core_immutable_dirs = (pdir, mdir)
+    core_default_ids = {id(b) for b in core_default_bindings}
 
     for plane, raw in custom_entries:
-        candidate = _resolve_override_candidate(raw, root, vdir, vault_cfg_rel)
+        candidate = _resolve_override_candidate(raw, root, vdir, vault_cfg_rel, runtime_cfg_rel)
         try:
             resolved_cand = candidate.resolve(strict=False)
         except OSError as exc:
@@ -246,10 +306,10 @@ def resolve_planes(repo_root: Path | None = None, vault: Path | None = None) -> 
                         "(set [planes].allow_core_downgrade = true to override)"
                     )
 
-        if allow_downgrade and plane in ("curated", "ephemeral"):
+        if allow_downgrade and plane in ("curated", "ephemeral") and resolved_cand in core_immutable_dirs:
             bindings = [
                 b for b in bindings
-                if not (b.plane == "immutable" and b.path == resolved_cand)
+                if not (id(b) in core_default_ids and b.path == resolved_cand)
             ]
 
         kind: Literal["dir", "file"] = "file" if resolved_cand.is_file() else "dir"
@@ -272,6 +332,8 @@ def resolve_planes(repo_root: Path | None = None, vault: Path | None = None) -> 
         vault_dir=resolved_vault,
         bindings=tuple(bindings),
         overrides_configured=overrides_configured,
+        vault_prefix=vault_cfg_rel,
+        runtime_prefix=runtime_cfg_rel,
     )
 
 
@@ -279,12 +341,24 @@ def _target_candidate(target: Path | str, policy: PlanePolicy) -> Path:
     raw = Path(target)
     if raw.is_absolute():
         return raw
-    parts = raw.parts
-    if parts and parts[0] == policy.vault_dir.name:
-        expected_default = policy.repo_root / policy.vault_dir.name
-        if policy.vault_dir != expected_default:
-            return policy.vault_dir / Path(*parts[1:]) if len(parts) > 1 else policy.vault_dir
-    return policy.repo_root / raw
+    posix_raw = _normalize_rel_posix(str(target))
+    if not posix_raw or posix_raw == ".":
+        return policy.vault_dir
+    parts = Path(posix_raw).parts
+    if parts and parts[0] == "..":
+        return policy.repo_root / posix_raw
+    for rpfx in (".runtime", policy.runtime_prefix):
+        if _match_prefix(posix_raw, rpfx) is not None:
+            return policy.repo_root / posix_raw
+    for vpfx in (policy.vault_prefix, policy.vault_dir.name, "vault"):
+        suffix = _match_prefix(posix_raw, vpfx)
+        if suffix is not None:
+            return (policy.vault_dir / suffix) if suffix else policy.vault_dir
+    for binding in policy.bindings:
+        if not _is_under(binding.path, policy.vault_dir) and _is_under(binding.path, policy.repo_root):
+            if posix_raw == binding.rel_path or posix_raw.startswith(binding.rel_path + "/"):
+                return policy.repo_root / posix_raw
+    return policy.vault_dir / posix_raw
 
 
 def _binding_matches(resolved: Path, binding: PlaneBinding) -> bool:
@@ -435,13 +509,15 @@ def _parse_suppressed_lines(lines: list[str]) -> tuple[frozenset[str], frozenset
 def load_suppressed_entries(repo_root: Path | None = None) -> tuple[frozenset[str], frozenset[str]]:
     """Load suppressed entry_ids and full coordinates from ``capture_suppressed_ids.txt``."""
     path = _suppressed_file_path(repo_root)
-    if not path.is_file():
-        return frozenset(), frozenset()
+    if path.is_symlink() and not path.exists():
+        raise PlaneError(f"broken symlink for suppression registry: {path}")
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return frozenset(), frozenset()
-    return _parse_suppressed_lines(lines)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PlaneError(f"cannot read suppression registry {path}: {exc}") from exc
+    return _parse_suppressed_lines(text.splitlines())
 
 
 def is_entry_suppressed(
@@ -485,6 +561,31 @@ def _atomic_write_text(path: Path, text: str) -> None:
         raise
 
 
+def _validate_suppress_target(target: str) -> str:
+    raw = str(target or "")
+    if "\n" in raw or "\r" in raw:
+        raise ValueError("suppress target must be a single line")
+    target_clean = raw.strip()
+    if not target_clean:
+        raise ValueError("suppress target must not be empty")
+    if target_clean.startswith("#"):
+        raise ValueError("suppress target must not start with '#'")
+    if re.search(r"\s#", target_clean):
+        raise ValueError("suppress target must not contain whitespace followed by '#'")
+    if "#" in target_clean:
+        rel_part, id_part = target_clean.rsplit("#", 1)
+        if not rel_part.strip() or not id_part.strip():
+            raise ValueError(f"malformed coordinate target {target_clean!r}")
+    parsed_ids, parsed_coords = _parse_suppressed_lines([target_clean])
+    if "#" in target_clean:
+        if parsed_coords != frozenset({target_clean}) or parsed_ids:
+            raise ValueError(f"suppress target failed round-trip validation: {target_clean!r}")
+    else:
+        if parsed_ids != frozenset({target_clean}) or parsed_coords:
+            raise ValueError(f"suppress target failed round-trip validation: {target_clean!r}")
+    return target_clean
+
+
 def suppress_entry(
     target: str,
     reason: str,
@@ -496,9 +597,7 @@ def suppress_entry(
     from lever_secondbrain.capture.writer import load_paths
     from lever_secondbrain.runtime.paths import repo_root_of
 
-    target_clean = " ".join(str(target or "").splitlines()).strip()
-    if not target_clean:
-        raise ValueError("suppress target must not be empty")
+    target_clean = _validate_suppress_target(target)
     reason_clean = " ".join(str(reason or "").splitlines()).strip()
     if not reason_clean:
         raise ValueError("suppress reason must not be empty")
@@ -507,7 +606,7 @@ def suppress_entry(
     root = repo_root_of(repo_root)
     paths = load_paths(root)
     supp_path = paths["runtime"] / SUPPRESSED_IDS_FILENAME
-    lock_path = paths["runtime"] / "locks" / "capture_suppressed.lock"
+    lock_path = paths["cache"] / "locks" / "suppressed_ids.lock"
     iso_ts = dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
     def _already_present(ids: frozenset[str], coords: frozenset[str]) -> bool:
@@ -526,9 +625,14 @@ def suppress_entry(
         }
 
     with file_lock(lock_path):
-        existing_text = ""
-        if supp_path.is_file():
+        if supp_path.is_symlink() and not supp_path.exists():
+            raise PlaneError(f"broken symlink for suppression registry: {supp_path}")
+        try:
             existing_text = supp_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            existing_text = ""
+        except (OSError, UnicodeDecodeError) as exc:
+            raise PlaneError(f"cannot read suppression registry {supp_path}: {exc}") from exc
         ids, coords = _parse_suppressed_lines(existing_text.splitlines())
         if _already_present(ids, coords):
             return {
@@ -635,7 +739,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"{rep['status']}: {rep['target']} ({rep['path']})")
             return 0
-    except (PlaneViolationError, ValueError) as exc:
+    except (PlaneError, ValueError) as exc:
         if getattr(args, "json", False):
             print(json.dumps({"error": str(exc)}, ensure_ascii=False))
         else:

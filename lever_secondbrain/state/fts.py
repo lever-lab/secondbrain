@@ -307,7 +307,6 @@ def _populate_index(
     mdir: Path,
     *,
     reset: bool,
-    suppressed: tuple[frozenset[str], frozenset[str]] | None = None,
 ) -> dict[str, int]:
     now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     known = {} if reset else {row["path"]: row for row in conn.execute("SELECT path, mtime, size FROM files")}
@@ -326,14 +325,12 @@ def _populate_index(
             files_skipped += 1
             continue
         try:
-            hits = reader._parse_file(md, mdir, suppressed=suppressed)
+            hits = reader._parse_file(md, mdir)
         except OSError:
             hits = []
         conn.execute("DELETE FROM entries WHERE path = ?", (rel,))
         rows = []
         for hit in hits:
-            if suppressed is not None and is_entry_suppressed(hit.entry_id, hit.coordinate, suppressed):
-                continue
             body = _strip_meta(hit.content)
             if not body:
                 continue
@@ -386,7 +383,6 @@ def index_memory(
     if not mdir.is_dir():
         raise StateError("01-memory directory not found: " + str(mdir))
 
-    suppressed = load_suppressed_entries(root)
     lock_file = db.parent / ".fts5.lock"
     with _fts_write_lock(lock_file):
         _sweep_stale_rebuild_files(db.parent)
@@ -400,7 +396,7 @@ def index_memory(
                 # Build in DELETE mode and checkpoint before atomic replace so no
                 # orphan -wal/-shm sidecars can corrupt the swapped database.
                 conn = _connect(tmp_db, ensure_schema=True, journal_mode="DELETE")
-                stats = _populate_index(conn, mdir, reset=True, suppressed=suppressed)
+                stats = _populate_index(conn, mdir, reset=True)
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 conn.execute("PRAGMA journal_mode=DELETE")
                 conn.close()
@@ -416,7 +412,7 @@ def index_memory(
         else:
             conn = _connect(db, ensure_schema=True, journal_mode="WAL")
             try:
-                stats = _populate_index(conn, mdir, reset=False, suppressed=suppressed)
+                stats = _populate_index(conn, mdir, reset=False)
             finally:
                 conn.close()
 

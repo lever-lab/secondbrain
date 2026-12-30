@@ -378,15 +378,13 @@ def load_suppressed_ids(paths: dict[str, Path]) -> set[str]:
 
     Optional runtime file ``<runtime>/capture_suppressed_ids.txt`` (one entry_id or
     ``<rel_file>#<entry_id>`` coordinate per line, ``#`` comments allowed).
-    A missing or unreadable file means no suppression.
+    A missing file means no suppression; an existing unreadable/corrupt file
+    fails closed instead of silently bypassing suppression.
     """
     path = paths["runtime"] / SUPPRESSED_IDS_FILENAME
-    if not path.is_file():
+    if not path.exists() and not path.is_symlink():
         return set()
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return set()
+    lines = path.read_text(encoding="utf-8").splitlines()
     from lever_secondbrain.runtime import planes as runtime_planes
 
     ids, coords = runtime_planes._parse_suppressed_lines(lines)
@@ -471,7 +469,6 @@ def append_entries(entries: list[CaptureEntry], repo_root: Path | None = None) -
                     out.write("".join(chunks))
                     out.flush()
                     os.fsync(out.fileno())
-                _update_cursors_batch(paths["cursors"], cursor_updates)
                 try:
                     from lever_secondbrain.runtime import config as runtime_config
                     from lever_secondbrain.runtime import seal as runtime_seal
@@ -481,6 +478,7 @@ def append_entries(entries: list[CaptureEntry], repo_root: Path | None = None) -
                         runtime_seal.apply_soft_after_write(dest, repo_root=paths["root"])
                 except Exception as exc:  # noqa: BLE001 - best-effort soft seal must never abort capture
                     _LOGGER.warning("soft-seal after write failed for %s: %s", dest, exc)
+                _update_cursors_batch(paths["cursors"], cursor_updates)
 
     return [r for r in results if r is not None]
 

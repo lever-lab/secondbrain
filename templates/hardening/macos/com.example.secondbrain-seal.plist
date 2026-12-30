@@ -2,9 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Root LaunchDaemon template for nightly hard OS sealing on macOS (`SF_APPEND` / `SF_IMMUTABLE`).
-  Do NOT load directly from this repository. Replace every __PLACEHOLDER__, install
-  to /Library/LaunchDaemons/ with root:wheel 0644 ownership, and audit seal_nightly.sh
-  before loading via `sudo launchctl bootstrap system`.
+  Security boundary: stage a root:wheel read-only copy of `lever_secondbrain/` and
+  `seal_nightly.sh` in `/usr/local/libexec/secondbrain-seal/` (NOT inside a user-writable
+  repo checkout) before loading via `sudo launchctl bootstrap system`.
+  Replace every __PLACEHOLDER__ before installing to /Library/LaunchDaemons/ (root:wheel 0644).
 -->
 <plist version="1.0">
 <dict>
@@ -14,16 +15,18 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>__REPO_ROOT__/templates/hardening/macos/seal_nightly.sh</string>
+    <string>/usr/local/libexec/secondbrain-seal/seal_nightly.sh</string>
   </array>
 
   <key>WorkingDirectory</key>
-  <string>__REPO_ROOT__</string>
+  <string>/usr/local/libexec/secondbrain-seal/code</string>
 
   <key>EnvironmentVariables</key>
   <dict>
     <key>SECONDBRAIN_ROOT</key>
     <string>__REPO_ROOT__</string>
+    <key>SECONDBRAIN_CODE_DIR</key>
+    <string>/usr/local/libexec/secondbrain-seal/code</string>
     <key>PYTHON_BIN</key>
     <string>__PYTHON_BIN__</string>
   </dict>

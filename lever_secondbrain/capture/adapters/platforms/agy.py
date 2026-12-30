@@ -45,7 +45,12 @@ _TRAILING_RUNTIME_RE = re.compile(
     re.DOTALL,
 )
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+_SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 DEFAULT_SETTLE_SECONDS = 180.0
+
+
+def _valid_sha256(value: Any) -> bool:
+    return isinstance(value, str) and bool(_SHA256_HEX_RE.fullmatch(value))
 
 
 def unwrap_user_request(content: str) -> str:
@@ -367,8 +372,8 @@ class AgyAdapter:
             cleaned = dict(src_meta)
             raw_legacy = cleaned.pop("last_user_content", None)
             existing_sha = cleaned.get("last_user_sha256")
-            if isinstance(existing_sha, str) and existing_sha.strip():
-                cleaned["last_user_sha256"] = existing_sha.strip()
+            if _valid_sha256(existing_sha):
+                cleaned["last_user_sha256"] = existing_sha
             else:
                 cleaned.pop("last_user_sha256", None)
                 if isinstance(raw_legacy, str) and raw_legacy:
@@ -404,8 +409,8 @@ class AgyAdapter:
         prev_user_sha: str | None = None
         if start_offset > 0:
             raw_sha = meta.get("last_user_sha256")
-            if isinstance(raw_sha, str) and raw_sha.strip():
-                prev_user_sha = raw_sha.strip()
+            if _valid_sha256(raw_sha):
+                prev_user_sha = raw_sha
             else:
                 legacy_text = meta.get("last_user_content")
                 if isinstance(legacy_text, str) and legacy_text:

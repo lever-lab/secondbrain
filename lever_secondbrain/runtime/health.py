@@ -255,6 +255,7 @@ def _collect_seal_health(root: Path, vault: Path | None) -> tuple[dict[str, Any]
 
 def _collect_gc_health(root: Path, vault: Path | None) -> tuple[dict[str, Any], str | None]:
     default_gc: dict[str, Any] = {
+        "available": False,
         "runtime_bytes": 0,
         "cursor_bytes": 0,
         "oversized_logs": [],
@@ -265,8 +266,10 @@ def _collect_gc_health(root: Path, vault: Path | None) -> tuple[dict[str, Any], 
     }
     try:
         from lever_secondbrain.runtime import gc as GC
-    except ImportError:
-        return default_gc, None
+    except ImportError as exc:
+        err_gc = dict(default_gc)
+        err_gc["error"] = str(exc)
+        return err_gc, f"gc health unavailable: {exc}"
     try:
         raw = GC.collect_gc_status(root, vault=vault)
     except (ValueError, OSError, RuntimeError) as exc:
@@ -275,6 +278,7 @@ def _collect_gc_health(root: Path, vault: Path | None) -> tuple[dict[str, Any], 
         return err_gc, f"gc status check error: {exc}"
 
     return {
+        "available": True,
         "runtime_bytes": int(raw.get("runtime_bytes") or 0),
         "cursor_bytes": int(raw.get("cursor_bytes") or 0),
         "oversized_logs": list(raw.get("oversized_logs") or []),
@@ -635,8 +639,9 @@ def _format_text(rep: dict[str, Any]) -> str:
         )
     gc = rep.get("gc") or {}
     if gc:
+        avail_prefix = "available=false " if gc.get("available") is False else ""
         lines.append(
-            f"  gc      : runtime_bytes={int(gc.get('runtime_bytes') or 0)} "
+            f"  gc      : {avail_prefix}runtime_bytes={int(gc.get('runtime_bytes') or 0)} "
             f"cursor_bytes={int(gc.get('cursor_bytes') or 0)} "
             f"oversized_logs={len(gc.get('oversized_logs') or [])} "
             f"idle_dirs={len(gc.get('idle_dirs_over_threshold') or [])} "

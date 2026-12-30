@@ -15,6 +15,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from lever_secondbrain.capture import writer as CW
 from lever_secondbrain.capture.validator import validate_file
 from lever_secondbrain.capture.writer import CaptureEntry, append_entry
 from lever_secondbrain.knowledge import consolidate as KC
@@ -354,8 +355,168 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
         moc.unlink()
         crep1 = KC.consolidate(repo_root=self.root, lang="en", write_moc=True)
         self.assertTrue(crep1["moc_written"])
+        self.assertTrue(moc.read_text(encoding="utf-8").startswith("<!-- sb-cognition-moc-1 "))
         crep2 = KC.consolidate(repo_root=self.root, lang="en", write_moc=True)
         self.assertTrue(crep2["moc_written"])
+
+        # Ordinary hand-written file mentioning `consolidate --write-moc` in lines 1-6 must be refused
+        prose_doc = (
+            "# Personal MOC Guide\n\n"
+            "Run `python3 -m lever_secondbrain.knowledge.cli consolidate --write-moc` weekly.\n"
+            "Keep my manual notes intact.\n"
+        )
+        moc.write_text(prose_doc, encoding="utf-8")
+        with self.assertRaises(KS.KnowledgeError):
+            KC.consolidate(repo_root=self.root, lang="en", write_moc=True)
+        self.assertEqual(moc.read_text(encoding="utf-8"), prose_doc)
+
+    def test_spaced_coordinates_and_suppressed_hash_header(self) -> None:
+        spaced_dir = self.root / "vault" / "01-memory" / "my notes"
+        spaced_dir.mkdir(parents=True)
+        res_valid = append_entry(
+            CaptureEntry(
+                timestamp=dt.datetime(2026, 12, 25, 11, 0),
+                source="note-app",
+                role="note",
+                content="spaced valid note",
+                kind="dialogue",
+                stream_dir="my notes",
+                entry_id="sp-valid",
+            ),
+            repo_root=self.root,
+        )
+        res_supp = append_entry(
+            CaptureEntry(
+                timestamp=dt.datetime(2026, 12, 25, 11, 5),
+                source="note-app",
+                role="note",
+                content="spaced suppressed note",
+                kind="dialogue",
+                stream_dir="my notes",
+                entry_id="sp-supp",
+            ),
+            repo_root=self.root,
+        )
+        RP.suppress_entry(res_supp.coordinate, "withdrawn", repo_root=self.root)
+        bad_spaced = "my notes/2026-12-25__note-app.md#missing-id"
+
+        def fake_llm(system: str, user: str) -> str:
+            return json.dumps({
+                "daily": (
+                    "# Daily digest 2026-12-25\n\ncutoff: 2026-12-25 11:00\n\n"
+                    f"- Kept (`{res_valid.coordinate}`)\n"
+                    f"- Dropped invalid (`{bad_spaced}`)\n"
+                    f"- Dropped suppressed (`{res_supp.coordinate}`)\n"
+                ),
+                "event_index": "# Event index\n\n| Event | Status |",
+                "hot_memory": "# Hot memory\n- item",
+            })
+
+        rep = VB.build_views("2026-12-25", repo_root=self.root, llm=fake_llm)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["sanitized_coords"], 2)
+        self.assertEqual(rep["dropped_invalid_coords"], [bad_spaced, res_supp.coordinate])
+        daily_txt = Path(rep["outputs"]["daily"]).read_text(encoding="utf-8")
+        self.assertIn(res_valid.coordinate, daily_txt)
+        self.assertNotIn(bad_spaced, daily_txt)
+        self.assertNotIn(res_supp.coordinate, daily_txt)
+        first_line = daily_txt.splitlines()[0]
+        self.assertIn(f"suppressed_hash: {rep['suppressed_hash']}", first_line)
+
+        # Suppressing another entry changes suppressed_hash in subsequent digest header
+        RP.suppress_entry(res_valid.coordinate, "withdrawn later", repo_root=self.root)
+        rep2 = VB.build_views("2026-12-25", repo_root=self.root, llm=fake_llm)
+        self.assertNotEqual(rep2["suppressed_hash"], rep["suppressed_hash"])
+
+    def test_build_views_atomic_precheck_rollback_and_concurrent_conflicts(self) -> None:
+        _add_entry(self.root, dt.datetime(2026, 12, 25, 9, 0), "user", "worklog", "u-atom")
+        vdir = self.root / "vault" / "02-spaces" / "state"
+        dpath = vdir / "daily" / "2026-12-25.md"
+        ipath = vdir / "event-index.md"
+        hpath = vdir / "hot-memory.md"
+        tpath = vdir / "timeline" / "2026.md"
+
+        # Seed existing files to verify last-target refusal leaves first 3 untouched
+        dpath.parent.mkdir(parents=True, exist_ok=True)
+        tpath.parent.mkdir(parents=True, exist_ok=True)
+        dpath.write_text("<!-- sb-views-1 derived: old -->\n# Old Daily\n", encoding="utf-8")
+        ipath.write_text("<!-- sb-views-1 derived: old -->\n# Old Index\n", encoding="utf-8")
+        hpath.write_text("<!-- sb-views-1 derived: old -->\n# Old Hot\n", encoding="utf-8")
+        tpath.write_text("# Hand-written timeline\n", encoding="utf-8")
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            '[planes]\ncurated = ["vault/02-spaces/state/timeline/2026.md"]\n',
+            encoding="utf-8",
+        )
+
+        llm_calls = 0
+
+        def counting_llm(system: str, user: str) -> str:
+            nonlocal llm_calls
+            llm_calls += 1
+            return json.dumps({
+                "daily": "# Daily digest 2026-12-25\n\ncutoff: 2026-12-25 09:00",
+                "event_index": "# Event index\n\n| Event | Status |",
+                "hot_memory": "# Hot memory\n- new item",
+            })
+
+        with self.assertRaises(VB.ViewsError):
+            VB.build_views("2026-12-25", repo_root=self.root, llm=counting_llm)
+        self.assertEqual(llm_calls, 0)
+        self.assertIn("# Old Daily", dpath.read_text(encoding="utf-8"))
+        self.assertIn("# Old Index", ipath.read_text(encoding="utf-8"))
+        self.assertIn("# Old Hot", hpath.read_text(encoding="utf-8"))
+
+        # Mid-commit failure on timeline rolls back daily, event_index, and hot_memory
+        (self.root / ".runtime" / "hardening.toml").unlink()
+        tpath.unlink()
+        with mock.patch.object(VB, "upsert_day_events", side_effect=VB.ViewsError("simulated timeline crash")):
+            with self.assertRaises(VB.ViewsError):
+                VB.build_views("2026-12-25", repo_root=self.root, llm=counting_llm)
+        self.assertIn("# Old Daily", dpath.read_text(encoding="utf-8"))
+        self.assertIn("# Old Index", ipath.read_text(encoding="utf-8"))
+        self.assertIn("# Old Hot", hpath.read_text(encoding="utf-8"))
+
+        # Concurrent create conflict on new target via _atomic_write
+        new_target = vdir / "daily" / "2026-12-26.md"
+        orig_create = VB._create_new_exclusive
+
+        def racing_create(path: Path, payload: bytes) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Concurrent writer arrived first\n", encoding="utf-8")
+            orig_create(path, payload)
+
+        with mock.patch.object(VB, "_create_new_exclusive", side_effect=racing_create):
+            with self.assertRaises(VB.ViewsError) as ctx_new:
+                VB._atomic_write(new_target, "<!-- sb-views-1 derived -->\n# Mine\n", repo_root=self.root)
+        self.assertIn("conflict", str(ctx_new.exception))
+        self.assertEqual(new_target.read_text(encoding="utf-8"), "# Concurrent writer arrived first\n")
+
+        # Concurrent replace conflict on existing curated target
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            '[planes]\ncurated = ["vault/02-spaces/state/hot-memory.md"]\n',
+            encoding="utf-8",
+        )
+        orig_replace = VB._replace_existing_atomic
+
+        def racing_replace(path: Path, payload: bytes) -> None:
+            # Simulate concurrent modification before commit check runs
+            raise AssertionError("should have aborted before _replace_existing_atomic")
+
+        orig_inspect = VB._inspect_view_target
+
+        def race_after_inspect(path: Path, *, policy: RP.PlanePolicy):
+            snap = orig_inspect(path, policy=policy)
+            if path == hpath and snap is not None:
+                path.write_text("# Concurrent manual replacement\n", encoding="utf-8")
+            return snap
+
+        with mock.patch.object(VB, "_inspect_view_target", side_effect=race_after_inspect), mock.patch.object(
+            VB, "_replace_existing_atomic", side_effect=racing_replace
+        ):
+            with self.assertRaises(VB.ViewsError) as ctx_rep:
+                VB._atomic_write(hpath, "<!-- sb-views-1 derived -->\n# New Hot\n", repo_root=self.root)
+        self.assertIn("conflict", str(ctx_rep.exception))
+        self.assertEqual(hpath.read_text(encoding="utf-8"), "# Concurrent manual replacement\n")
 
     def test_promote_to_immutable_keep_link_archive_and_guards(self) -> None:
         kdir = self.root / "vault" / "02-spaces" / "knowledge"
@@ -528,6 +689,135 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
         payload2 = json.loads(out2)
         self.assertEqual(payload2["status"], "dry_run")
         self.assertFalse((self.root / "vault" / "02-spaces" / ".git").exists())
+
+    def test_promote_utf8_no_clobber_double_link_suppressed_and_concurrency(self) -> None:
+        kdir = self.root / "vault" / "02-spaces" / "knowledge"
+
+        # 1. Invalid UTF-8 rejected strictly without alteration
+        bad_utf8 = kdir / "bad-utf8.md"
+        bad_bytes = b"\xff\xfe# broken\n"
+        bad_utf8.write_bytes(bad_bytes)
+        with self.assertRaises(RC.CuratedError):
+            RC.promote_to_immutable(self.root, bad_utf8)
+        self.assertEqual(bad_utf8.read_bytes(), bad_bytes)
+
+        # 2. Double-link idempotency (plain + YAML frontmatter): zero duplicate 01-memory entries
+        f_plain = kdir / "double-link-plain.md"
+        f_plain.write_text("# Plain Note\n\nStable body.\n", encoding="utf-8")
+        r1 = RC.promote_to_immutable(self.root, f_plain, post_action="link")
+        r2 = RC.promote_to_immutable(self.root, f_plain, post_action="link")
+        self.assertEqual(r1["status"], "promoted")
+        self.assertEqual(r2["status"], "already_promoted")
+        self.assertEqual(r1["entry_id"], r2["entry_id"])
+        self.assertEqual(r1["coordinate"], r2["coordinate"])
+        self.assertEqual(f_plain.read_text(encoding="utf-8").count("<!-- sb-promoted:"), 1)
+
+        f_fm = kdir / "double-link-fm.md"
+        f_fm.write_text("---\ntitle: FM\n---\n\nBody with frontmatter.\n", encoding="utf-8")
+        rf1 = RC.promote_to_immutable(self.root, f_fm, post_action="link")
+        rf2 = RC.promote_to_immutable(self.root, f_fm, post_action="link")
+        self.assertEqual(rf1["status"], "promoted")
+        self.assertEqual(rf2["status"], "already_promoted")
+        self.assertEqual(rf1["entry_id"], rf2["entry_id"])
+        self.assertEqual(f_fm.read_text(encoding="utf-8").count("<!-- sb-promoted:"), 1)
+
+        # 3. Archive preserves exact bytes (no trailing newline added) & never clobbers existing archive
+        arch_dir = kdir / "_archived"
+        arch_dir.mkdir(parents=True, exist_ok=True)
+        existing_arch = arch_dir / "no-clobber.md"
+        existing_arch.write_bytes(b"ORIGINAL_ARCHIVED_BYTES_DO_NOT_OVERWRITE")
+
+        f_nocl = kdir / "no-clobber.md"
+        raw_no_nl = b"# No Clobber\nExact raw bytes without trailing newline"
+        f_nocl.write_bytes(raw_no_nl)
+        ra = RC.promote_to_immutable(self.root, f_nocl, post_action="archive")
+        self.assertEqual(ra["status"], "promoted")
+        self.assertFalse(f_nocl.exists())
+        self.assertEqual(existing_arch.read_bytes(), b"ORIGINAL_ARCHIVED_BYTES_DO_NOT_OVERWRITE")
+        self.assertNotEqual(Path(ra["archived_path"]), existing_arch)
+        self.assertEqual(Path(ra["archived_path"]).read_bytes(), raw_no_nl)
+
+        # Live-note archive also never clobbers existing _archived/<filename>
+        LN.sync_live_notes(
+            self.root,
+            [{"id": "ln-nocl-1", "title": "Live NoClobber", "folder": "Inbox", "content": "First version"}],
+        )
+        ln_dir = self.root / "vault" / "02-spaces" / "state" / "live-notes"
+        ln_file = next(ln_dir.glob("*ln-nocl*.md" if "ln-nocl" in next(ln_dir.glob("*.md")).name else "*.md"))
+        ln_arch_dir = ln_dir / "_archived"
+        ln_arch_dir.mkdir(parents=True, exist_ok=True)
+        existing_ln_arch = ln_arch_dir / ln_file.name
+        existing_ln_arch.write_bytes(b"PRIOR_LIVE_ARCHIVE")
+        r_ln_arch = RC.promote_to_immutable(self.root, ln_file, post_action="archive")
+        self.assertEqual(r_ln_arch["status"], "frozen")
+        self.assertEqual(existing_ln_arch.read_bytes(), b"PRIOR_LIVE_ARCHIVE")
+        self.assertNotEqual(Path(r_ln_arch["archived_path"]), existing_ln_arch)
+        self.assertTrue(Path(r_ln_arch["archived_path"]).is_file())
+
+        # 4. Suppressed deterministic entry_id does NOT archive/link and reports suppressed
+        f_supp = kdir / "suppressed-promote.md"
+        f_supp.write_text("# Suppressed Promote\n\nShould not archive when suppressed.\n", encoding="utf-8")
+        dry_supp = RC.promote_to_immutable(self.root, f_supp, dry_run=True)
+        RP.suppress_entry(dry_supp["entry_id"], "blocked by user", repo_root=self.root)
+        r_supp = RC.promote_to_immutable(self.root, f_supp, post_action="archive")
+        self.assertFalse(r_supp["ok"])
+        self.assertEqual(r_supp["status"], "suppressed")
+        self.assertIsNone(r_supp["archived_path"])
+        self.assertTrue(f_supp.is_file())
+
+        # 5. Concurrent modification during promote aborts link/archive and preserves source
+        f_conc = kdir / "concurrent-edit.md"
+        f_conc.write_text("# Concurrent\n\nOriginal content.\n", encoding="utf-8")
+        orig_append = CW.append_entry
+
+        def mutating_append(entry: CaptureEntry, repo_root: Path | None = None):
+            res = orig_append(entry, repo_root=repo_root)
+            f_conc.write_text("# Concurrent\n\nUser saved newer content mid-flight!\n", encoding="utf-8")
+            return res
+
+        with mock.patch.object(CW, "append_entry", side_effect=mutating_append):
+            with self.assertRaises(RC.CuratedError) as ctx_conc:
+                RC.promote_to_immutable(self.root, f_conc, post_action="archive")
+        self.assertIn("conflict", str(ctx_conc.exception))
+        self.assertTrue(f_conc.is_file())
+        self.assertIn("User saved newer content mid-flight!", f_conc.read_text(encoding="utf-8"))
+
+        # 6. Per-target plane check blocks .gitignore if specifically bound as immutable
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            '[planes]\nimmutable = ["vault/02-spaces/.gitignore"]\n',
+            encoding="utf-8",
+        )
+        with self.assertRaises(RP.PlaneViolationError):
+            RC.init_curated_git(self.root)
+
+    def test_init_curated_git_dynamic_custom_plane_exclusions(self) -> None:
+        sdir = self.root / "vault" / "02-spaces"
+        custom_imm = sdir / "sealed-records"
+        custom_eph = sdir / "derived-scratch"
+        custom_imm.mkdir(parents=True)
+        custom_eph.mkdir(parents=True)
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            '[planes]\n'
+            'immutable = ["vault/02-spaces/sealed-records"]\n'
+            'ephemeral = ["vault/02-spaces/derived-scratch"]\n',
+            encoding="utf-8",
+        )
+        rep = RC.init_curated_git(self.root)
+        self.assertTrue(rep["ok"])
+        gi_text = (sdir / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("sealed-records/", gi_text)
+        self.assertIn("derived-scratch/", gi_text)
+
+        for ignored_rel in (
+            "sealed-records/frozen.md",
+            "derived-scratch/cache.md",
+        ):
+            proc = subprocess.run(
+                ["git", "-C", str(sdir), "check-ignore", "-q", ignored_rel],
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"expected git to ignore custom plane path {ignored_rel}")
 
 
 if __name__ == "__main__":

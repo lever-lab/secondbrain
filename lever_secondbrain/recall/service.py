@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import hashlib
 import re
 import sqlite3
 import time
@@ -861,7 +862,7 @@ def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | No
                 if m_dt:
                     cdate = m_dt.group(1) or day
                     chhmm = m_dt.group(2)
-                    if _valid_hhmm(chhmm):
+                    if cdate == day and _valid_hhmm(chhmm):
                         try:
                             dt.date.fromisoformat(cdate)
                             return f"{cdate} {chhmm}", cdate, chhmm
@@ -878,13 +879,33 @@ def _parse_daily_cutoff(raw_digest: str, day: str) -> tuple[str | None, str | No
         if m_body:
             cdate = m_body.group(1) or day
             chhmm = m_body.group(2)
-            if _valid_hhmm(chhmm):
+            if cdate == day and _valid_hhmm(chhmm):
                 try:
                     dt.date.fromisoformat(cdate)
                     return f"{cdate} {chhmm}", cdate, chhmm
                 except ValueError:
                     pass
     return None, None, None
+
+
+def _suppression_fingerprint(suppressed: tuple[frozenset[str], frozenset[str]]) -> str | None:
+    ids, coords = suppressed
+    if not ids and not coords:
+        return None
+    payload = "\n".join(sorted(ids) + sorted(coords)).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:12]
+
+
+def _parse_digest_suppressed_hash(raw_digest: str) -> str | None:
+    for line in (raw_digest or "").splitlines()[:5]:
+        s = line.strip()
+        if s.startswith("<!--") and "suppressed_hash:" in s:
+            header_body = s.split("-->", 1)[0]
+            m = re.search(r"suppressed_hash:\s*([0-9a-fA-F]+)", header_body, re.I)
+            if m:
+                return m.group(1).strip().lower()
+            return None
+    return None
 
 
 def _is_after_cutoff(hit: QR.MemoryHit, cutoff_date: str, cutoff_hhmm: str) -> bool:
@@ -1217,6 +1238,17 @@ def trace(
                     roles_set,
                 )
 
+            suppressed = load_suppressed_entries(root)
+            current_supp_hash = _suppression_fingerprint(suppressed)
+            fallback_reason: str | None = None
+            if raw_digest is None:
+                fallback_reason = "daily_digest_missing"
+            elif current_supp_hash is not None:
+                digest_supp_hash = _parse_digest_suppressed_hash(raw_digest)
+                if digest_supp_hash != current_supp_hash:
+                    raw_digest = None
+                    fallback_reason = "suppressed_entries_active"
+
             if raw_digest is None:
                 total_matched = len(day_hits)
                 truncated = total_matched > effective_limit
@@ -1226,7 +1258,7 @@ def trace(
                     "mode": "daily",
                     "date": day,
                     "status": "live_fallback",
-                    "fallback": "daily_digest_missing",
+                    "fallback": fallback_reason or "daily_digest_missing",
                     "digest": None,
                     "digest_path": None,
                     "cutoff": None,
@@ -1240,8 +1272,13 @@ def trace(
                     "entries": [dataclasses.asdict(h) for h in sliced],
                 }
                 if truncated:
+                    reason_label = (
+                        "Daily digest invalidated by active logical suppressions"
+                        if fallback_reason == "suppressed_entries_active"
+                        else f"Daily digest is absent for {day}"
+                    )
                     payload["hint"] = (
-                        f"Daily digest is absent for {day}; live fallback matched {total_matched} entries "
+                        f"{reason_label}; live fallback matched {total_matched} entries "
                         f"across {total_sessions} session(s) and returned first {len(sliced)} "
                         f"(limit={effective_limit}). Inspect session_summary and call "
                         "sb_trace(mode='session', session_id=...) or filter by source/role/stream."

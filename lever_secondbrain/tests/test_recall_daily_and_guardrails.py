@@ -611,9 +611,24 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual([c["coordinate"] for c in ctx["before"]], [res[0].coordinate])
         self.assertEqual([c["coordinate"] for c in ctx["after"]], [res[4].coordinate])
 
-        # Rebuilding FTS index skips suppressed entries at index time too
+        # Rebuilding FTS index keeps suppressed entries indexed and enforces suppression at query time
         idx_stats = F.index_memory(repo_root=self.root, reset=True)
-        self.assertEqual(idx_stats["total_entries"], 3)
+        self.assertEqual(idx_stats["total_entries"], 5)
+        self.assertEqual(F.search("secret_needle_alpha", repo_root=self.root)["count"], 0)
+        self.assertEqual(F.search("secret_needle_beta", repo_root=self.root)["count"], 0)
+
+        # Suppress -> rebuild -> unsuppress -> incremental index -> search restores entry without mtime change
+        supp_path = self.root / ".runtime" / "capture_suppressed_ids.txt"
+        supp_path.write_text(f"# keep only coord_sup_by_coord\n{coord_sup_by_coord}\n", encoding="utf-8")
+        inc_stats = F.index_memory(repo_root=self.root, reset=False)
+        self.assertEqual(inc_stats["files_skipped"], 1)
+        restored_hit = F.search("secret_needle_alpha", repo_root=self.root)
+        self.assertEqual(restored_hit["count"], 1)
+        self.assertEqual(restored_hit["hits"][0]["entry_id"], "sup-by-id")
+        restored_ctx = F.search("middle anchor", context=2, repo_root=self.root)["hits"][0]["context"]
+        self.assertEqual([c["coordinate"] for c in restored_ctx["before"]], [res[0].coordinate, res[1].coordinate])
+        # Restore sup-by-id suppression for downstream assertions
+        PL.suppress_entry("sup-by-id", "re-suppressed", repo_root=self.root)
 
         # 4. recall/service.py trace(vault=...), trace(mode="daily"), and recall(memory_evidence) incl. Hindsight
         alt_vault = self.root / "vault"
@@ -746,6 +761,84 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         self.assertEqual(frames[1]["id"], 2)
         self.assertEqual(frames[1]["error"]["code"], -32602)
         self.assertIn("session_summary", frames[1]["error"]["message"])
+
+    def test_daily_cutoff_date_mismatch_and_suppression_invalidates_stale_digest(self) -> None:
+        # 1. Cross-day mismatched cutoff date (2026-12-30 inside 2026-12-29.md) -> delta_from_start_of_day
+        self.assertEqual(
+            RS._parse_daily_cutoff("<!-- sb-views-1 derived | cutoff: 2026-12-30 23:55 -->\n", "2026-12-29"),
+            (None, None, None),
+        )
+        day = "2026-12-29"
+        tz = dt.timezone(dt.timedelta(hours=8))
+        res = append_entries(
+            [
+                CaptureEntry(
+                    timestamp=dt.datetime(2026, 12, 29, 10, 0, 0, tzinfo=tz),
+                    source="agy",
+                    role="user",
+                    content="Normal entry on 2026-12-29.",
+                    kind="dialogue",
+                    entry_id="d29-keep",
+                    session="sess-29",
+                ),
+                CaptureEntry(
+                    timestamp=dt.datetime(2026, 12, 29, 11, 0, 0, tzinfo=tz),
+                    source="agy",
+                    role="user",
+                    content="WITHDRAWN_DIGEST_SECRET_999 entry on 2026-12-29.",
+                    kind="dialogue",
+                    entry_id="d29-withdraw",
+                    session="sess-29",
+                ),
+            ],
+            repo_root=self.root,
+        )
+        digest_path = self.root / "vault" / "02-spaces" / "state" / "daily" / f"{day}.md"
+        _write(
+            digest_path,
+            f"<!-- sb-views-1 derived | date: {day} | cutoff: 2026-12-30 23:55 -->\n# Daily digest {day}\n",
+        )
+        mismatch_rep = RS.trace(self.root, "daily", date=day)
+        self.assertEqual(mismatch_rep["status"], "partial_with_delta")
+        self.assertIsNone(mismatch_rep["cutoff"])
+        self.assertEqual(mismatch_rep["delta_scope"], "delta_from_start_of_day")
+        self.assertEqual(mismatch_rep["delta_count"], 2)
+
+        # 2. Build valid complete daily digest -> suppress entry -> trace(mode='daily') invalidates stale digest
+        _write(
+            digest_path,
+            (
+                f"<!-- sb-views-1 derived | date: {day} | cutoff: {day} 23:55 -->\n"
+                f"# Daily digest {day}\n\nIncludes WITHDRAWN_DIGEST_SECRET_999.\n"
+            ),
+        )
+        pre_rep = RS.trace(self.root, "daily", date=day)
+        self.assertEqual(pre_rep["status"], "complete")
+        self.assertIn("WITHDRAWN_DIGEST_SECRET_999", pre_rep["digest"])
+
+        PL.suppress_entry(res[1].coordinate, "withdraw after digest built", repo_root=self.root)
+        stale_rep = RS.trace(self.root, "daily", date=day)
+        self.assertEqual(stale_rep["status"], "live_fallback")
+        self.assertEqual(stale_rep["fallback"], "suppressed_entries_active")
+        self.assertIsNone(stale_rep["digest"])
+        self.assertIsNone(stale_rep["cutoff"])
+        self.assertEqual([e["entry_id"] for e in stale_rep["entries"]], ["d29-keep"])
+        self.assertNotIn("WITHDRAWN_DIGEST_SECRET_999", json.dumps(stale_rep))
+
+        # 3. Rebuilt digest carrying matching suppressed_hash is accepted again
+        supp_fp = RS._suppression_fingerprint(PL.load_suppressed_entries(self.root))
+        assert supp_fp is not None
+        _write(
+            digest_path,
+            (
+                f"<!-- sb-views-1 derived | date: {day} | cutoff: {day} 23:55 "
+                f"| suppressed_hash: {supp_fp} -->\n"
+                f"# Daily digest {day}\n\nRebuilt clean digest.\n"
+            ),
+        )
+        rebuilt_rep = RS.trace(self.root, "daily", date=day)
+        self.assertEqual(rebuilt_rep["status"], "complete")
+        self.assertIn("Rebuilt clean digest.", rebuilt_rep["digest"])
 
 
 if __name__ == "__main__":

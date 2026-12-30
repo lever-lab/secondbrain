@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import errno
+import hashlib
 import io
 import json
 import os
@@ -19,11 +20,14 @@ from pathlib import Path
 from unittest import mock
 
 from lever_secondbrain.capture import CaptureEntry, append_entry, validate_file
+from lever_secondbrain.capture import writer as W
 from lever_secondbrain.capture.writer import append_entries, load_paths, load_suppressed_ids
 from lever_secondbrain.query import reader as QR
 from lever_secondbrain.runtime import config as CFG
 from lever_secondbrain.runtime import planes as P
 from lever_secondbrain.runtime import seal as S
+from lever_secondbrain.runtime.filelock import LockBusyError, file_lock
+from lever_secondbrain.runtime.toml_compat import loads as load_toml_str
 from lever_secondbrain.safeguards import integrity as IG
 
 REPO = Path(__file__).resolve().parents[2]
@@ -694,6 +698,457 @@ class SealCrossPlatformTests(unittest.TestCase):
                 reason="must refuse",
                 dry_run=False,
             )
+
+    def test_collect_targets_reclassifies_subdirs_and_includes_hidden_immutable(self) -> None:
+        custom_imm = self.root / "vault" / "custom-imm"
+        (custom_imm / "curated-sub").mkdir(parents=True)
+        (custom_imm / "ephemeral-sub").mkdir(parents=True)
+        (custom_imm / ".hidden-dir").mkdir(parents=True)
+        (custom_imm / ".hidden-imm.md").write_text("# hidden immutable\n", encoding="utf-8")
+        (custom_imm / ".hidden-dir" / "inside.md").write_text("# hidden dir immutable\n", encoding="utf-8")
+        (custom_imm / ".DS_Store").write_text("ds\n", encoding="utf-8")
+        (custom_imm / "curated-sub" / "editable.md").write_text("# curated\n", encoding="utf-8")
+        (custom_imm / "ephemeral-sub" / "cache.md").write_text("# ephemeral\n", encoding="utf-8")
+
+        CFG.hardening_config_path(self.root).write_text(
+            '[planes]\n'
+            'immutable = ["vault/custom-imm"]\n'
+            'curated = ["vault/custom-imm/curated-sub"]\n'
+            'ephemeral = ["vault/custom-imm/ephemeral-sub"]\n',
+            encoding="utf-8",
+        )
+        targets = {t.rel_vault_posix: t for t in S._collect_immutable_targets(self.root, None)}
+        self.assertIn("custom-imm/.hidden-imm.md", targets)
+        self.assertIn("custom-imm/.hidden-dir/inside.md", targets)
+        self.assertNotIn("custom-imm/.DS_Store", targets)
+        self.assertNotIn("custom-imm/curated-sub/editable.md", targets)
+        self.assertNotIn("custom-imm/ephemeral-sub/cache.md", targets)
+        self.assertEqual(targets["custom-imm/.hidden-imm.md"].seal_mode, "readonly")
+
+    def test_linux_chattr_switch_rollback_and_hard_to_off_verification(self) -> None:
+        today = dt.date(2026, 12, 30)
+        attr_state: dict[str, str] = {
+            str(self.principle.resolve()): "--------------e-------",
+            str(self.recent_mem.resolve()): "-----a--------e-------",
+            str(self.boundary_mem.resolve()): "-----a--------e-------",
+            str(self.old_mem.resolve()): "-----a--------e-------",
+        }
+        fail_add_i = {"armed": True}
+
+        def rollback_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            if cmd[0] == "lsattr":
+                target = str(Path(cmd[2]).resolve())
+                return subprocess.CompletedProcess(cmd, 0, f"{attr_state[target]} {target}\n", "")
+            if cmd[0] == "chattr":
+                flags = [arg for arg in cmd[1:-1] if arg.startswith(("+", "-"))]
+                target = str(Path(cmd[-1]).resolve())
+                for flag in flags:
+                    if flag == "+i" and fail_add_i["armed"] and target == str(self.old_mem.resolve()):
+                        return subprocess.CompletedProcess(cmd, 1, "", "chattr: simulated +i failure")
+                    if flag == "+i":
+                        attr_state[target] = "----i---------e-------"
+                    elif flag == "+a":
+                        attr_state[target] = "-----a--------e-------"
+                    elif flag in ("-i", "-a"):
+                        cur = attr_state[target]
+                        ch = flag[1]
+                        attr_state[target] = cur.replace(ch, "-")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise AssertionError(f"unexpected cmd: {cmd}")
+
+        # Switching old_mem +a -> +i fails on +i and MUST roll back +a & raise SealError without persisting hardening.toml
+        hpath = CFG.hardening_config_path(self.root)
+        with self.assertRaises(S.SealError) as ctx:
+            S.apply_seal(
+                self.root,
+                mode="hard",
+                grace_days=7,
+                dry_run=False,
+                platform_name="linux",
+                today=today,
+                runner=rollback_runner,  # type: ignore[arg-type]
+                privileged_fn=lambda: True,
+            )
+        self.assertIn("restored and verified", str(ctx.exception))
+        self.assertIn("a", attr_state[str(self.old_mem.resolve())])
+        self.assertFalse(hpath.exists())
+
+        # Now allow +i to succeed, persist hard config, then verify hard -> off clears +i/+a
+        fail_add_i["armed"] = False
+        S.apply_seal(
+            self.root,
+            mode="hard",
+            grace_days=7,
+            dry_run=False,
+            platform_name="linux",
+            today=today,
+            runner=rollback_runner,  # type: ignore[arg-type]
+            privileged_fn=lambda: True,
+        )
+        self.assertTrue(hpath.is_file())
+
+        # Unprivileged hard -> off is refused without persisting config
+        with self.assertRaises(S.SealPrivilegeError):
+            S.apply_seal(
+                self.root,
+                mode="off",
+                dry_run=False,
+                platform_name="linux",
+                runner=rollback_runner,  # type: ignore[arg-type]
+                privileged_fn=lambda: False,
+            )
+        self.assertEqual(CFG.load_seal_config(self.root).mode, "hard")
+
+        # Privileged hard -> off runs chattr -i -a and verifies via lsattr
+        off_rep = S.apply_seal(
+            self.root,
+            mode="off",
+            dry_run=False,
+            platform_name="linux",
+            runner=rollback_runner,  # type: ignore[arg-type]
+            privileged_fn=lambda: True,
+        )
+        self.assertEqual(off_rep["unsealed"], 4)
+        for p in (self.principle, self.recent_mem, self.boundary_mem, self.old_mem):
+            self.assertNotIn("i", attr_state[str(p.resolve())])
+            self.assertNotIn("a", attr_state[str(p.resolve())])
+        self.assertEqual(CFG.load_seal_config(self.root).mode, "off")
+
+    def test_windows_acl_owner_verification_and_hard_to_off_restoration(self) -> None:
+        today = dt.date(2026, 12, 30)
+        # Path containing "(R)" + Users:(R) must NOT pass as hard Administrators:(R)
+        weird_dir = self.root / "vault" / "01-memory" / "dir(R)"
+        weird_dir.mkdir(parents=True)
+        weird_file = weird_dir / "2026-12-20__win.md"
+        weird_file.write_text("---\ndate: 2026-12-20\n---\n\nwin\n", encoding="utf-8")
+
+        def spoofed_icacls(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            target = str(Path(cmd[1]).resolve())
+            return subprocess.CompletedProcess(cmd, 0, f"{target} BUILTIN\\Users:(R)\n", "")
+
+        st_spoof, lvl_spoof, _u, _r = S._inspect_file_seal(
+            weird_file,
+            "nt",
+            "hard",
+            runner=spoofed_icacls,  # type: ignore[arg-type]
+            stat_fn=os.stat,
+            chflags_fn=None,
+            win_attrs_fn=lambda _p, _v: False,
+            win_owner_fn=lambda _p: "Administrators",
+        )
+        self.assertNotEqual(lvl_spoof, "hard")
+        self.assertEqual(st_spoof, "unsealed")
+
+        # Wrong owner must return unverified even if Administrators:(R) ACE exists
+        def admin_acl_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            target = str(Path(cmd[1]).resolve())
+            return subprocess.CompletedProcess(cmd, 0, f"{target} BUILTIN\\Administrators:(R)\n", "")
+
+        st_bad_owner, lvl_bad_owner, _u2, reason_bad_owner = S._inspect_file_seal(
+            weird_file,
+            "nt",
+            "hard",
+            runner=admin_acl_runner,  # type: ignore[arg-type]
+            stat_fn=os.stat,
+            chflags_fn=None,
+            win_attrs_fn=lambda _p, _v: False,
+            win_owner_fn=lambda _p: "DESKTOP\\NormalUser",
+        )
+        self.assertEqual(st_bad_owner, "unverified")
+        self.assertEqual(lvl_bad_owner, "none")
+        self.assertIn("owner", reason_bad_owner or "")
+
+        # Full hard -> off transition via icacls /reset; fails without persisting if /reset fails
+        acl_state: dict[str, str] = {}
+        reset_fail = {"armed": False}
+
+        def win_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            target = str(Path(cmd[1]).resolve())
+            if "/grant:r" in cmd:
+                grant = cmd[cmd.index("/grant:r") + 1]
+                acl_state[target] = f"{target} BUILTIN\\{grant}\n"
+            elif "/reset" in cmd:
+                if reset_fail["armed"]:
+                    return subprocess.CompletedProcess(cmd, 5, "", "Access is denied")
+                acl_state[target] = f"{target} BUILTIN\\Administrators:(F)\n"
+            elif len(cmd) == 2:
+                return subprocess.CompletedProcess(cmd, 0, acl_state.get(target, f"{target} BUILTIN\\Users:(F)\n"), "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        S.apply_seal(
+            self.root,
+            mode="hard",
+            grace_days=7,
+            dry_run=False,
+            platform_name="nt",
+            today=today,
+            runner=win_runner,  # type: ignore[arg-type]
+            win_attrs_fn=lambda _p, _v: False,
+            win_owner_fn=lambda _p: "BUILTIN\\Administrators",
+            privileged_fn=lambda: True,
+        )
+        self.assertEqual(CFG.load_seal_config(self.root).mode, "hard")
+
+        # Failed /reset must NOT persist mode="off"
+        reset_fail["armed"] = True
+        with self.assertRaises(S.SealError):
+            S.apply_seal(
+                self.root,
+                mode="off",
+                dry_run=False,
+                platform_name="nt",
+                runner=win_runner,  # type: ignore[arg-type]
+                win_attrs_fn=lambda _p, _v: False,
+                win_owner_fn=lambda _p: "BUILTIN\\Administrators",
+                privileged_fn=lambda: True,
+            )
+        self.assertEqual(CFG.load_seal_config(self.root).mode, "hard")
+
+        # Successful /reset restores ACL and persists mode="off"
+        reset_fail["armed"] = False
+        rep_off = S.apply_seal(
+            self.root,
+            mode="off",
+            dry_run=False,
+            platform_name="nt",
+            runner=win_runner,  # type: ignore[arg-type]
+            win_attrs_fn=lambda _p, _v: False,
+            win_owner_fn=lambda _p: "BUILTIN\\Administrators",
+            privileged_fn=lambda: True,
+        )
+        self.assertEqual(rep_off["unsealed"], 5)
+        self.assertEqual(CFG.load_seal_config(self.root).mode, "off")
+
+    def test_seal_status_handles_per_file_permission_error_and_persists_quoted_toml(self) -> None:
+        # Per-file PermissionError on stat_fn must record error without aborting scan
+        CFG.hardening_config_path(self.root).write_text(
+            '"quoted.top" = 42\n\n'
+            '[seal]\nmode = "soft"\ngrace_days = 7\n\n'
+            '[custom."a.b"]\nflag = true\n"k.with.dot" = "ok"\n',
+            encoding="utf-8",
+        )
+        orig_stat = os.stat
+        bad_target = self.old_mem.resolve()
+
+        def partial_perm_stat(p: Path) -> os.stat_result:
+            if p.resolve() == bad_target:
+                raise PermissionError(errno.EACCES, "mock per-file permission denied")
+            return orig_stat(p)
+
+        st = S.seal_status(
+            self.root,
+            platform_name="linux",
+            today=dt.date(2026, 12, 30),
+            stat_fn=partial_perm_stat,
+        )
+        self.assertEqual(st["immutable_files"], 4)
+        self.assertGreaterEqual(st["unverified"], 1)
+        self.assertTrue(any("permission denied" in item["error"].lower() for item in st["errors"]))
+
+        # Persist [seal] via seal --apply and confirm quoted keys and non-[seal] sections are preserved identically
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = S.main(["--root", str(self.root), "seal", "--mode", "soft", "--grace-days", "10", "--apply", "--json"])
+        self.assertEqual(rc, 0)
+        parsed = load_toml_str(CFG.hardening_config_path(self.root).read_text(encoding="utf-8"))
+        self.assertEqual(parsed["quoted.top"], 42)
+        self.assertEqual(parsed["custom"]["a.b"], {"flag": True, "k.with.dot": "ok"})
+        self.assertEqual(parsed["seal"]["grace_days"], 10)
+
+    def test_writer_soft_seal_before_cursor_failure_and_fail_closed_suppressed(self) -> None:
+        CFG.hardening_config_path(self.root).write_text('[seal]\nmode = "soft"\ngrace_days = 7\n', encoding="utf-8")
+
+        events: list[str] = []
+
+        def tracked_soft_seal(path: Path, **kw: object) -> dict[str, object]:
+            events.append(f"seal:{path.name}")
+            return {"ok": True, "applied": True}
+
+        def failing_cursor(*_a: object, **_kw: object) -> None:
+            events.append("cursor_fail")
+            raise OSError("simulated cursor disk failure")
+
+        with mock.patch.object(S, "apply_soft_after_write", side_effect=tracked_soft_seal), \
+             mock.patch.object(W, "_update_cursors_batch", side_effect=failing_cursor):
+            with self.assertRaises(OSError):
+                append_entry(
+                    CaptureEntry(dt.datetime(2026, 12, 30, 12, 0, 0), "agy", "user", "Body", entry_id="eid-cur-fail"),
+                    repo_root=self.root,
+                )
+        self.assertEqual(events, ["seal:2026-12-30__agy.md", "cursor_fail"])
+
+        # Existing corrupt/unreadable capture_suppressed_ids.txt must fail closed
+        supp_path = self.root / ".runtime" / "capture_suppressed_ids.txt"
+        supp_path.write_bytes(b"\xff\xfe\xfa")
+        with self.assertRaises(UnicodeDecodeError):
+            load_suppressed_ids(load_paths(self.root))
+
+    def test_unseal_and_transform_hardening_guards_and_rollback(self) -> None:
+        # Use a CRLF + U+2028 + whitespace-sensitive file in 01-memory
+        special_mem = self.root / "vault" / "01-memory" / "dialogue" / "2026-12-24__crlf.md"
+        raw_content = (
+            b"---\r\nschema: sb-mem-v2\r\ndate: 2026-12-24\r\nsource: crlf\r\nstream: dialogue\r\n---\r\n\r\n"
+            b"## [08:00] user \xc2\xb7 id:eid-keep-1\r\n"
+            b"Untouched line\xe2\x80\xa8with unicode sep.\r\n\r\n"
+            b"## [08:05] user \xc2\xb7 id:eid-target-2\r\n"
+            b"<!-- session: s-crlf | ts: 2026-12-24T08:05:00+08:00 -->\r\n"
+            b"    indented body  \r\n"
+            b"second line\r\n\r\n"
+            b"## [08:10] assistant \xc2\xb7 id:eid-keep-3\r\n"
+            b"Trailing untouched.\r\n"
+        )
+        special_mem.write_bytes(raw_content)
+
+        IG.init_integrity(self.root)
+        CFG.hardening_config_path(self.root).write_text('[seal]\nmode = "soft"\ngrace_days = 7\n', encoding="utf-8")
+
+        coord = "dialogue/2026-12-24__crlf.md#eid-target-2"
+
+        # 1. Reject ephemeral destination (.runtime/tmp)
+        with self.assertRaises(P.PlaneViolationError):
+            S.unseal_and_transform(
+                self.root,
+                coordinate=coord,
+                action="extract",
+                reason="ephemeral forbidden",
+                target_dir=self.root / ".runtime" / "tmp" / "exports",
+                dry_run=False,
+            )
+
+        # 2. Acquire the exact capture lock during mutation
+        paths = load_paths(self.root)
+        lock_key = hashlib.sha256(str(special_mem).encode("utf-8")).hexdigest()[:16]
+        expected_lock = paths["cache"] / "locks" / f"capture-{lock_key}.lock"
+        with file_lock(expected_lock):
+            # Verify another non-blocking acquire on expected_lock contends
+            with self.assertRaises(LockBusyError):
+                with file_lock(expected_lock, blocking=False):
+                    pass
+
+        # 3. Partial unseal failure inside try/finally restores original Linux hard protection
+        linux_attrs = {str(special_mem.resolve()): "-----a--------e-------"}
+
+        def partial_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:  # type: ignore[override]
+            target = str(Path(cmd[-1]).resolve())
+            if cmd[0] == "lsattr":
+                return subprocess.CompletedProcess(cmd, 0, f"{linux_attrs[target]} {target}\n", "")
+            if cmd[0] == "chattr":
+                flag = cmd[1]
+                if flag == "-i":
+                    linux_attrs[target] = linux_attrs[target].replace("i", "-")
+                elif flag == "+a":
+                    linux_attrs[target] = "-----a--------e-------"
+                elif flag == "+i":
+                    linux_attrs[target] = "----i---------e-------"
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise AssertionError(cmd)
+
+        def fail_chmod(_p: Path, _m: int) -> None:
+            raise OSError(errno.EIO, "simulated chmod failure mid-unseal")
+
+        def ro_stat(p: Path) -> object:
+            orig = os.stat(p)
+            class _ROStat:
+                st_mode = stat.S_IFREG | 0o444
+                st_mtime = orig.st_mtime
+                st_size = orig.st_size
+                st_flags = 0
+            return _ROStat()
+
+        CFG.hardening_config_path(self.root).write_text('[seal]\nmode = "hard"\ngrace_days = 7\n', encoding="utf-8")
+        with self.assertRaises(OSError):
+            S.unseal_and_transform(
+                self.root,
+                coordinate=coord,
+                action="redact",
+                reason="partial unseal test",
+                dry_run=False,
+                platform_name="linux",
+                today=dt.date(2026, 12, 30),
+                runner=partial_runner,  # type: ignore[arg-type]
+                stat_fn=ro_stat,  # type: ignore[arg-type]
+                chmod_fn=fail_chmod,
+                privileged_fn=lambda: True,
+            )
+        # Restore mode to soft for subsequent tests and verify linux_attrs stayed +a
+        self.assertIn("a", linux_attrs[str(special_mem.resolve())])
+        CFG.hardening_config_path(self.root).write_text('[seal]\nmode = "soft"\ngrace_days = 7\n', encoding="utf-8")
+
+        # 4. Failed integrity reseal rolls back source bytes AND unlinks created export file
+        export_dir = self.root / "vault" / "02-spaces" / "curated-exports"
+        with mock.patch.object(IG, "reseal_paths", side_effect=IG.IntegrityError("reseal boom")):
+            with self.assertRaises(IG.IntegrityError):
+                S.unseal_and_transform(
+                    self.root,
+                    coordinate=coord,
+                    action="extract",
+                    reason="rollback check",
+                    target_dir=export_dir,
+                    dry_run=False,
+                    platform_name="linux",
+                )
+        self.assertEqual(special_mem.read_bytes(), raw_content)
+        self.assertEqual(list(export_dir.glob("*.md")), [])
+        self.assertTrue(IG.verify_integrity(self.root, advance=False)["ok"])
+
+        # 5. Failed OS re-seal verification raises explicit SealError (no false ok=True)
+        with mock.patch.object(S, "_verify_effective_seal", return_value="mock OS re-seal missing"):
+            with self.assertRaises(S.SealError) as re_ctx:
+                S.unseal_and_transform(
+                    self.root,
+                    coordinate=coord,
+                    action="redact",
+                    reason="reseal check",
+                    dry_run=False,
+                    platform_name="linux",
+                )
+        self.assertIn("mock OS re-seal missing", str(re_ctx.exception))
+
+        # Re-initialize fresh file for clean extract + CRLF preservation + collision + repeat-guard test
+        special_mem.chmod(0o644)
+        special_mem.write_bytes(raw_content)
+        IG.init_integrity(self.root, force=True)
+
+        # Pre-create collision file to test O_CREAT|O_EXCL unique naming
+        export_dir.mkdir(parents=True, exist_ok=True)
+        existing_collision = export_dir / "2026-12-24__crlf__eid-target-2.md"
+        existing_collision.write_text("existing export\n", encoding="utf-8")
+
+        ext = S.unseal_and_transform(
+            self.root,
+            coordinate=coord,
+            action="extract",
+            reason="preserve bytes",
+            target_dir=export_dir,
+            dry_run=False,
+            platform_name="linux",
+            today=dt.date(2026, 12, 30),
+        )
+        self.assertTrue(ext["ok"])
+        self.assertEqual(existing_collision.read_text(encoding="utf-8"), "existing export\n")
+        actual_export = Path(ext["export_path"])
+        self.assertEqual(actual_export.name, "2026-12-24__crlf__eid-target-2__2.md")
+        exp_text = actual_export.read_text(encoding="utf-8")
+        self.assertIn("    indented body  \nsecond line", exp_text)
+
+        # Untouched CRLF entries and U+2028 stay byte-for-byte identical
+        after_bytes = special_mem.read_bytes()
+        self.assertIn(b"Untouched line\xe2\x80\xa8with unicode sep.\r\n\r\n", after_bytes)
+        self.assertIn(b"## [08:10] assistant \xc2\xb7 id:eid-keep-3\r\nTrailing untouched.\r\n", after_bytes)
+        self.assertIn(b"<!-- sb-extracted | ts:", after_bytes)
+
+        # Repeated extraction / redaction on tombstoned entry MUST fail
+        with self.assertRaises(S.SealError) as rep_ctx:
+            S.unseal_and_transform(
+                self.root,
+                coordinate=coord,
+                action="extract",
+                reason="second attempt",
+                target_dir=export_dir,
+                dry_run=False,
+                platform_name="linux",
+                today=dt.date(2026, 12, 30),
+            )
+        self.assertIn("already transformed", str(rep_ctx.exception))
 
     def test_no_circular_imports_with_seal_and_writer(self) -> None:
         env = dict(os.environ)

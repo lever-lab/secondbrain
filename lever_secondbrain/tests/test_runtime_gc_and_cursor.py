@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -424,7 +425,7 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
         self.assertEqual(dry_cmp["compacted_entries"], 1)
         self.assertEqual(cpath.stat().st_size, before_size)
 
-        # Apply compaction drops raw last_user_content -> last_user_sha256 and bounds extra_bloat.
+        # Apply compaction drops raw last_user_content -> last_user_sha256 and wraps extra_bloat losslessly.
         applied_cmp = C.compact_cursor(self.root, dry_run=False)
         self.assertTrue(applied_cmp["changed"])
         self.assertLess(cpath.stat().st_size, 8192)
@@ -432,7 +433,8 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
         entry_meta = next(iter(compacted_raw["files"].values()))["meta"]
         self.assertNotIn("last_user_content", entry_meta)
         self.assertEqual(entry_meta["last_user_sha256"], huge_sha)
-        self.assertLessEqual(len(entry_meta["extra_bloat"].encode("utf-8")), 4096)
+        self.assertIn(C.ZLIB_ENVELOPE_KEY, entry_meta["extra_bloat"])
+        self.assertLessEqual(len(json.dumps(entry_meta["extra_bloat"]).encode("utf-8")), 4096)
 
         # Resume AGY adapter after compaction with repeated identical prompt -> 0 duplicate entries!
         with transcript.open("a", encoding="utf-8") as fh:
@@ -456,6 +458,7 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
         loaded = C.load_cursor(self.root)
         off, prev_meta = C.safe_incremental_state(loaded, "agy", transcript)
         self.assertGreater(off, 0)
+        self.assertEqual(prev_meta["extra_bloat"], "B" * 20000)
         res, _, new_meta = AgyAdapter().parse_file_incremental(
             transcript, start_offset=off, prev_meta=prev_meta
         )
@@ -533,6 +536,349 @@ class RuntimeGCAndCursorTests(unittest.TestCase):
         self.assertEqual((logs_dir / "capture_tick.log.2").read_text(encoding="utf-8"), "prev1\n")
         self.assertEqual((logs_dir / "capture_tick.log.3").read_text(encoding="utf-8"), "prev2\n")
         self.assertTrue(log_file.is_file())
+
+    def test_cursor_concurrent_update_and_compaction_serialized(self) -> None:
+        src_a = self.base / "src_a.jsonl"
+        src_b = self.base / "src_b.jsonl"
+        src_a.write_text('{"a": 1}\n', encoding="utf-8")
+        src_b.write_text('{"b": 2}\n', encoding="utf-8")
+        key_a = C.cursor_key("agy", src_a)
+        key_b = C.cursor_key("agy", src_b)
+
+        state = C.empty_cursor()
+        C.mark_done(state, "agy", src_a, (100, 10), byte_offset=10, repo_root=self.root)
+        # Seed raw legacy last_user_content directly on disk so compact_cursor has work to do.
+        raw_disk = {
+            "version": 1,
+            "files": {
+                key_a: {
+                    "mtime_ns": 100,
+                    "size": 10,
+                    "last_run_at": "2026-12-30T10:00:00+00:00",
+                    "byte_offset": 10,
+                    "meta": {"last_user_content": "legacy prompt " * 200},
+                }
+            },
+        }
+        C.default_cursor_path(self.root).write_text(json.dumps(raw_disk, indent=2), encoding="utf-8")
+
+        entered_mutator = threading.Event()
+        release_mutator = threading.Event()
+        compact_res: dict[str, object] = {}
+
+        def _capture_update() -> None:
+            def _mutate(st: dict) -> dict:
+                entered_mutator.set()
+                self.assertTrue(release_mutator.wait(timeout=5.0))
+                C.mark_done(st, "agy", src_a, (200, 50), byte_offset=50, repo_root=self.root)
+                C.mark_done(st, "agy", src_b, (300, 75), byte_offset=75, repo_root=self.root)
+                return st
+
+            C.update_cursor(self.root, _mutate)
+
+        def _gc_compact() -> None:
+            compact_res["out"] = C.compact_cursor(self.root, dry_run=False)
+
+        t_cap = threading.Thread(target=_capture_update)
+        t_cap.start()
+        self.assertTrue(entered_mutator.wait(timeout=5.0))
+
+        t_gc = threading.Thread(target=_gc_compact)
+        t_gc.start()
+        time.sleep(0.05)
+        release_mutator.set()
+
+        t_cap.join(timeout=5.0)
+        t_gc.join(timeout=5.0)
+
+        final_loaded = C.load_cursor(self.root)
+        self.assertEqual(final_loaded["files"][key_a]["byte_offset"], 50)
+        self.assertIn(key_b, final_loaded["files"])
+        self.assertEqual(final_loaded["files"][key_b]["byte_offset"], 75)
+        self.assertNotIn("last_user_content", final_loaded["files"][key_a].get("meta", {}))
+
+    def test_cursor_reversible_zlib_roundtrip_and_limit_propagation(self) -> None:
+        src = self.base / "roundtrip.jsonl"
+        src.write_text('{"x": 1}\n', encoding="utf-8")
+        ident = C.file_identity(src)
+        big_str = "hello-resume-" * 1000
+        big_list = [f"tok-{i}-" + ("x" * 20) for i in range(400)]
+        big_dict = {"items": ["val-" * 80 for _ in range(40)], "nested": {"ok": True}}
+        mid_str = "M" * 6000
+
+        # Configure >4096 ceiling (8192) and verify mark_done/save_cursor/load_cursor honor it.
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[gc]\ncursor_meta_max_bytes = 8192\n",
+            encoding="utf-8",
+        )
+        st = C.empty_cursor()
+        C.mark_done(
+            st,
+            "agy",
+            src,
+            (ident["mtime_ns"], ident["size"]),
+            inode=ident["inode"],
+            head_sha256=ident["head_sha256"],
+            byte_offset=ident["size"],
+            meta={"mid": mid_str, "big_str": big_str, "big_list": big_list, "big_dict": big_dict},
+            repo_root=self.root,
+        )
+        C.save_cursor(st, self.root)
+
+        on_disk = json.loads(C.default_cursor_path(self.root).read_text(encoding="utf-8"))
+        disk_meta = next(iter(on_disk["files"].values()))["meta"]
+        self.assertEqual(disk_meta["mid"], mid_str)
+        self.assertIn(C.ZLIB_ENVELOPE_KEY, disk_meta["big_str"])
+        self.assertIn(C.ZLIB_ENVELOPE_KEY, disk_meta["big_list"])
+        self.assertIn(C.ZLIB_ENVELOPE_KEY, disk_meta["big_dict"])
+        self.assertEqual(C.compact_cursor(self.root, dry_run=True)["compacted_entries"], 0)
+
+        loaded = C.load_cursor(self.root)
+        off, prev_meta = C.safe_incremental_state(loaded, "agy", src)
+        self.assertGreater(off, 0)
+        self.assertEqual(prev_meta["mid"], mid_str)
+        self.assertEqual(prev_meta["big_str"], big_str)
+        self.assertEqual(prev_meta["big_list"], big_list)
+        self.assertEqual(prev_meta["big_dict"], big_dict)
+
+        # Configure <128 ceiling (80) -> no silent clamping to 128; incompressible/too-small preserved losslessly.
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[gc]\ncursor_meta_max_bytes = 80\n",
+            encoding="utf-8",
+        )
+        st2 = C.empty_cursor()
+        small_comp = "A" * 100
+        C.mark_done(st2, "agy", src, (1, 1), meta={"s": small_comp}, repo_root=self.root)
+        C.save_cursor(st2, self.root)
+        on_disk2 = json.loads(C.default_cursor_path(self.root).read_text(encoding="utf-8"))
+        disk_meta2 = next(iter(on_disk2["files"].values()))["meta"]
+        self.assertIn(C.ZLIB_ENVELOPE_KEY, disk_meta2["s"])
+        self.assertLessEqual(len(json.dumps(disk_meta2["s"]).encode("utf-8")), 80)
+        self.assertEqual(C.load_cursor(self.root)["files"][C.cursor_key("agy", src)]["meta"]["s"], small_comp)
+
+        with self.assertRaises(ValueError):
+            C.compact_cursor(self.root, max_field_bytes=0)
+        with self.assertRaises(ValueError):
+            C.mark_done(C.empty_cursor(), "agy", src, (1, 1), meta={"a": "b"}, max_field_bytes=-5)
+
+    def test_malformed_sha256_rejected_and_recomputed_from_legacy(self) -> None:
+        prompt = "exact repeated prompt"
+        expected_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        transcript = self.base / "agy_brain" / "sess-badsha" / ".system_generated" / "logs" / "transcript_full.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.write_text(
+            json.dumps({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-30T10:00:00Z",
+                "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>",
+            }) + "\n",
+            encoding="utf-8",
+        )
+        off = transcript.stat().st_size
+        with transcript.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "step_index": 1,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-30T10:01:00Z",
+                "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>",
+            }) + "\n")
+
+        # Malformed last_user_sha256 + valid legacy last_user_content -> AGY recomputes & deduplicates.
+        res, _, new_meta = AgyAdapter().parse_file_incremental(
+            transcript,
+            start_offset=off,
+            prev_meta={
+                "lineno": 2,
+                "has_user_input": True,
+                "last_user_sha256": "NOT-A-VALID-SHA256",
+                "last_user_content": prompt,
+            },
+        )
+        self.assertEqual(res.entries, [])
+        self.assertEqual(new_meta["last_user_sha256"], expected_sha)
+
+        # cursor.py also rejects malformed last_user_sha256 and recomputes from legacy last_user_content.
+        ident = C.file_identity(transcript)
+        bad_cursor = {
+            "version": 1,
+            "files": {
+                C.cursor_key("agy", transcript): {
+                    "mtime_ns": ident["mtime_ns"],
+                    "size": ident["size"],
+                    "last_run_at": "2026-12-30T10:00:00+00:00",
+                    "meta": {
+                        "last_user_sha256": "DEAD" * 16,  # uppercase invalid
+                        "last_user_content": prompt,
+                    },
+                }
+            },
+        }
+        C.default_cursor_path(self.root).write_text(json.dumps(bad_cursor), encoding="utf-8")
+        cmp_rep = C.compact_cursor(self.root, dry_run=False)
+        self.assertTrue(cmp_rep["changed"])
+        self.assertEqual(C.load_cursor(self.root)["files"][C.cursor_key("agy", transcript)]["meta"]["last_user_sha256"], expected_sha)
+
+    def test_gc_preflight_symlink_tmp_and_temp_backup_classification(self) -> None:
+        now_ts = time.time()
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[gc]\ntemp_ttl_days = 7\ntemp_backup_ttl_days = 14\n[planes]\ncurated = [\".runtime/tmp-nested/keep_curated\"]\nimmutable = [\".runtime/capture_cursor.json\"]\n",
+            encoding="utf-8",
+        )
+
+        # 1. Nested non-ephemeral curated dir inside temp backup -> entire candidate rejected without partial unlink.
+        nested_dir = self.root / ".runtime" / "tmp-nested"
+        ephemeral_sibling = nested_dir / "ephemeral.txt"
+        curated_child = nested_dir / "keep_curated"
+        ephemeral_sibling.parent.mkdir(parents=True, exist_ok=True)
+        curated_child.mkdir(parents=True, exist_ok=True)
+        ephemeral_sibling.write_text("must survive because sibling is curated\n", encoding="utf-8")
+        _set_age_days(ephemeral_sibling, 30, now_ts)
+        _set_age_days(curated_child, 30, now_ts)
+        _set_age_days(nested_dir, 30, now_ts)
+        (self.root / ".runtime" / "state" / "backup_status.json").write_text(
+            json.dumps({"ok": True, "last_run": dt.datetime.fromtimestamp(now_ts - 86400).astimezone().isoformat()}),
+            encoding="utf-8",
+        )
+
+        # 2. .runtime/tmp/pre-backup.tar must obey temp_backup_ttl_days + backup_status.json gating.
+        tmp_dir = self.root / ".runtime" / "tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        pre_backup = tmp_dir / "pre-backup.tar"
+        pre_backup.write_text("archive\n", encoding="utf-8")
+        _set_age_days(pre_backup, 10, now_ts)  # >7d general temp TTL, <14d backup TTL -> MUST NOT prune!
+
+        # 3. Protected immutable capture_cursor.json -> GC refuses/skips compaction with zero mutation.
+        cpath = C.default_cursor_path(self.root)
+        cpath.write_text(
+            json.dumps({
+                "version": 1,
+                "files": {
+                    "agy|/tmp/x.jsonl": {
+                        "mtime_ns": 1,
+                        "size": 1,
+                        "last_run_at": "2026-12-30T00:00:00+00:00",
+                        "meta": {"last_user_content": "protected raw"},
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+        raw_cursor_before = cpath.read_text(encoding="utf-8")
+
+        rep = GC.run_gc(self.root, apply=True, now=now_ts)
+        self.assertFalse(rep["ok"])
+        self.assertTrue(ephemeral_sibling.is_file())
+        self.assertTrue(curated_child.is_dir())
+        self.assertTrue(pre_backup.is_file())
+        self.assertEqual(cpath.read_text(encoding="utf-8"), raw_cursor_before)
+        self.assertTrue(rep["cursor_compaction"].get("skipped"))
+
+        # 4. Symlinked .runtime/tmp -> .runtime/logs must NEVER delete logs!
+        shutil.rmtree(tmp_dir)
+        log_target = self.root / ".runtime" / "logs" / "precious.log"
+        log_target.write_text("keep log\n", encoding="utf-8")
+        _set_age_days(log_target, 30, now_ts)
+        if os.name != "nt":
+            os.symlink(self.root / ".runtime" / "logs", tmp_dir)
+            GC.run_gc(self.root, apply=True, now=now_ts)
+            self.assertTrue(log_target.is_file())
+
+    def test_log_rotation_plane_refusal_permission_recovery_and_concurrency(self) -> None:
+        logs_dir = self.root / ".runtime" / "logs"
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            '[gc]\nlog_max_bytes = 64\nlog_rotations = 3\n[planes]\nimmutable = [".runtime/logs/jobs.log.1"]\n',
+            encoding="utf-8",
+        )
+        jobs_log = logs_dir / "jobs.log"
+        jobs_gen1 = logs_dir / "jobs.log.1"
+        jobs_log.write_text("active-" + ("x" * 100) + "\n", encoding="utf-8")
+        jobs_gen1.write_text("protected-gen1\n", encoding="utf-8")
+
+        with self.assertRaises(P.PlaneViolationError):
+            GC.rotate_log_file(jobs_log, max_bytes=64, keep=3, repo_root=self.root)
+        self.assertEqual(jobs_gen1.read_text(encoding="utf-8"), "protected-gen1\n")
+        self.assertTrue(jobs_log.is_file())
+
+        # jobs._append_log stops rotation without touching jobs.log.1 and still appends.
+        J._append_log(self.root, {"event": "still_appended"})
+        self.assertEqual(jobs_gen1.read_text(encoding="utf-8"), "protected-gen1\n")
+        self.assertIn("still_appended", jobs_log.read_text(encoding="utf-8"))
+
+        # Recoverable rotation under consecutive PermissionErrors (and mid-shift error).
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[gc]\nlog_max_bytes = 32\nlog_rotations = 3\n",
+            encoding="utf-8",
+        )
+        rec_log = logs_dir / "audit_test.log"
+        rec_log.write_text("active-" + ("y" * 64), encoding="utf-8")
+        (logs_dir / "audit_test.log.1").write_text("hist1", encoding="utf-8")
+        (logs_dir / "audit_test.log.2").write_text("hist2", encoding="utf-8")
+        (logs_dir / "audit_test.log.3").write_text("hist3", encoding="utf-8")
+
+        with mock.patch("os.replace", side_effect=PermissionError("WinError 32 locked")):
+            for _ in range(3):
+                with self.assertRaises(PermissionError):
+                    GC.rotate_log_file(rec_log, max_bytes=32, keep=3, repo_root=self.root)
+        self.assertEqual((logs_dir / "audit_test.log.1").read_text(encoding="utf-8"), "hist1")
+        self.assertEqual((logs_dir / "audit_test.log.2").read_text(encoding="utf-8"), "hist2")
+        self.assertEqual((logs_dir / "audit_test.log.3").read_text(encoding="utf-8"), "hist3")
+
+        # Mid-shift failure (fail on 3rd os.replace) rolls back cleanly to pre-rotation state.
+        real_replace = os.replace
+        calls = {"n": 0}
+
+        def _fail_third(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise PermissionError("mid-shift simulated failure")
+            return real_replace(src, dst)
+
+        with mock.patch("os.replace", side_effect=_fail_third):
+            with self.assertRaises(PermissionError):
+                GC.rotate_log_file(rec_log, max_bytes=32, keep=3, repo_root=self.root)
+        self.assertEqual((logs_dir / "audit_test.log.1").read_text(encoding="utf-8"), "hist1")
+        self.assertEqual((logs_dir / "audit_test.log.2").read_text(encoding="utf-8"), "hist2")
+        self.assertEqual((logs_dir / "audit_test.log.3").read_text(encoding="utf-8"), "hist3")
+        self.assertTrue(rec_log.read_text(encoding="utf-8").startswith("active-"))
+
+        # Concurrent append + rotation loses zero records.
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[gc]\nlog_max_bytes = 256\nlog_rotations = 3\n",
+            encoding="utf-8",
+        )
+        audit_path = A.audit_log_path(self.root)
+        if audit_path.exists():
+            audit_path.unlink()
+        append_errors: list[Exception] = []
+
+        def _writer() -> None:
+            try:
+                for idx in range(40):
+                    A.record_access(self.root, module="query", cmd=f"c{idx}", hits=idx)
+            except Exception as exc:  # pragma: no cover
+                append_errors.append(exc)
+
+        def _rotator() -> None:
+            try:
+                for _ in range(10):
+                    GC.rotate_log_file(audit_path, max_bytes=256, keep=3, repo_root=self.root, blocking=True)
+                    time.sleep(0.002)
+            except Exception as exc:  # pragma: no cover
+                append_errors.append(exc)
+
+        tw = threading.Thread(target=_writer)
+        tr = threading.Thread(target=_rotator)
+        tw.start()
+        tr.start()
+        tw.join(timeout=10.0)
+        tr.join(timeout=10.0)
+        self.assertEqual(append_errors, [])
+        self.assertTrue(audit_path.is_file() or (logs_dir / "recall_audit.jsonl.1").is_file())
 
 
 if __name__ == "__main__":

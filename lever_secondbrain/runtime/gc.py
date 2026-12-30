@@ -18,7 +18,6 @@ import argparse
 import datetime as dt
 import json
 import os
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -30,7 +29,12 @@ from lever_secondbrain.capture.writer import load_paths
 from lever_secondbrain.runtime import planes
 from lever_secondbrain.runtime import privacy
 from lever_secondbrain.runtime.config import GCConfig, load_gc_config
-from lever_secondbrain.runtime.filelock import try_lock_exclusive, unlock_file
+from lever_secondbrain.runtime.filelock import (
+    file_lock,
+    lock_file,
+    try_lock_exclusive,
+    unlock_file,
+)
 from lever_secondbrain.runtime.paths import (
     cognition_dir,
     live_notes_dir,
@@ -49,6 +53,16 @@ TARGET_LOG_NAMES: tuple[str, ...] = (
 )
 
 _REBUILD_PREFIXES: tuple[str, ...] = (".fts5.rebuild.", ".upper_fts.rebuild.")
+_TEMP_BACKUP_EXTS: tuple[str, ...] = (
+    ".age",
+    ".tar",
+    ".tar.gz",
+    ".tgz",
+    ".tar.zst",
+    ".zst",
+    ".zip",
+    ".bak",
+)
 
 
 class GCError(RuntimeError):
@@ -68,6 +82,24 @@ def _rel_to_root(path: Path, root: Path) -> str:
         return path.resolve(strict=False).relative_to(root.resolve(strict=False)).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def _has_symlink_component(path: Path, stop_at: Path | None = None) -> bool:
+    """Check ``path`` and every parent up to ``stop_at`` for symlinks BEFORE calling ``resolve()``."""
+    cur = path
+    while True:
+        try:
+            if cur.is_symlink():
+                return True
+        except OSError:
+            return True
+        if stop_at is not None and cur == stop_at:
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return False
 
 
 def _parse_iso_ts(raw: object) -> float | None:
@@ -117,6 +149,8 @@ def _is_protected_target(
     policy: planes.PlanePolicy,
     formal_backup_dir: Path | None,
 ) -> bool:
+    if _has_symlink_component(path, policy.repo_root if _is_under_or_equal(path, policy.repo_root) else None):
+        return True
     if privacy.is_protected_path(path, policy.vault_dir) or privacy.is_protected_path(path, policy.repo_root):
         return True
     try:
@@ -132,53 +166,380 @@ def _is_protected_target(
     return plane != "ephemeral"
 
 
-def _tree_stats_no_follow(path: Path) -> tuple[int, float]:
-    """Return ``(total_bytes, newest_mtime)`` without following symlinks; 0555/OSError-safe."""
+def _tree_stats_no_follow(
+    path: Path,
+    *,
+    policy: planes.PlanePolicy | None = None,
+    formal_backup_dir: Path | None = None,
+    require_ephemeral: bool = False,
+) -> tuple[int, float, bool]:
+    """Return ``(total_bytes, newest_mtime, complete)`` without following symlinks.
+
+    Prunes protected paths and formal backup directories BEFORE descending.
+    When ``require_ephemeral=True``, any symlink, protected path, non-ephemeral node,
+    or unreadable directory/file marks ``complete=False``.
+    """
     try:
         st = path.lstat()
     except OSError:
-        return 0, 0.0
+        return 0, 0.0, False
     if path.is_symlink():
-        return 0, float(st.st_mtime)
+        return 0, float(st.st_mtime), False
+    if policy is not None:
+        if privacy.is_protected_path(path, policy.vault_dir) or privacy.is_protected_path(path, policy.repo_root):
+            return 0, float(st.st_mtime), False
+        if formal_backup_dir is not None and _is_under_or_equal(path.resolve(strict=False), formal_backup_dir):
+            return 0, float(st.st_mtime), False
+        if require_ephemeral:
+            try:
+                if planes.classify_path(path, policy=policy) != "ephemeral":
+                    return 0, float(st.st_mtime), False
+            except (planes.PlaneViolationError, ValueError, OSError):
+                return 0, float(st.st_mtime), False
     if path.is_file():
-        return int(st.st_size), float(st.st_mtime)
+        return int(st.st_size), float(st.st_mtime), True
+
     total = 0
     newest = float(st.st_mtime)
+    complete = True
     stack: list[Path] = [path]
     while stack:
         cur = stack.pop()
         try:
             with os.scandir(cur) as it:
                 for entry in it:
+                    epath = Path(entry.path)
                     try:
                         if entry.is_symlink():
+                            if require_ephemeral:
+                                complete = False
                             continue
+                        if policy is not None:
+                            if privacy.is_protected_path(epath, policy.vault_dir) or privacy.is_protected_path(
+                                epath, policy.repo_root
+                            ):
+                                if require_ephemeral:
+                                    complete = False
+                                continue
+                            if formal_backup_dir is not None and _is_under_or_equal(
+                                epath.resolve(strict=False), formal_backup_dir
+                            ):
+                                if require_ephemeral:
+                                    complete = False
+                                continue
+                            if require_ephemeral:
+                                try:
+                                    if planes.classify_path(epath, policy=policy) != "ephemeral":
+                                        complete = False
+                                        continue
+                                except (planes.PlaneViolationError, ValueError, OSError):
+                                    complete = False
+                                    continue
                         est = entry.stat(follow_symlinks=False)
                         if float(est.st_mtime) > newest:
                             newest = float(est.st_mtime)
                         if entry.is_dir(follow_symlinks=False):
-                            stack.append(Path(entry.path))
+                            stack.append(epath)
                         elif entry.is_file(follow_symlinks=False):
                             total += int(est.st_size)
                     except OSError:
+                        complete = False
                         continue
         except OSError:
+            complete = False
             continue
-    return total, newest
+    return total, newest, complete
 
 
-def rotate_log_file(path: Path, *, max_bytes: int, keep: int) -> bool:
-    """Best-effort, non-blocking multi-generation log rotation (``.1`` .. ``.<keep>``).
+def _inspect_ephemeral_tree(
+    target: Path,
+    *,
+    policy: planes.PlanePolicy,
+    formal_backup_dir: Path | None,
+) -> tuple[bool, str | None, dict[str, Any]]:
+    """Pre-flight scan entire target tree BEFORE any unlink/rmdir.
 
-    Returns ``True`` when ``path`` was rotated, ``False`` when below threshold,
-    missing, symlinked, or skipped because another process holds the rotation lock.
+    Rejects the ENTIRE candidate if any node (or parent) is a symlink, protected path,
+    non-ephemeral (immutable/curated), overlaps ``formal_backup_dir``, or is unreadable.
     """
+    stop = policy.repo_root if _is_under_or_equal(target, policy.repo_root) else None
+    if _has_symlink_component(target, stop):
+        return False, "symlink_in_path", {}
+    if _is_protected_target(target, policy=policy, formal_backup_dir=formal_backup_dir):
+        return False, "protected_or_non_ephemeral", {}
+    try:
+        root_st = target.lstat()
+    except OSError as exc:
+        return False, f"unreadable:{exc}", {}
+
+    resolved = target.resolve(strict=False)
+    if formal_backup_dir is not None and (
+        _is_under_or_equal(resolved, formal_backup_dir)
+        or _is_under_or_equal(formal_backup_dir, resolved)
+    ):
+        return False, "overlaps_formal_backup_dir", {}
+
+    if target.is_file():
+        return True, None, {
+            "is_dir": False,
+            "dev": int(root_st.st_dev),
+            "ino": int(root_st.st_ino),
+            "mtime_ns": int(root_st.st_mtime_ns),
+            "newest_mtime_ns": int(root_st.st_mtime_ns),
+            "bytes": int(root_st.st_size),
+        }
+
+    if not target.is_dir():
+        return False, "unsupported_file_type", {}
+
+    newest_ns = int(root_st.st_mtime_ns)
+    total_bytes = 0
+    walk_error: list[str] = []
+
+    def _on_err(exc: OSError) -> None:
+        walk_error.append(str(exc))
+
+    for dirpath, dirnames, filenames in os.walk(
+        target, topdown=True, followlinks=False, onerror=_on_err
+    ):
+        if walk_error:
+            return False, f"unreadable_dir:{walk_error[0]}", {}
+        cur = Path(dirpath)
+        for dname in dirnames:
+            dp = cur / dname
+            if dp.is_symlink():
+                return False, f"nested_symlink:{dp}", {}
+            if _is_protected_target(dp, policy=policy, formal_backup_dir=formal_backup_dir):
+                return False, f"nested_protected_or_non_ephemeral:{dp}", {}
+            try:
+                dst = dp.lstat()
+                if int(dst.st_mtime_ns) > newest_ns:
+                    newest_ns = int(dst.st_mtime_ns)
+            except OSError as exc:
+                return False, f"unreadable_dir:{exc}", {}
+        for fname in filenames:
+            fp = cur / fname
+            if fp.is_symlink():
+                return False, f"nested_symlink:{fp}", {}
+            if _is_protected_target(fp, policy=policy, formal_backup_dir=formal_backup_dir):
+                return False, f"nested_protected_or_non_ephemeral:{fp}", {}
+            try:
+                fst = fp.lstat()
+                total_bytes += int(fst.st_size)
+                if int(fst.st_mtime_ns) > newest_ns:
+                    newest_ns = int(fst.st_mtime_ns)
+            except OSError as exc:
+                return False, f"unreadable_file:{exc}", {}
+
+    if walk_error:
+        return False, f"unreadable_dir:{walk_error[0]}", {}
+
+    return True, None, {
+        "is_dir": True,
+        "dev": int(root_st.st_dev),
+        "ino": int(root_st.st_ino),
+        "mtime_ns": int(root_st.st_mtime_ns),
+        "newest_mtime_ns": newest_ns,
+        "bytes": total_bytes,
+    }
+
+
+def log_lock_path(path: Path) -> Path:
+    target = Path(path)
+    return target.with_name(f".{target.name}.rotate.lock")
+
+
+def _infer_repo_root_for_path(target: Path) -> Path | None:
+    resolved = target.resolve(strict=False)
+    for parent in (resolved.parent, *resolved.parents):
+        if (parent / ".runtime").is_dir() or (parent / "lever_secondbrain" / "paths.toml").is_file():
+            return parent
+    return None
+
+
+def _resolve_log_protection_context(
+    target: Path,
+    *,
+    repo_root: Path | None = None,
+    vault: Path | None = None,
+    policy: planes.PlanePolicy | None = None,
+    formal_backup_dir: Path | None = None,
+) -> tuple[planes.PlanePolicy | None, Path | None]:
+    pol = policy
+    if pol is None:
+        inferred = repo_root_of(repo_root) if repo_root is not None else _infer_repo_root_for_path(target)
+        if inferred is not None:
+            pol = planes.resolve_planes(inferred, vault)
+    fb = formal_backup_dir
+    if fb is None and pol is not None:
+        fb = _resolve_formal_backup_dir(pol.repo_root)
+    return pol, fb
+
+
+def _assert_ephemeral_log_path(
+    cand: Path,
+    *,
+    policy: planes.PlanePolicy | None,
+    formal_backup_dir: Path | None,
+) -> None:
+    stop = (
+        policy.repo_root
+        if (policy is not None and _is_under_or_equal(cand, policy.repo_root))
+        else None
+    )
+    if _has_symlink_component(cand, stop):
+        raise GCError(f"refusing to rotate symlink log path: {cand}")
+    if policy is not None:
+        if privacy.is_protected_path(cand, policy.vault_dir) or privacy.is_protected_path(
+            cand, policy.repo_root
+        ):
+            raise planes.PlaneViolationError(f"refusing to rotate protected log path: {cand}")
+        if formal_backup_dir is not None and _is_under_or_equal(
+            cand.resolve(strict=False), formal_backup_dir
+        ):
+            raise planes.PlaneViolationError(
+                f"refusing to rotate log path inside formal backup dir: {cand}"
+            )
+        planes.assert_not_immutable(cand, action="rotate log", policy=policy)
+        if planes.classify_path(cand, policy=policy) != "ephemeral":
+            raise planes.PlaneViolationError(
+                f"refusing to rotate non-ephemeral log path: {cand}"
+            )
+    else:
+        if privacy.is_protected_path(cand):
+            raise planes.PlaneViolationError(f"refusing to rotate protected log path: {cand}")
+
+
+def _excess_log_generations(target: Path, keep: int) -> list[Path]:
+    prefix = target.name + "."
+    out: list[Path] = []
+    try:
+        for sibling in sorted(target.parent.iterdir()):
+            if not sibling.name.startswith(prefix):
+                continue
+            tail = sibling.name[len(prefix) :]
+            if tail.isdigit() and int(tail) > keep:
+                out.append(sibling)
+    except OSError:
+        pass
+    return out
+
+
+def _rotate_log_file_unlocked(
+    target: Path,
+    *,
+    max_bytes: int,
+    keep: int,
+    policy: planes.PlanePolicy | None,
+    formal_backup_dir: Path | None,
+) -> bool:
+    """Recoverable multi-generation rotation (must be called under ``log_lock_path``)."""
+    stage = target.with_name(f".{target.name}.rotating")
+    keep_bak = target.with_name(f".{target.name}.{keep}.bak")
+    excess = _excess_log_generations(target, keep)
+
+    paths_to_verify: list[Path] = [target, stage, keep_bak, *excess]
+    for gen in range(1, keep + 1):
+        paths_to_verify.append(target.with_name(f"{target.name}.{gen}"))
+    for cand in paths_to_verify:
+        _assert_ephemeral_log_path(cand, policy=policy, formal_backup_dir=formal_backup_dir)
+
+    if not target.is_file():
+        return False
+    if target.stat().st_size < max_bytes:
+        return False
+
+    # Step 1: Detach active log to staging path BEFORE touching .1..keep.
+    # If this fails (e.g. PermissionError / WinError 32), .1..keep remain 100% intact.
+    os.replace(target, stage)
+
+    moved: list[tuple[Path, Path]] = []
+    bak_created = False
+    try:
+        top_dst = target.with_name(f"{target.name}.{keep}")
+        if top_dst.exists():
+            os.replace(top_dst, keep_bak)
+            bak_created = True
+
+        for gen in range(keep, 1, -1):
+            src = target.with_name(f"{target.name}.{gen - 1}")
+            dst = target.with_name(f"{target.name}.{gen}")
+            if src.exists():
+                os.replace(src, dst)
+                moved.append((dst, src))
+
+        first = target.with_name(f"{target.name}.1")
+        os.replace(stage, first)
+    except BaseException:
+        for dst, src in reversed(moved):
+            try:
+                if dst.exists() and not src.exists():
+                    os.replace(dst, src)
+            except OSError:
+                pass
+        if bak_created:
+            try:
+                top_dst = target.with_name(f"{target.name}.{keep}")
+                if keep_bak.exists() and not top_dst.exists():
+                    os.replace(keep_bak, top_dst)
+            except OSError:
+                pass
+        try:
+            if stage.exists() and not target.exists():
+                os.replace(stage, target)
+        except OSError:
+            pass
+        raise
+
+    if bak_created and keep_bak.exists():
+        try:
+            keep_bak.unlink()
+        except OSError:
+            pass
+    for old_gen in excess:
+        try:
+            if old_gen.is_file() and not old_gen.is_symlink():
+                old_gen.unlink()
+        except OSError:
+            pass
+    return True
+
+
+def rotate_log_file(
+    path: Path,
+    *,
+    max_bytes: int,
+    keep: int,
+    repo_root: Path | None = None,
+    vault: Path | None = None,
+    policy: planes.PlanePolicy | None = None,
+    formal_backup_dir: Path | None = None,
+    blocking: bool = False,
+) -> bool:
+    """Recoverable, plane-checked multi-generation log rotation (``.1`` .. ``.<keep>``)."""
     if max_bytes <= 0:
         raise ValueError("max_bytes must be a positive integer")
     if keep < 1:
         raise ValueError("keep must be >= 1")
     target = Path(path)
-    if target.is_symlink() or not target.is_file():
+
+    pol, fb = _resolve_log_protection_context(
+        target,
+        repo_root=repo_root,
+        vault=vault,
+        policy=policy,
+        formal_backup_dir=formal_backup_dir,
+    )
+    # Check PlanePolicy & symlink safety before any lock/rename even when file is below threshold.
+    _assert_ephemeral_log_path(target, policy=pol, formal_backup_dir=fb)
+    for gen in range(1, keep + 1):
+        _assert_ephemeral_log_path(
+            target.with_name(f"{target.name}.{gen}"), policy=pol, formal_backup_dir=fb
+        )
+    for old_gen in _excess_log_generations(target, keep):
+        _assert_ephemeral_log_path(old_gen, policy=pol, formal_backup_dir=fb)
+
+    if not target.is_file():
         return False
     try:
         if target.stat().st_size < max_bytes:
@@ -186,47 +547,25 @@ def rotate_log_file(path: Path, *, max_bytes: int, keep: int) -> bool:
     except OSError:
         return False
 
-    lock_file_path = target.with_name(f".{target.name}.rotate.lock")
-    fh = lock_file_path.open("a+", encoding="utf-8")
+    lock_path = log_lock_path(target)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("a+", encoding="utf-8")
     locked = False
     try:
-        if not try_lock_exclusive(fh):
-            return False
-        locked = True
-        if target.is_symlink() or not target.is_file():
-            return False
-        if target.stat().st_size < max_bytes:
-            return False
-
-        for gen in range(keep, 1, -1):
-            src = target.with_name(f"{target.name}.{gen - 1}")
-            dst = target.with_name(f"{target.name}.{gen}")
-            if src.exists() and not src.is_symlink():
-                if dst.is_symlink():
-                    dst.unlink()
-                os.replace(src, dst)
-
-        first = target.with_name(f"{target.name}.1")
-        if first.is_symlink():
-            first.unlink()
-        os.replace(target, first)
-
-        prefix = target.name + "."
-        try:
-            for sibling in target.parent.iterdir():
-                if sibling.is_symlink() or not sibling.is_file():
-                    continue
-                if not sibling.name.startswith(prefix):
-                    continue
-                tail = sibling.name[len(prefix) :]
-                if tail.isdigit() and int(tail) > keep:
-                    try:
-                        sibling.unlink()
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-        return True
+        if blocking:
+            lock_file(fh, exclusive=True, blocking=True)
+            locked = True
+        else:
+            if not try_lock_exclusive(fh):
+                return False
+            locked = True
+        return _rotate_log_file_unlocked(
+            target,
+            max_bytes=max_bytes,
+            keep=keep,
+            policy=pol,
+            formal_backup_dir=fb,
+        )
     finally:
         if locked:
             try:
@@ -236,6 +575,61 @@ def rotate_log_file(path: Path, *, max_bytes: int, keep: int) -> bool:
         fh.close()
 
 
+def append_log_with_rotation(
+    path: Path,
+    payload: bytes,
+    *,
+    repo_root: Path | None = None,
+) -> bool:
+    """Append ``payload`` to ``path`` while coordinating best-effort, non-blocking rotation."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = log_lock_path(target)
+
+    defaults = GCConfig()
+    max_bytes = defaults.log_max_bytes
+    keep = defaults.log_rotations
+    if repo_root is not None:
+        try:
+            cfg = load_gc_config(Path(repo_root))
+            max_bytes, keep = cfg.log_max_bytes, cfg.log_rotations
+        except (OSError, ValueError):
+            pass
+
+    fh = lock_path.open("a+", encoding="utf-8")
+    locked = False
+    try:
+        if try_lock_exclusive(fh):
+            locked = True
+            if target.is_file():
+                try:
+                    pol, fb = _resolve_log_protection_context(target, repo_root=repo_root)
+                    _rotate_log_file_unlocked(
+                        target,
+                        max_bytes=max_bytes,
+                        keep=keep,
+                        policy=pol,
+                        formal_backup_dir=fb,
+                    )
+                except (OSError, GCError, ValueError, planes.PlaneViolationError):
+                    pass
+            with target.open("ab") as log_fh:
+                log_fh.write(payload)
+            return True
+    finally:
+        if locked:
+            try:
+                unlock_file(fh)
+            except OSError:
+                pass
+        fh.close()
+
+    # Non-blocking fallback if rotation lock is currently busy: append without blocking caller.
+    with target.open("ab") as log_fh:
+        log_fh.write(payload)
+    return True
+
+
 def _scan_oversized_logs(
     root: Path,
     cfg: GCConfig,
@@ -243,7 +637,7 @@ def _scan_oversized_logs(
     formal_backup_dir: Path | None,
 ) -> list[dict[str, Any]]:
     logs_dir = load_paths(root)["logs"]
-    if not logs_dir.is_dir():
+    if _has_symlink_component(logs_dir, root) or not logs_dir.is_dir():
         return []
     oversized: list[dict[str, Any]] = []
     for name in TARGET_LOG_NAMES:
@@ -267,7 +661,44 @@ def _scan_oversized_logs(
 
 
 def _is_temp_backup_root_child(name: str) -> bool:
-    return name == "backups" or (name.startswith("tmp") and name != "tmp" and not name.endswith(".lock"))
+    return name == "backups" or (
+        name.startswith("tmp") and name != "tmp" and not name.endswith(".lock")
+    )
+
+
+def _is_temp_backup_name(name: str) -> bool:
+    low = name.lower()
+    if "backup" in low:
+        return True
+    return low.endswith(_TEMP_BACKUP_EXTS)
+
+
+def _is_temp_backup_path(path: Path, runtime_raw: Path) -> bool:
+    try:
+        rel = path.relative_to(runtime_raw)
+    except ValueError:
+        return False
+    parts = rel.parts
+    if not parts:
+        return False
+    if _is_temp_backup_root_child(parts[0]):
+        return True
+    if parts[0] == "tmp":
+        return any(_is_temp_backup_name(seg) for seg in parts[1:])
+    return False
+
+
+def _validated_runtime_and_tmp(root: Path) -> tuple[Path | None, Path | None]:
+    runtime_raw = load_paths(root)["runtime"]
+    if _has_symlink_component(runtime_raw, root) or not runtime_raw.is_dir():
+        return None, None
+    tmp_raw = runtime_raw / "tmp"
+    tmp_valid = (
+        tmp_raw.exists()
+        and not _has_symlink_component(tmp_raw, runtime_raw)
+        and tmp_raw.is_dir()
+    )
+    return runtime_raw, (tmp_raw if tmp_valid else None)
 
 
 def _scan_temp_items(
@@ -278,21 +709,22 @@ def _scan_temp_items(
     *,
     now_ts: float,
 ) -> list[dict[str, Any]]:
-    runtime_dir = load_paths(root)["runtime"].resolve(strict=False)
-    if not runtime_dir.is_dir():
+    runtime_raw, tmp_raw = _validated_runtime_and_tmp(root)
+    if runtime_raw is None:
         return []
-    tmp_dir = (runtime_dir / "tmp").resolve(strict=False)
     cutoff = now_ts - float(cfg.temp_ttl_days) * 86400.0
     items: list[dict[str, Any]] = []
 
-    for dirpath, dirnames, filenames in os.walk(runtime_dir, topdown=True, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(runtime_raw, topdown=True, followlinks=False):
         cur = Path(dirpath)
         kept_dirs: list[str] = []
         for dname in sorted(dirnames):
             dpath = cur / dname
             if dpath.is_symlink():
                 continue
-            if cur == runtime_dir and _is_temp_backup_root_child(dname):
+            if cur == runtime_raw and dname == "tmp" and tmp_raw is None:
+                continue
+            if _is_temp_backup_path(dpath, runtime_raw):
                 continue
             if _is_protected_target(dpath, policy=policy, formal_backup_dir=formal_backup_dir):
                 continue
@@ -303,27 +735,27 @@ def _scan_temp_items(
             fpath = cur / fname
             if fpath.is_symlink():
                 continue
-            if cur == runtime_dir and _is_temp_backup_root_child(fname):
+            if _is_temp_backup_path(fpath, runtime_raw):
                 continue
-            in_tmp_dir = _is_under_or_equal(fpath.resolve(strict=False), tmp_dir)
-            matches_temp_pattern = (
-                fname.endswith(".tmp")
-                or fname.startswith(_REBUILD_PREFIXES)
-            )
+            in_tmp_dir = tmp_raw is not None and _is_under_or_equal(fpath, tmp_raw)
+            matches_temp_pattern = fname.endswith(".tmp") or fname.startswith(_REBUILD_PREFIXES)
             if not (in_tmp_dir or matches_temp_pattern):
                 continue
-            if _is_protected_target(fpath, policy=policy, formal_backup_dir=formal_backup_dir):
+            ok, _, meta = _inspect_ephemeral_tree(
+                fpath, policy=policy, formal_backup_dir=formal_backup_dir
+            )
+            if not ok:
                 continue
-            try:
-                st = fpath.lstat()
-            except OSError:
-                continue
-            if float(st.st_mtime) < cutoff:
+            mtime_s = float(meta["mtime_ns"]) / 1_000_000_000.0
+            if mtime_s < cutoff:
                 items.append({
                     "path": _rel_to_root(fpath, root),
-                    "bytes": int(st.st_size),
-                    "age_days": round((now_ts - float(st.st_mtime)) / 86400.0, 2),
+                    "bytes": int(meta["bytes"]),
+                    "age_days": round((now_ts - mtime_s) / 86400.0, 2),
                     "kind": "temp_dir_item" if in_tmp_dir else "temp_artifact",
+                    "dev": meta["dev"],
+                    "ino": meta["ino"],
+                    "mtime_ns": meta["mtime_ns"],
                 })
     return items
 
@@ -350,13 +782,13 @@ def _scan_temp_backups(
     *,
     now_ts: float,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    runtime_dir = load_paths(root)["runtime"].resolve(strict=False)
-    if not runtime_dir.is_dir():
+    runtime_raw, tmp_raw = _validated_runtime_and_tmp(root)
+    if runtime_raw is None:
         return [], []
     cutoff = now_ts - float(cfg.temp_backup_ttl_days) * 86400.0
 
     candidates: list[Path] = []
-    backups_dir = runtime_dir / "backups"
+    backups_dir = runtime_raw / "backups"
     if (
         backups_dir.is_dir()
         and not backups_dir.is_symlink()
@@ -370,7 +802,7 @@ def _scan_temp_backups(
             pass
 
     try:
-        for child in sorted(runtime_dir.iterdir()):
+        for child in sorted(runtime_raw.iterdir()):
             if child.is_symlink() or child.name == "backups":
                 continue
             if _is_temp_backup_root_child(child.name):
@@ -378,30 +810,51 @@ def _scan_temp_backups(
     except OSError:
         pass
 
+    # Also catch backup-like items placed inside .runtime/tmp/ (e.g., pre-backup.tar)
+    if tmp_raw is not None:
+        for dirpath, dirnames, filenames in os.walk(tmp_raw, topdown=True, followlinks=False):
+            cur = Path(dirpath)
+            kept_dirs: list[str] = []
+            for dname in sorted(dirnames):
+                dp = cur / dname
+                if dp.is_symlink():
+                    continue
+                if _is_temp_backup_name(dname):
+                    candidates.append(dp)
+                else:
+                    kept_dirs.append(dname)
+            dirnames[:] = kept_dirs
+            for fname in sorted(filenames):
+                fp = cur / fname
+                if not fp.is_symlink() and _is_temp_backup_name(fname):
+                    candidates.append(fp)
+
     eligible: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     for cand in candidates:
-        if _is_protected_target(cand, policy=policy, formal_backup_dir=formal_backup_dir):
+        ok, reject_reason, meta = _inspect_ephemeral_tree(
+            cand, policy=policy, formal_backup_dir=formal_backup_dir
+        )
+        if not ok:
             continue
-        if cand.is_dir():
-            # Ensure no formal backup or non-ephemeral path is nested inside candidate directory.
-            resolved_cand = cand.resolve(strict=False)
-            if formal_backup_dir is not None and _is_under_or_equal(formal_backup_dir, resolved_cand):
-                continue
-        size_bytes, newest_mtime = _tree_stats_no_follow(cand)
+        newest_mtime = float(meta["newest_mtime_ns"]) / 1_000_000_000.0
         if newest_mtime <= 0 or newest_mtime >= cutoff:
             continue
         allowed, reason = _backup_allows_temp_prune(root, newest_mtime)
         rec = {
             "path": _rel_to_root(cand, root),
-            "bytes": size_bytes,
-            "is_dir": cand.is_dir(),
+            "bytes": int(meta["bytes"]),
+            "is_dir": bool(meta["is_dir"]),
             "age_days": round((now_ts - newest_mtime) / 86400.0, 2),
+            "dev": meta["dev"],
+            "ino": meta["ino"],
+            "mtime_ns": meta["mtime_ns"],
+            "newest_mtime_ns": meta["newest_mtime_ns"],
         }
         if allowed:
             eligible.append(rec)
         else:
-            rec["reason"] = reason
+            rec["reason"] = reason or reject_reason
             skipped.append(rec)
     return eligible, skipped
 
@@ -424,21 +877,27 @@ def generate_checklist(
     except GCError as exc:
         backup_error = str(exc)
 
-    runtime_dir = load_paths(root)["runtime"].resolve(strict=False)
+    runtime_raw = load_paths(root)["runtime"]
     idle_dirs: list[dict[str, Any]] = []
     warn_bytes = int(cfg.idle_dir_warn_mb) * 1024 * 1024
-    if runtime_dir.is_dir():
+    if not _has_symlink_component(runtime_raw, root) and runtime_raw.is_dir():
         try:
-            children = sorted(runtime_dir.iterdir())
+            children = sorted(runtime_raw.iterdir())
         except OSError:
             children = []
         for child in children:
             if child.is_symlink() or not child.is_dir():
                 continue
+            if privacy.is_protected_path(child, policy.vault_dir) or privacy.is_protected_path(
+                child, policy.repo_root
+            ):
+                continue
             resolved_child = child.resolve(strict=False)
             if formal_backup_dir is not None and _is_under_or_equal(resolved_child, formal_backup_dir):
                 continue
-            total_bytes, _ = _tree_stats_no_follow(child)
+            total_bytes, _, _ = _tree_stats_no_follow(
+                child, policy=policy, formal_backup_dir=formal_backup_dir
+            )
             if total_bytes > warn_bytes:
                 idle_dirs.append({
                     "kind": "idle_runtime_dir",
@@ -584,12 +1043,17 @@ def collect_gc_status(
     except GCError:
         backup_cfg_ok = False
 
-    runtime_dir = load_paths(root)["runtime"].resolve(strict=False)
-    runtime_bytes, _ = _tree_stats_no_follow(runtime_dir) if runtime_dir.is_dir() else (0, 0.0)
+    runtime_raw = load_paths(root)["runtime"]
+    if not _has_symlink_component(runtime_raw, root) and runtime_raw.is_dir():
+        runtime_bytes, _, _ = _tree_stats_no_follow(
+            runtime_raw, policy=policy, formal_backup_dir=formal_backup_dir
+        )
+    else:
+        runtime_bytes = 0
 
     cpath = capture_cursor.default_cursor_path(root)
     try:
-        cursor_bytes = int(cpath.stat().st_size) if cpath.is_file() else 0
+        cursor_bytes = int(cpath.stat().st_size) if (not cpath.is_symlink() and cpath.is_file()) else 0
     except OSError:
         cursor_bytes = 0
 
@@ -600,11 +1064,16 @@ def collect_gc_status(
     else:
         eligible_backups = []
     checklist = generate_checklist(root, vault=vault, now=now_ts)
-    cursor_report = capture_cursor.compact_cursor(
-        root,
-        dry_run=True,
-        max_field_bytes=cfg.cursor_meta_max_bytes,
-    )
+
+    if _is_protected_target(cpath, policy=policy, formal_backup_dir=formal_backup_dir):
+        compactable_entries = 0
+    else:
+        cursor_report = capture_cursor.compact_cursor(
+            root,
+            dry_run=True,
+            max_field_bytes=cfg.cursor_meta_max_bytes,
+        )
+        compactable_entries = int(cursor_report.get("compacted_entries") or 0)
 
     return {
         "runtime_bytes": int(runtime_bytes),
@@ -613,7 +1082,7 @@ def collect_gc_status(
         "idle_dirs_over_threshold": list(checklist["idle_dirs"]),
         "temp_items_reclaimable": int(len(temp_items) + len(eligible_backups)),
         "checklist_count": int(checklist["count"]),
-        "cursor_compactable_entries": int(cursor_report.get("compacted_entries") or 0),
+        "cursor_compactable_entries": compactable_entries,
     }
 
 
@@ -622,38 +1091,48 @@ def _safe_remove_ephemeral_target(
     *,
     policy: planes.PlanePolicy,
     formal_backup_dir: Path | None,
+    expected_identity: dict[str, Any] | None = None,
 ) -> None:
-    if target.is_symlink():
-        raise GCError(f"refusing to delete symlink target: {target}")
-    planes.assert_not_immutable(target, action="gc delete", policy=policy)
-    if _is_protected_target(target, policy=policy, formal_backup_dir=formal_backup_dir):
-        raise planes.PlaneViolationError(f"refusing to delete protected/curated target: {target}")
-    resolved = target.resolve(strict=False)
-    if formal_backup_dir is not None and _is_under_or_equal(formal_backup_dir, resolved):
-        raise GCError(f"refusing to delete directory containing formal backup_dir: {target}")
+    ok, reason, current = _inspect_ephemeral_tree(
+        target, policy=policy, formal_backup_dir=formal_backup_dir
+    )
+    if not ok:
+        if reason and ("protected" in reason or "non_ephemeral" in reason):
+            raise planes.PlaneViolationError(f"refusing to delete protected/curated target ({reason}): {target}")
+        raise GCError(f"refusing to delete target ({reason}): {target}")
 
-    if target.is_file():
+    if expected_identity is not None:
+        if (
+            current.get("dev") != expected_identity.get("dev")
+            or current.get("ino") != expected_identity.get("ino")
+            or current.get("newest_mtime_ns") != expected_identity.get("newest_mtime_ns")
+            or current.get("is_dir") != expected_identity.get("is_dir")
+        ):
+            raise GCError(f"target modified or replaced since scan: {target}")
+
+    if not current["is_dir"]:
         target.unlink()
         return
 
-    if target.is_dir():
-        for dirpath, dirnames, filenames in os.walk(target, topdown=False, followlinks=False):
-            cur = Path(dirpath)
-            for fname in filenames:
-                fp = cur / fname
-                if fp.is_symlink():
-                    raise GCError(f"refusing to delete symlink inside temp dir: {fp}")
-                planes.assert_not_immutable(fp, action="gc delete", policy=policy)
-                if _is_protected_target(fp, policy=policy, formal_backup_dir=formal_backup_dir):
-                    raise planes.PlaneViolationError(f"refusing to delete protected file: {fp}")
-                fp.unlink()
-            for dname in dirnames:
-                dp = cur / dname
-                if dp.is_symlink():
-                    raise GCError(f"refusing to delete symlink dir inside temp dir: {dp}")
-                planes.assert_not_immutable(dp, action="gc delete", policy=policy)
-                dp.rmdir()
-        target.rmdir()
+    for dirpath, dirnames, filenames in os.walk(target, topdown=False, followlinks=False):
+        cur = Path(dirpath)
+        for fname in filenames:
+            fp = cur / fname
+            if fp.is_symlink():
+                raise GCError(f"refusing to delete symlink inside temp dir: {fp}")
+            planes.assert_not_immutable(fp, action="gc delete", policy=policy)
+            if _is_protected_target(fp, policy=policy, formal_backup_dir=formal_backup_dir):
+                raise planes.PlaneViolationError(f"refusing to delete protected file: {fp}")
+            fp.unlink()
+        for dname in dirnames:
+            dp = cur / dname
+            if dp.is_symlink():
+                raise GCError(f"refusing to delete symlink dir inside temp dir: {dp}")
+            planes.assert_not_immutable(dp, action="gc delete", policy=policy)
+            if _is_protected_target(dp, policy=policy, formal_backup_dir=formal_backup_dir):
+                raise planes.PlaneViolationError(f"refusing to delete protected dir: {dp}")
+            dp.rmdir()
+    target.rmdir()
 
 
 def _collect_stale_tmp_subdirs(
@@ -663,45 +1142,57 @@ def _collect_stale_tmp_subdirs(
     formal_backup_dir: Path | None,
     *,
     now_ts: float,
-) -> list[Path]:
-    tmp_dir = (load_paths(root)["runtime"] / "tmp").resolve(strict=False)
-    if not tmp_dir.is_dir() or tmp_dir.is_symlink():
+) -> list[dict[str, Any]]:
+    _, tmp_raw = _validated_runtime_and_tmp(root)
+    if tmp_raw is None:
         return []
     cutoff = now_ts - float(cfg.temp_ttl_days) * 86400.0
-    stale_dirs: list[Path] = []
-    for dirpath, dirnames, _ in os.walk(tmp_dir, topdown=True, followlinks=False):
+    stale_dirs: list[dict[str, Any]] = []
+    for dirpath, dirnames, _ in os.walk(tmp_raw, topdown=True, followlinks=False):
         cur = Path(dirpath)
         kept: list[str] = []
         for dname in sorted(dirnames):
             dp = cur / dname
             if dp.is_symlink():
                 continue
+            if _is_temp_backup_name(dname):
+                continue
             if _is_protected_target(dp, policy=policy, formal_backup_dir=formal_backup_dir):
                 continue
             kept.append(dname)
             try:
                 st = dp.lstat()
-                if float(st.st_mtime) < cutoff:
-                    stale_dirs.append(dp)
+                if (float(st.st_mtime_ns) / 1_000_000_000.0) < cutoff:
+                    stale_dirs.append({
+                        "path": dp,
+                        "dev": int(st.st_dev),
+                        "ino": int(st.st_ino),
+                    })
             except OSError:
                 pass
         dirnames[:] = kept
-    stale_dirs.sort(key=lambda p: len(p.parts), reverse=True)
+    stale_dirs.sort(key=lambda item: len(item["path"].parts), reverse=True)
     return stale_dirs
 
 
 def _prune_empty_tmp_subdirs(
-    stale_dirs: list[Path],
+    stale_dirs: list[dict[str, Any]],
     *,
     policy: planes.PlanePolicy,
     formal_backup_dir: Path | None,
 ) -> None:
-    for cur in stale_dirs:
-        if not cur.is_dir() or cur.is_symlink():
+    for item in stale_dirs:
+        cur: Path = item["path"]
+        if _has_symlink_component(cur, policy.repo_root if _is_under_or_equal(cur, policy.repo_root) else None):
+            continue
+        if not cur.is_dir():
             continue
         if _is_protected_target(cur, policy=policy, formal_backup_dir=formal_backup_dir):
             continue
         try:
+            st = cur.lstat()
+            if int(st.st_dev) != item["dev"] or int(st.st_ino) != item["ino"]:
+                continue
             planes.assert_not_immutable(cur, action="gc rmdir", policy=policy)
             if not any(cur.iterdir()):
                 cur.rmdir()
@@ -735,55 +1226,125 @@ def run_gc(
     eligible_backups, skipped_backups = _scan_temp_backups(
         root, cfg, policy, formal_backup_dir, now_ts=now_ts
     )
-    cursor_report = capture_cursor.compact_cursor(
-        root,
-        dry_run=dry_run,
-        max_field_bytes=cfg.cursor_meta_max_bytes,
-    )
+
+    cpath = capture_cursor.default_cursor_path(root)
+    cursor_protected = _is_protected_target(cpath, policy=policy, formal_backup_dir=formal_backup_dir)
+    errors: list[str] = []
+    if cursor_protected:
+        cursor_report: dict[str, Any] = {
+            "exists": cpath.is_file(),
+            "path": str(cpath),
+            "dry_run": dry_run,
+            "changed": False,
+            "compacted_entries": 0,
+            "before_bytes": 0,
+            "after_bytes": 0,
+            "saved_bytes": 0,
+            "skipped": True,
+            "reason": "protected_from_gc",
+        }
+        if apply and cpath.exists():
+            errors.append(f"cursor {cpath}: protected/non-ephemeral path cannot be compacted")
+    else:
+        cursor_report = capture_cursor.compact_cursor(
+            root,
+            dry_run=dry_run,
+            max_field_bytes=cfg.cursor_meta_max_bytes,
+        )
+
     checklist = generate_checklist(root, vault=vault, now=now_ts)
 
     rotated_logs: list[dict[str, Any]] = []
     pruned_temp_items: list[dict[str, Any]] = []
     pruned_temp_backups: list[dict[str, Any]] = []
-    errors: list[str] = []
     reclaimed_bytes = int(cursor_report.get("saved_bytes") or 0)
 
     if apply:
-        logs_dir = load_paths(root)["logs"]
-        for item in oversized_logs:
-            cand = logs_dir / item["name"]
-            try:
-                planes.assert_not_immutable(cand, action="gc rotate log", policy=policy)
-                if _is_protected_target(cand, policy=policy, formal_backup_dir=formal_backup_dir):
-                    continue
-                if rotate_log_file(cand, max_bytes=cfg.log_max_bytes, keep=cfg.log_rotations):
-                    rotated_logs.append(item)
-            except (OSError, ValueError, planes.PlaneViolationError) as exc:
-                errors.append(f"rotate {item['path']}: {exc}")
+        gc_lock_path = load_paths(root)["cache"] / "locks" / "gc_prune.lock"
+        with file_lock(gc_lock_path, exclusive=True):
+            logs_dir = load_paths(root)["logs"]
+            for item in oversized_logs:
+                cand = logs_dir / item["name"]
+                try:
+                    planes.assert_not_immutable(cand, action="gc rotate log", policy=policy)
+                    if _is_protected_target(cand, policy=policy, formal_backup_dir=formal_backup_dir):
+                        continue
+                    if rotate_log_file(
+                        cand,
+                        max_bytes=cfg.log_max_bytes,
+                        keep=cfg.log_rotations,
+                        repo_root=root,
+                        vault=vault,
+                        policy=policy,
+                        formal_backup_dir=formal_backup_dir,
+                        blocking=True,
+                    ):
+                        rotated_logs.append(item)
+                except (OSError, GCError, ValueError, planes.PlaneViolationError) as exc:
+                    errors.append(f"rotate {item['path']}: {exc}")
 
-        for item in temp_items:
-            cand = root / item["path"]
-            try:
-                _safe_remove_ephemeral_target(
-                    cand, policy=policy, formal_backup_dir=formal_backup_dir
-                )
-                pruned_temp_items.append(item)
-                reclaimed_bytes += int(item.get("bytes") or 0)
-            except (OSError, GCError, planes.PlaneViolationError) as exc:
-                errors.append(f"prune temp {item['path']}: {exc}")
+            temp_cutoff = now_ts - float(cfg.temp_ttl_days) * 86400.0
+            for item in temp_items:
+                cand = root / item["path"]
+                try:
+                    ok, reason, current = _inspect_ephemeral_tree(
+                        cand, policy=policy, formal_backup_dir=formal_backup_dir
+                    )
+                    if not ok:
+                        raise GCError(reason or "candidate rejected on re-check")
+                    cur_mtime_s = float(current["mtime_ns"]) / 1_000_000_000.0
+                    if cur_mtime_s >= temp_cutoff:
+                        continue
+                    _safe_remove_ephemeral_target(
+                        cand,
+                        policy=policy,
+                        formal_backup_dir=formal_backup_dir,
+                        expected_identity={
+                            "is_dir": False,
+                            "dev": item["dev"],
+                            "ino": item["ino"],
+                            "newest_mtime_ns": item["mtime_ns"],
+                        },
+                    )
+                    pruned_temp_items.append(item)
+                    reclaimed_bytes += int(item.get("bytes") or 0)
+                except (OSError, GCError, planes.PlaneViolationError) as exc:
+                    errors.append(f"prune temp {item['path']}: {exc}")
 
-        _prune_empty_tmp_subdirs(stale_tmp_subdirs, policy=policy, formal_backup_dir=formal_backup_dir)
+            _prune_empty_tmp_subdirs(
+                stale_tmp_subdirs, policy=policy, formal_backup_dir=formal_backup_dir
+            )
 
-        for item in eligible_backups:
-            cand = root / item["path"]
-            try:
-                _safe_remove_ephemeral_target(
-                    cand, policy=policy, formal_backup_dir=formal_backup_dir
-                )
-                pruned_temp_backups.append(item)
-                reclaimed_bytes += int(item.get("bytes") or 0)
-            except (OSError, GCError, planes.PlaneViolationError) as exc:
-                errors.append(f"prune temp backup {item['path']}: {exc}")
+            backup_cutoff = now_ts - float(cfg.temp_backup_ttl_days) * 86400.0
+            for item in eligible_backups:
+                cand = root / item["path"]
+                try:
+                    ok, reason, current = _inspect_ephemeral_tree(
+                        cand, policy=policy, formal_backup_dir=formal_backup_dir
+                    )
+                    if not ok:
+                        raise GCError(reason or "candidate rejected on re-check")
+                    newest_s = float(current["newest_mtime_ns"]) / 1_000_000_000.0
+                    if newest_s >= backup_cutoff:
+                        continue
+                    allowed, block_reason = _backup_allows_temp_prune(root, newest_s)
+                    if not allowed:
+                        raise GCError(block_reason or "backup gate rejected on re-check")
+                    _safe_remove_ephemeral_target(
+                        cand,
+                        policy=policy,
+                        formal_backup_dir=formal_backup_dir,
+                        expected_identity={
+                            "is_dir": item["is_dir"],
+                            "dev": item["dev"],
+                            "ino": item["ino"],
+                            "newest_mtime_ns": item["newest_mtime_ns"],
+                        },
+                    )
+                    pruned_temp_backups.append(item)
+                    reclaimed_bytes += int(item.get("bytes") or 0)
+                except (OSError, GCError, planes.PlaneViolationError) as exc:
+                    errors.append(f"prune temp backup {item['path']}: {exc}")
 
     return {
         "status": "error" if errors else ("applied" if apply else "dry_run"),
@@ -814,6 +1375,7 @@ def run_rotate_logs(
     repo_root: Path | None = None,
     *,
     vault: Path | None = None,
+    file: Path | None = None,
     max_bytes: int | None = None,
     keep: int | None = None,
     apply: bool = False,
@@ -838,20 +1400,64 @@ def run_rotate_logs(
         archive_review_days=cfg.archive_review_days,
         cursor_meta_max_bytes=cfg.cursor_meta_max_bytes,
     )
-    oversized = _scan_oversized_logs(root, eff_cfg, policy, formal_backup_dir)
+
     rotated: list[dict[str, Any]] = []
     errors: list[str] = []
 
-    if apply:
-        logs_dir = load_paths(root)["logs"]
-        for item in oversized:
-            cand = logs_dir / item["name"]
+    if file is not None:
+        raw_file = Path(file)
+        cand = raw_file if raw_file.is_absolute() else (root / raw_file)
+        if _has_symlink_component(cand, root if _is_under_or_equal(cand, root) else None):
+            raise GCError(f"refusing to rotate symlink log path: {cand}")
+        planes.assert_not_immutable(cand, action="gc rotate log", policy=policy)
+        if _is_protected_target(cand, policy=policy, formal_backup_dir=formal_backup_dir):
+            raise planes.PlaneViolationError(f"refusing to rotate protected/non-ephemeral log: {cand}")
+        oversized: list[dict[str, Any]] = []
+        if cand.is_file():
+            size = int(cand.stat().st_size)
+            if size >= eff_max:
+                oversized.append({
+                    "name": cand.name,
+                    "path": _rel_to_root(cand, root),
+                    "bytes": size,
+                    "max_bytes": eff_max,
+                })
+        if apply and oversized:
             try:
-                planes.assert_not_immutable(cand, action="gc rotate log", policy=policy)
-                if rotate_log_file(cand, max_bytes=eff_max, keep=eff_keep):
-                    rotated.append(item)
-            except (OSError, ValueError, planes.PlaneViolationError) as exc:
-                errors.append(f"rotate {item['path']}: {exc}")
+                if rotate_log_file(
+                    cand,
+                    max_bytes=eff_max,
+                    keep=eff_keep,
+                    repo_root=root,
+                    vault=vault,
+                    policy=policy,
+                    formal_backup_dir=formal_backup_dir,
+                    blocking=True,
+                ):
+                    rotated.extend(oversized)
+            except (OSError, GCError, ValueError, planes.PlaneViolationError) as exc:
+                errors.append(f"rotate {oversized[0]['path']}: {exc}")
+    else:
+        oversized = _scan_oversized_logs(root, eff_cfg, policy, formal_backup_dir)
+        if apply:
+            logs_dir = load_paths(root)["logs"]
+            for item in oversized:
+                cand = logs_dir / item["name"]
+                try:
+                    planes.assert_not_immutable(cand, action="gc rotate log", policy=policy)
+                    if rotate_log_file(
+                        cand,
+                        max_bytes=eff_max,
+                        keep=eff_keep,
+                        repo_root=root,
+                        vault=vault,
+                        policy=policy,
+                        formal_backup_dir=formal_backup_dir,
+                        blocking=True,
+                    ):
+                        rotated.append(item)
+                except (OSError, GCError, ValueError, planes.PlaneViolationError) as exc:
+                    errors.append(f"rotate {item['path']}: {exc}")
 
     return {
         "status": "error" if errors else ("applied" if apply else "dry_run"),
@@ -891,6 +1497,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_rot = sub.add_parser("rotate-logs", help="Rotate oversized operational logs")
     common(p_rot)
+    p_rot.add_argument("--file", type=Path, default=None, help="Specific log file to rotate")
     p_rot.add_argument("--max-bytes", type=int, default=None, help="Size threshold in bytes (defaults to GCConfig.log_max_bytes)")
     p_rot.add_argument("--keep", type=int, default=None, help="Rotated generations to keep (defaults to GCConfig.log_rotations)")
     rot_grp = p_rot.add_mutually_exclusive_group()
@@ -937,6 +1544,7 @@ def main(argv: list[str] | None = None) -> int:
             rep = run_rotate_logs(
                 args.root,
                 vault=args.vault,
+                file=args.file,
                 max_bytes=args.max_bytes,
                 keep=args.keep,
                 apply=bool(args.apply),

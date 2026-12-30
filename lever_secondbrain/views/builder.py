@@ -12,10 +12,13 @@ All outputs are purely derived and can be rebuilt at any time. Stdlib only, Pyth
 from __future__ import annotations
 
 import datetime as dt
+import errno
+import hashlib
 import json
 import os
 import re
 import socket
+import stat
 import tempfile
 import time
 import urllib.error
@@ -26,9 +29,10 @@ from typing import Callable
 from lever_secondbrain.capture.noise import is_injected_user_noise
 from lever_secondbrain.capture.writer import load_paths, load_paths_config
 from lever_secondbrain.query.reader import list_by_date
+from lever_secondbrain.runtime.filelock import file_lock
 from lever_secondbrain.runtime.paths import memory_dir as runtime_memory_dir
 from lever_secondbrain.runtime.paths import repo_root_of
-from lever_secondbrain.runtime.planes import classify_path, is_entry_suppressed, load_suppressed_entries
+from lever_secondbrain.runtime.planes import PlanePolicy, classify_path, is_entry_suppressed, load_suppressed_entries, resolve_planes
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 from lever_secondbrain.runtime.toml_compat import load_toml_file
 from lever_secondbrain.views.timeline import (
@@ -268,7 +272,7 @@ def cutoff_of(entries: list[dict]) -> str:
     return max((e["time"] for e in entries), default="")
 
 
-_COORD_BACKTICK_SPLIT_RE = re.compile(r"(`[^`\s]+\.md#[A-Za-z0-9._:-]+`)")
+_COORD_BACKTICK_SPLIT_RE = re.compile(r"(`[^`\r\n]+?\.md#[^`\s\r\n]+`)")
 
 
 def _redact_preserving_coords(text: str, root: Path) -> str:
@@ -458,7 +462,7 @@ def _openai_custom_headers(repo_root: Path) -> dict[str, str]:
 
 
 _DROP_COORD_SENTINEL = "\x00SB_DROP_COORD\x00"
-_BACKTICK_COORD_RE = re.compile(r"`([^`\s]+\.md#[^`\s`]+)`")
+_BACKTICK_COORD_RE = re.compile(r"`([^`\r\n]+?\.md#[^`\s\r\n]+)`")
 _PLACEHOLDER_COORD_ID_RE = re.compile(
     r"(?:^|[-_])(?:none|null|x{2,}|[0-9a-f]*xx+)$|^(?:\.\.\.|unknown|tbd|placeholder)$",
     re.I,
@@ -709,6 +713,55 @@ def model_label(repo_root: Path) -> str:
     return f"{model} @ {host}"
 
 
+def views_lock_path(repo_root: Path) -> Path:
+    return repo_root / ".runtime" / "locks" / "views.lock"
+
+
+def suppressed_state_hash(repo_root: Path) -> str:
+    ids, coords = load_suppressed_entries(repo_root)
+    payload = "\n".join(sorted(ids)) + "\n---\n" + "\n".join(sorted(coords))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def _inspect_view_target(
+    path: Path,
+    *,
+    policy: PlanePolicy,
+) -> dict | None:
+    if path.is_symlink():
+        raise ViewsError(f"refusing to write view to symlink: {path}")
+    plane = classify_path(path, policy=policy)
+    if plane == "immutable":
+        raise ViewsError(f"refusing to write view to immutable or protected path: {path}")
+    if not path.exists():
+        return None
+    try:
+        st = path.lstat()
+    except OSError as exc:
+        raise ViewsError(f"cannot stat existing view target {path}: {exc}") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise ViewsError(f"refusing to write view to symlink: {path}")
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError as exc:
+        raise ViewsError(f"cannot inspect existing view target {path}: {exc}") from exc
+    if plane == "curated":
+        try:
+            existing = raw_bytes.decode("utf-8").lstrip("\ufeff")
+        except UnicodeDecodeError as exc:
+            raise ViewsError(f"refusing to overwrite non-UTF-8 curated file: {path} ({exc})") from exc
+        if not (
+            existing.startswith("<!-- sb-views-1 derived")
+            or existing.startswith("<!-- sb-timeline-1")
+        ):
+            raise ViewsError(f"refusing to overwrite non-derived curated file: {path}")
+    return {
+        "stat": (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size),
+        "bytes": raw_bytes,
+        "plane": plane,
+    }
+
+
 def _assert_writable_view_path(
     path: Path,
     *,
@@ -716,38 +769,49 @@ def _assert_writable_view_path(
     vault: Path | None = None,
 ) -> None:
     root = repo_root_of(repo_root)
-    if path.is_symlink():
-        raise ViewsError(f"refusing to write view to symlink: {path}")
-    plane = classify_path(path, repo_root=root, vault=vault)
-    if plane == "immutable":
-        raise ViewsError(f"refusing to write view to immutable or protected path: {path}")
-    if plane == "curated" and path.exists():
-        try:
-            existing = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
-        except OSError as exc:
-            raise ViewsError(f"cannot inspect existing curated target {path}: {exc}") from exc
-        if not (
-            existing.startswith("<!-- sb-views-1 derived")
-            or existing.startswith("<!-- sb-timeline-1")
-        ):
-            raise ViewsError(f"refusing to overwrite non-derived curated file: {path}")
+    policy = resolve_planes(root, vault)
+    _inspect_view_target(path, policy=policy)
 
 
-def _atomic_write(
-    path: Path,
-    text: str,
-    *,
-    repo_root: Path | None = None,
-    vault: Path | None = None,
-) -> None:
-    _assert_writable_view_path(path, repo_root=repo_root, vault=vault)
+def _create_new_exclusive(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    content = text if text.endswith("\n") else text + "\n"
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.link(tmp_path, path)
+        except FileExistsError:
+            raise ViewsError(f"conflict: target file was created concurrently: {path}") from None
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EACCES):
+                raise
+            open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                ex_fd = os.open(str(path), open_flags, 0o644)
+            except FileExistsError:
+                raise ViewsError(f"conflict: target file was created concurrently: {path}") from None
+            with os.fdopen(ex_fd, "wb") as efh:
+                efh.write(payload)
+                efh.flush()
+                os.fsync(efh.fileno())
+    finally:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+
+
+def _replace_existing_atomic(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
@@ -759,16 +823,87 @@ def _atomic_write(
         raise
 
 
-def _header(lang: str, date: str, cutoff: str) -> str:
+def _commit_view_target(
+    path: Path,
+    text: str,
+    expected_snap: dict | None,
+    *,
+    policy: PlanePolicy,
+) -> None:
+    if path.is_symlink():
+        raise ViewsError(f"refusing to write view to symlink: {path}")
+    plane = classify_path(path, policy=policy)
+    if plane == "immutable":
+        raise ViewsError(f"refusing to write view to immutable or protected path: {path}")
+    payload = (text if text.endswith("\n") else text + "\n").encode("utf-8")
+
+    if expected_snap is None:
+        if path.exists() or path.is_symlink():
+            raise ViewsError(f"conflict: target file was created concurrently: {path}")
+        _create_new_exclusive(path, payload)
+        return
+
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        raise ViewsError(f"conflict: target file disappeared before commit: {path}") from None
+    except OSError as exc:
+        raise ViewsError(f"cannot stat target file {path} before commit: {exc}") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise ViewsError(f"conflict: target path became a symlink before commit: {path}")
+    cur_stat = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    if cur_stat != expected_snap["stat"]:
+        raise ViewsError(f"conflict: target file was modified or replaced concurrently: {path}")
+    if plane == "curated":
+        try:
+            existing = path.read_bytes().decode("utf-8").lstrip("\ufeff")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ViewsError(f"conflict: cannot verify curated derived marker before commit: {path} ({exc})") from exc
+        if not (
+            existing.startswith("<!-- sb-views-1 derived")
+            or existing.startswith("<!-- sb-timeline-1")
+        ):
+            raise ViewsError(f"conflict: curated target lost derived marker before commit: {path}")
+    _replace_existing_atomic(path, payload)
+
+
+def _rollback_view_targets(committed: list[tuple[Path, dict | None]]) -> None:
+    for path, snap in reversed(committed):
+        try:
+            if snap is None:
+                if path.exists() and not path.is_symlink():
+                    path.unlink()
+            else:
+                _replace_existing_atomic(path, snap["bytes"])
+        except OSError:
+            pass
+
+
+def _atomic_write(
+    path: Path,
+    text: str,
+    *,
+    repo_root: Path | None = None,
+    vault: Path | None = None,
+) -> None:
+    root = repo_root_of(repo_root)
+    policy = resolve_planes(root, vault)
+    with file_lock(views_lock_path(root)):
+        snap = _inspect_view_target(path, policy=policy)
+        _commit_view_target(path, text, snap, policy=policy)
+
+
+def _header(lang: str, date: str, cutoff: str, *, suppressed_hash: str = "") -> str:
     stamp = dt.datetime.now().astimezone().isoformat(timespec="minutes")
+    supp_part = f" | suppressed_hash: {suppressed_hash}" if suppressed_hash else ""
     if lang == "zh":
         return (
             f"<!-- sb-views-1 derived: rebuildable from 01-memory + fact files | date: {date} "
-            f"| cutoff: {date} {cutoff} | generated: {stamp} -->\n"
+            f"| cutoff: {date} {cutoff}{supp_part} | generated: {stamp} -->\n"
         )
     return (
         f"<!-- sb-views-1 derived: rebuildable from 01-memory + fact files | date: {date} "
-        f"| cutoff: {date} {cutoff} | generated: {stamp} -->\n"
+        f"| cutoff: {date} {cutoff}{supp_part} | generated: {stamp} -->\n"
     )
 
 
@@ -809,12 +944,14 @@ def build_views(
     dpath = ddir / f"{date}.md"
     tpath = year_path(vdir, date[:4], repo_root=root, lang=language)
     domain_tags, domain_map = load_domain_config(root)
+    supp_hash = suppressed_state_hash(root)
     report: dict = {
         "date": date,
         "lang": language,
         "entries_used": len(entries),
         "role_counts": counts,
         "cutoff": f"{date} {cutoff}" if cutoff else None,
+        "suppressed_hash": supp_hash,
         "fact_files": [name for name, _ in facts],
         "missing_fact_files": missing,
         "outputs": {
@@ -831,6 +968,11 @@ def build_views(
     if dry_run:
         report["ok"] = True
         return report
+
+    policy = resolve_planes(root, vault)
+    for target_p in (dpath, ipath, hpath, tpath):
+        _inspect_view_target(target_p, policy=policy)
+
     system, user = build_prompt(
         date,
         language,
@@ -856,20 +998,44 @@ def build_views(
     valid_coords = _collect_valid_coordinates(root, vault)
     data, sanitized_count, dropped_coords = _sanitize_views_payload(data, valid_coords)
     hot = data["hot_memory"].strip()
-    header = _header(language, date, cutoff)
-    _atomic_write(dpath, header + data["daily"].strip(), repo_root=root, vault=vault)
-    _atomic_write(ipath, header + data["event_index"].strip(), repo_root=root, vault=vault)
-    _atomic_write(hpath, header + hot, repo_root=root, vault=vault)
-    _assert_writable_view_path(tpath, repo_root=root, vault=vault)
-    tl_result = upsert_day_events(
-        date,
-        data.get("timeline_events", []),
-        repo_root=root,
-        vault=vault,
-        lang=language,
-        domain_map=domain_map,
-        refresh_week_metrics=True,
-    )
+    supp_hash = suppressed_state_hash(root)
+    header = _header(language, date, cutoff, suppressed_hash=supp_hash)
+    daily_text = header + data["daily"].strip()
+    index_text = header + data["event_index"].strip()
+    hot_text = header + hot
+
+    with file_lock(views_lock_path(root)):
+        pre_snaps = [
+            (dpath, _inspect_view_target(dpath, policy=policy), daily_text),
+            (ipath, _inspect_view_target(ipath, policy=policy), index_text),
+            (hpath, _inspect_view_target(hpath, policy=policy), hot_text),
+        ]
+        t_snap = _inspect_view_target(tpath, policy=policy)
+        committed: list[tuple[Path, dict | None]] = []
+        try:
+            for target_p, snap, content_str in pre_snaps:
+                _commit_view_target(target_p, content_str, snap, policy=policy)
+                committed.append((target_p, snap))
+            # Re-verify timeline target right before upsert_day_events in case another writer touched it.
+            t_cur = _inspect_view_target(tpath, policy=policy)
+            if (t_snap is None and t_cur is not None) or (
+                t_snap is not None and (t_cur is None or t_cur["stat"] != t_snap["stat"])
+            ):
+                raise ViewsError(f"conflict: timeline target changed concurrently before commit: {tpath}")
+            tl_result = upsert_day_events(
+                date,
+                data.get("timeline_events", []),
+                repo_root=root,
+                vault=vault,
+                lang=language,
+                domain_map=domain_map,
+                refresh_week_metrics=True,
+            )
+        except BaseException:
+            _rollback_view_targets(committed)
+            raise
+
+    report["suppressed_hash"] = supp_hash
     report["outputs"]["timeline"] = tl_result["path"]
     report["timeline_events_written"] = tl_result["written"]
     report["sanitized_coords"] = sanitized_count

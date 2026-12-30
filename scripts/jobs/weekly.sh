@@ -28,18 +28,8 @@ fi
 mkdir -p "${LOG_DIR}"
 
 if [ -f "${LOG_FILE}" ]; then
-  CUR_BYTES="$(wc -c < "${LOG_FILE}" | tr -d ' ')"
-  if [ -n "${CUR_BYTES}" ] && [ "${CUR_BYTES}" -ge "${MAX_BYTES}" ] 2>/dev/null; then
-    i="${KEEP}"
-    while [ "${i}" -gt 1 ]; do
-      prev=$((i - 1))
-      if [ -f "${LOG_FILE}.${prev}" ]; then
-        mv -f "${LOG_FILE}.${prev}" "${LOG_FILE}.${i}"
-      fi
-      i="${prev}"
-    done
-    mv -f "${LOG_FILE}" "${LOG_FILE}.1"
-  fi
+  "${PYTHON_BIN}" -m lever_secondbrain.runtime.gc --root "${REPO_ROOT}" rotate-logs \
+    --file "${LOG_FILE}" --max-bytes "${MAX_BYTES}" --keep "${KEEP}" --apply >/dev/null 2>&1 || true
 fi
 
 RUN_LOCKED_JOB="${REPO_ROOT}/scripts/run_locked_job.sh" # fallback when REPO_ROOT is a separate workspace

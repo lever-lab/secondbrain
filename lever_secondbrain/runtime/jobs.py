@@ -89,6 +89,20 @@ def _append_log(root: Path, event: dict) -> None:
     path = Path(root) / LOG_REL
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_file():
+            try:
+                from lever_secondbrain.runtime.config import GCConfig, load_gc_config
+                from lever_secondbrain.runtime.gc import rotate_log_file
+
+                try:
+                    cfg = load_gc_config(Path(root))
+                    max_bytes, keep = cfg.log_max_bytes, cfg.log_rotations
+                except (OSError, ValueError):
+                    defaults = GCConfig()
+                    max_bytes, keep = defaults.log_max_bytes, defaults.log_rotations
+                rotate_log_file(path, max_bytes=max_bytes, keep=keep)
+            except (OSError, ValueError):
+                pass
         entry = {"at": _now(), **event}
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")

@@ -23,6 +23,7 @@ from typing import Callable
 from lever_secondbrain.capture.noise import is_injected_user_noise
 from lever_secondbrain.capture.writer import load_paths, load_paths_config
 from lever_secondbrain.query.reader import list_by_date
+from lever_secondbrain.runtime.paths import repo_root_of
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 from lever_secondbrain.runtime.toml_compat import load_toml_file
 from lever_secondbrain.views.timeline import (
@@ -44,10 +45,6 @@ DAILY_DIR_CANDIDATES = ("\u6bcf\u65e5\u4e8b\u8bb0", "daily", "daily-events")
 
 class ViewsError(RuntimeError):
     pass
-
-
-def repo_root_of(root: Path | None) -> Path:
-    return (root or Path(__file__).resolve().parents[2]).resolve()
 
 
 def views_dir(repo_root: Path, vault: Path | None = None) -> Path:

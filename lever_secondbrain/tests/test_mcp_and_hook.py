@@ -22,6 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import lever_secondbrain
 from lever_secondbrain.capture import writer as W
 from lever_secondbrain.capture.adapters.base import CaptureEntry
 from lever_secondbrain.knowledge import governance as KG
@@ -173,7 +174,7 @@ class MCPServerUnitTests(unittest.TestCase):
         self.assertEqual(init["result"]["capabilities"], {"tools": {}})
         self.assertEqual(
             init["result"]["serverInfo"],
-            {"name": "secondbrain", "version": "0.1.1"},
+            {"name": "secondbrain", "version": lever_secondbrain.__version__},
         )
 
         # Dual protocol version negotiation: explicit 2025-03-26, 2024-11-05, and fallback for unknown versions

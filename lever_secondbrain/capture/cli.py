@@ -75,6 +75,7 @@ from lever_secondbrain.capture.writer import (
     target_file_path,
 )
 from lever_secondbrain.runtime.config import load_config
+from lever_secondbrain.runtime.paths import _is_installed_wheel, repo_root_of
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path
 from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 from lever_secondbrain.runtime.toml_compat import load_toml_file
@@ -84,7 +85,7 @@ ZERO_PARSE_ALERT_TICKS = 2
 
 
 def sources_status_path(repo_root: Path | None = None) -> Path:
-    root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+    root = repo_root_of(repo_root)
     return root / SOURCES_STATUS_REL
 
 
@@ -848,7 +849,7 @@ def run_tick(
     Returns ``(exit_code, report)``. Config-missing/invalid returns exit code 2;
     a held lock returns ``(0, report_with_skipped_locked)``.
     """
-    root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+    root = repo_root_of(repo_root)
     runtime_dir = load_paths(root)["runtime"]
     cfg_path = config_path if config_path is not None else runtime_dir / "capture_sources.toml"
     started_at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -910,6 +911,16 @@ def run_tick(
             })
             return 2, report
     if not cfg_path.is_file():
+        discover_cmd = (
+            "secondbrain capture discover --write-config"
+            if _is_installed_wheel()
+            else "python3 -m lever_secondbrain.capture.cli discover --write-config"
+        )
+        demo_cmd = (
+            "secondbrain init --demo"
+            if _is_installed_wheel()
+            else "python3 -m lever_secondbrain.runtime.init --demo"
+        )
         report = base_report()
         report.update({
             "status": "config_missing",
@@ -917,9 +928,8 @@ def run_tick(
             "errors": [f"capture sources config not found: {cfg_path}"],
             "errors_count": 1,
             "hint": (
-                "Run 'python3 -m lever_secondbrain.capture.cli discover --write-config' "
-                "to detect local agent logs, or try the isolated sandbox with "
-                "'python3 -m lever_secondbrain.runtime.init --demo' on a machine with zero local history."
+                f"Run '{discover_cmd}' to detect local agent logs, or try the isolated sandbox with "
+                f"'{demo_cmd}' on a machine with zero local history."
             ),
             "totals": dict(report["totals"], errors=1, errors_count=1),
         })
@@ -1158,10 +1168,14 @@ def run_tick(
             src_kind = _safe_source_kind(adapter_name, repo_root=root)
 
             if src_kind == "batch_import":
+                run_cmd = (
+                    "secondbrain capture run"
+                    if _is_installed_wheel()
+                    else "python3 -m lever_secondbrain.capture.cli run"
+                )
                 message = (
                     f"source[{index}]: adapter {adapter_name!r} has source_kind='batch_import' "
-                    "and cannot run in scheduled tick; run it explicitly via "
-                    "`python3 -m lever_secondbrain.capture.cli run`"
+                    f"and cannot run in scheduled tick; run it explicitly via `{run_cmd}`"
                 )
                 errors.append(message)
                 err_report = _empty_source_report(
@@ -1186,6 +1200,8 @@ def run_tick(
                 if default_role is not None:
                     skipped_report["default_role"] = default_role
                 source_reports.append(skipped_report)
+                prev_alerts = list(prev_rec.get("alerts") or [])
+                probe_alerts.extend(prev_alerts)
                 next_probe_sources[skey] = {
                     "source_key": skey,
                     "adapter": adapter_name,
@@ -1210,7 +1226,7 @@ def run_tick(
                     "interval_seconds": interval_seconds,
                     "stream": stream,
                     "default_role": default_role,
-                    "alerts": [],
+                    "alerts": prev_alerts,
                 }
                 continue
 
@@ -1531,7 +1547,7 @@ def append_one(
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Tier-1 DIY single-entry append through writer.append_entry + validator."""
-    root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+    root = repo_root_of(repo_root)
     paths = load_paths(root)
 
     if file_path is not None:
@@ -1642,7 +1658,7 @@ def ingest_jsonl(
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Tier-2 DIY cross-language sb-entry-v1 JSONL batch ingestion."""
-    root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+    root = repo_root_of(repo_root)
     paths = load_paths(root)
     stream_configs = load_stream_configs(paths["memory"], paths["root"])
 
@@ -1844,8 +1860,8 @@ def check_adapter(
     from lever_secondbrain.query import reader as query_reader
     from lever_secondbrain.state import fts as fts_mod
 
-    default_root = Path(__file__).resolve().parents[2].resolve()
-    root = (repo_root or default_root).resolve()
+    pkg_paths_toml = Path(__file__).resolve().parents[1] / "paths.toml"
+    root = repo_root_of(repo_root)
     sample_str = str(sample)
 
     report: dict[str, Any] = {
@@ -1874,7 +1890,7 @@ def check_adapter(
         sandbox = Path(tmp_dir).resolve()
         (sandbox / "lever_secondbrain").mkdir(parents=True, exist_ok=True)
         (sandbox / ".runtime").mkdir(parents=True, exist_ok=True)
-        paths_toml = (root / "lever_secondbrain" / "paths.toml") if (root / "lever_secondbrain" / "paths.toml").is_file() else (default_root / "lever_secondbrain" / "paths.toml")
+        paths_toml = (root / "lever_secondbrain" / "paths.toml") if (root / "lever_secondbrain" / "paths.toml").is_file() else pkg_paths_toml
         shutil.copy2(paths_toml, sandbox / "lever_secondbrain" / "paths.toml")
 
         from lever_secondbrain.runtime.paths import resolve_template_path
@@ -2085,15 +2101,17 @@ def check_adapter(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ensure_utf8_stdio()
+    ensure_utf8_stdio(include_stdin=True)
     parser = argparse.ArgumentParser(description="Unified SecondBrain capture CLI")
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_list = sub.add_parser("list", help="List registered adapters")
+    p_list.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     p_list.add_argument("--include-local", action="store_true", help="Also include .runtime/adapters/*.py")
     p_list.add_argument("--json", action="store_true")
 
     p_run = sub.add_parser("run", help="Parse a platform export and write it to a sink")
+    p_run.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     p_run.add_argument("adapter")
     p_run.add_argument("--src", type=str, required=True)
     p_run.add_argument("--sink", choices=("local", "outbox", "remote", "live_notes"), default="local")
@@ -2136,7 +2154,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.set_defaults(use_cursor=True)
 
     p_tick = sub.add_parser("tick", help="Run incremental capture for all configured local sources")
-    p_tick.add_argument("--root", dest="tick_root", type=Path, default=None, help="Repository root override")
+    p_tick.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     p_tick.add_argument("--config", type=Path, default=None,
                         help="Path to capture_sources.toml (default: .runtime/capture_sources.toml)")
     p_tick.add_argument("--with-index", dest="with_index", action="store_true",
@@ -2151,6 +2169,7 @@ def main(argv: list[str] | None = None) -> int:
         "discover",
         help="One-shot discovery wizard for known local capture source locations (never runs in tick)",
     )
+    p_disc.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     p_disc.add_argument("--scan-root", type=Path, default=None, help="Optional extra root directory to check")
     p_disc.add_argument("--write-config", action="store_true", help="Write .runtime/capture_sources.toml if absent")
     p_disc.add_argument("--force", action="store_true", help="Allow overwriting existing .runtime/capture_sources.toml")
@@ -2159,7 +2178,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_app = sub.add_parser("append", help="Tier-1 DIY: append one entry through the unified sb-mem-v2 socket")
     p_app.add_argument("text", nargs="*", help="Entry text (omit to read from --file or stdin)")
-    p_app.add_argument("--root", dest="append_root", type=Path, default=None, help="Repository root override")
+    p_app.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     p_app.add_argument("--file", dest="file_path", type=Path, default=None, help="Read entry text from a file")
     p_app.add_argument("--stream", default="note", help="Target 01-memory stream key (default: note)")
     p_app.add_argument("--source", default="manual", help="Source label (default: manual)")
@@ -2173,7 +2192,7 @@ def main(argv: list[str] | None = None) -> int:
     p_app.add_argument("--json", action="store_true")
 
     p_ing = sub.add_parser("ingest-jsonl", help="Tier-2 DIY: batch ingest sb-entry-v1 JSONL from --file or stdin")
-    p_ing.add_argument("--root", dest="ingest_root", type=Path, default=None, help="Repository root override")
+    p_ing.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     p_ing.add_argument("--file", dest="file_path", type=Path, default=None, help="JSONL file path (omit to read stdin)")
     p_ing.add_argument("--stream", default=None, help="Override stream key for all rows (default: row.kind or 'note')")
     p_ing.add_argument("--default-role", dest="default_role", default=None, help="Fallback role when a row omits 'role'")
@@ -2188,7 +2207,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_chk.add_argument("adapter", help="Adapter name (built-in or local:<slug>)")
     p_chk.add_argument("--sample", type=Path, required=True, help="Sample input file or directory")
-    p_chk.add_argument("--root", dest="check_root", type=Path, default=None, help="Repository root override")
+    p_chk.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     p_chk.add_argument("--stream", default=None, help="Optional stream override for the test run")
     p_chk.add_argument("--source", default=None, help="Optional source override for the test run")
     p_chk.add_argument("--json", action="store_true")
@@ -2230,7 +2249,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "tick":
         code, report = run_tick(
             config_path=args.config,
-            repo_root=args.tick_root if args.tick_root is not None else args.root,
+            repo_root=args.root,
             use_cursor=not args.no_cursor,
             with_index=args.with_index,
             since_days=args.since_days,
@@ -2242,7 +2261,7 @@ def main(argv: list[str] | None = None) -> int:
         return code
 
     if args.cmd == "append":
-        eff_root = args.append_root if args.append_root is not None else args.root
+        eff_root = args.root
         if args.file_path is not None and args.text:
             print("ERROR: pass either --file or positional text, not both", file=sys.stderr)
             return 2
@@ -2277,7 +2296,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if rep["ok"] else 1
 
     if args.cmd == "ingest-jsonl":
-        eff_root = args.ingest_root if args.ingest_root is not None else args.root
+        eff_root = args.root
         in_lines = None if args.file_path is not None else sys.stdin.read().splitlines()
         try:
             rep = ingest_jsonl(
@@ -2312,7 +2331,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if rep["ok"] else 1
 
     if args.cmd == "check-adapter":
-        eff_root = args.check_root if args.check_root is not None else args.root
+        eff_root = args.root
         code, rep = check_adapter(
             args.adapter,
             args.sample,

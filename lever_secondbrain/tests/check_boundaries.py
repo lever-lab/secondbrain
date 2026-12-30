@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import ast
+import io
 import re
 import subprocess
 import sys
+import tokenize
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -201,7 +204,9 @@ def _is_zh_doc_target(raw_target: str) -> tuple[bool, str]:
     if not path_part:
         return False, ""
     parts = [p for p in path_part.split("/") if p]
-    if "zh-CN" in parts or (parts and parts[-1] == "README.zh-CN.md"):
+    if parts and parts[-1] == "paths.zh-CN.toml":
+        return False, path_part
+    if "zh-CN" in parts or (parts and parts[-1].endswith(".zh-CN.md")):
         return True, path_part
     return False, path_part
 
@@ -329,6 +334,121 @@ def check_bilingual_docs_symmetry(root: Path = ROOT) -> list[str]:
                     is_english=False,
                 )
             )
+
+    errors.extend(check_code_and_template_link_hygiene(root))
+    return errors
+
+
+def _check_en_md_links_in_file(
+    root: Path,
+    md_path: Path,
+    *,
+    allow_signpost_toggle: bool = False,
+) -> list[str]:
+    errors: list[str] = []
+    rel = md_path.relative_to(root).as_posix()
+    text = md_path.read_text(encoding="utf-8", errors="ignore")
+    lines = text.splitlines()
+    if rel == "templates/plugins/signpost-rule.md" and lines:
+        first_line = lines[0].lstrip("\ufeff").strip()
+        if first_line == f"English | [{_ZH_LABEL}](signpost-rule.zh-CN.md)":
+            lines = lines[1:]
+    body = _strip_fences_and_comments("\n".join(lines))
+    for m in _MD_LINK_TOKEN_RE.finditer(body):
+        raw_target = m.group(2)
+        if raw_target is None:
+            continue
+        link_text = (m.group(1) or "").strip()
+        is_zh, path_part = _is_zh_doc_target(raw_target)
+        if not is_zh:
+            continue
+        if allow_signpost_toggle and Path(path_part).name == "signpost-rule.zh-CN.md":
+            continue
+        errors.append(
+            f"English doc body must not route readers to Chinese doc in {rel}: [{link_text}]({raw_target})"
+        )
+    for m in _MD_REF_LINK_RE.finditer(body):
+        raw_target = m.group(2)
+        is_zh, path_part = _is_zh_doc_target(raw_target)
+        if not is_zh:
+            continue
+        if allow_signpost_toggle and Path(path_part).name == "signpost-rule.zh-CN.md":
+            continue
+        errors.append(
+            f"English doc reference link must not target Chinese doc in {rel}: [{m.group(1)}]: {raw_target}"
+        )
+    return errors
+
+
+def _check_python_docstrings_and_comments_zh_links(root: Path, py_path: Path) -> list[str]:
+    errors: list[str] = []
+    rel = py_path.relative_to(root).as_posix()
+    text = py_path.read_text(encoding="utf-8", errors="ignore")
+
+    def _has_zh_ref(snippet: str) -> bool:
+        norm = snippet.replace("\\", "/")
+        return "docs/zh-CN/" in norm
+
+    try:
+        tree = ast.parse(text, filename=rel)
+    except (SyntaxError, ValueError):
+        tree = None
+
+    if tree is not None:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                doc = ast.get_docstring(node, clean=False)
+                if doc and _has_zh_ref(doc):
+                    lineno = getattr(node, "lineno", 1)
+                    errors.append(
+                        f"Python docstring in {rel}:{lineno} must not reference docs/zh-CN/ (use English primary doc)"
+                    )
+
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT and _has_zh_ref(tok.string):
+                errors.append(
+                    f"Python comment in {rel}:{tok.start[0]} must not reference docs/zh-CN/ (use English primary doc)"
+                )
+    except (tokenize.TokenError, IndentationError, SyntaxError, ValueError):
+        pass
+
+    return errors
+
+
+def check_code_and_template_link_hygiene(root: Path = ROOT) -> list[str]:
+    """Scan non-docs Markdown files and non-test Python docstrings/comments for stray zh-CN links."""
+    errors: list[str] = []
+    signpost_exempt = {
+        "templates/plugins/agy-secondbrain/README.md",
+        "templates/plugins/signpost-rule.md",
+    }
+
+    for folder in ("lever_secondbrain", "skills", "templates"):
+        base = root / folder
+        if not base.is_dir():
+            continue
+        for md_path in sorted(base.rglob("*.md")):
+            if "__pycache__" in md_path.parts or md_path.name == ".DS_Store":
+                continue
+            if md_path.name.endswith(".zh-CN.md"):
+                continue
+            rel = md_path.relative_to(root).as_posix()
+            errors.extend(
+                _check_en_md_links_in_file(
+                    root,
+                    md_path,
+                    allow_signpost_toggle=(rel in signpost_exempt),
+                )
+            )
+
+    code_base = root / "lever_secondbrain"
+    if code_base.is_dir():
+        for py_path in sorted(code_base.rglob("*.py")):
+            rel_parts = py_path.relative_to(code_base).parts
+            if "tests" in rel_parts or "__pycache__" in rel_parts:
+                continue
+            errors.extend(_check_python_docstrings_and_comments_zh_links(root, py_path))
 
     return errors
 

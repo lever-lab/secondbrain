@@ -67,14 +67,17 @@ from .store import KnowledgeError, capture_thought, init_layout
 
 
 def main(argv: list[str] | None = None) -> int:
-    ensure_utf8_stdio()
+    ensure_utf8_stdio(include_stdin=True)
     parser = argparse.ArgumentParser(description="Stage 3 cognition and knowledge layer")
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
+    parser.add_argument("--vault", type=Path, default=None, help="Vault directory override (mainly for tests)")
+    parser.add_argument("--lang", choices=["zh", "en"], default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--vault", type=Path, default=None, help="Vault directory override (mainly for tests)")
-        p.add_argument("--lang", choices=["zh", "en"], default=None)
+        p.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
+        p.add_argument("--vault", type=Path, default=argparse.SUPPRESS, help="Vault directory override (mainly for tests)")
+        p.add_argument("--lang", choices=["zh", "en"], default=argparse.SUPPRESS)
 
     i = sub.add_parser("init", help="Create the minimal starting layout if missing")
     common(i)

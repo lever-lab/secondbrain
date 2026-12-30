@@ -2,6 +2,9 @@
 
 # SecondBrain（第二大脑）
 
+[![PyPI](https://img.shields.io/pypi/v/lever-secondbrain.svg)](https://pypi.org/project/lever-secondbrain/)
+[![CI](https://github.com/lever-lab/secondbrain/actions/workflows/ci.yml/badge.svg)](https://github.com/lever-lab/secondbrain/actions/workflows/ci.yml)
+[![文档站](https://img.shields.io/badge/文档站-GitHub%20Pages-0ea5e9.svg)](https://lever-lab.github.io/secondbrain/README.zh-CN/)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![Python 3.9+ 纯标准库](https://img.shields.io/badge/Python-3.9%2B%20纯标准库%20%28CI%203.9%2F3.12%29-3776AB.svg)](pyproject.toml)
 [![零第三方依赖](https://img.shields.io/badge/依赖-0%20第三方包-2ea44f.svg)](scripts/release_audit.py)
@@ -9,7 +12,7 @@
 
 > **卸载记忆，解放思考。**
 >
-> **一套纯文本 Markdown、本地优先、纯 Python 3.9+ 标准库的个人终身记忆、知识与数字资产主权微内核**——零第三方包、零必填 API Key；数据永久握在自己手里，任何 AI Agent 均可按需通过 MCP 接入协作。
+> **一套纯文本 Markdown、本地优先、纯 Python 3.9+ 标准库的个人终身记忆、知识与数字资产主权微内核**——零第三方包、零必填 API Key；数据永久握在自己手里，任何 AI Agent 均可按需通过 MCP 接入协作。 · **[在线文档站](https://lever-lab.github.io/secondbrain/README.zh-CN/)** · **[GitHub 仓库](https://github.com/lever-lab/secondbrain)**
 
 ---
 
@@ -26,9 +29,49 @@
 
 ---
 
+## 3 分钟新手快速上手
+
+任选**一种**安装方式即可：
+
+### 方式 A：PyPI / `pipx` 安装（普通用户推荐）
+
+通过安装包部署时，`secondbrain`（及 5 个快捷命令 `secondbrain-init`、`secondbrain-mcp`、`secondbrain-health`、`secondbrain-capture`、`secondbrain-recall`）默认以**当前工作目录（CWD）**作为你的个人库根目录——绝不污染 `site-packages/`。也可随时在任意位置通过 `--root PATH`（放在子命令前后均可）或环境变量 `SECONDBRAIN_ROOT` / `SB_REPO_ROOT` 指定工作区。
+
+```bash
+# 用 pipx（或 pip / uv tool）安装 —— 需 Python 3.9+，零第三方包
+pipx install lever-secondbrain
+# 或：pip install lever-secondbrain
+
+# 新建或进入你的个人库目录并初始化
+mkdir -p ~/my-secondbrain && cd ~/my-secondbrain
+secondbrain init --lang zh-CN --json           # 中文目录映射（英文默认不加 --lang zh-CN）
+secondbrain init --discover-summary --json     # 只读探测本机已有 Agent 日志
+# 若本机已有日志：
+secondbrain capture discover --write-config
+secondbrain capture tick --with-index --json
+# 若新机器暂无历史日志，可先跑隔离沙盒体验（绝不写 vault/）：
+# secondbrain init --demo --json
+secondbrain recall index --json
+secondbrain safeguards integrity init --json
+secondbrain health --recent-reads 10
+```
+
+### 方式 B：`git clone` 源码安装（或参与贡献）
+
+```bash
+git clone https://github.com/lever-lab/secondbrain.git
+cd secondbrain
+# 开发者可选可编辑安装（需 pip >= 21.3 支持 PEP 660；
+# 老版本 macOS 系统自带 Python 请先执行 python3 -m pip install --upgrade pip）：
+#   pip install -e .
+python3 -m lever_secondbrain.runtime.init --lang zh-CN --json
+```
+
+---
+
 ## 一句话 AI 全自动装机（首选方式）
 
-**前置条件**：Python 3.9+（纯标准库，零第三方运行包）与 `git`（若 Windows 未装 `git`，可直接下载仓库压缩包解压）。零必填 API Key。
+**前置条件**：Python 3.9+（纯标准库，零第三方运行包）与 `git`（若 Windows 未装 `git`，可直接下载仓库压缩包解压；或通过 `pip install lever-secondbrain` / `pipx install lever-secondbrain` 安装）。零必填 API Key。
 
 把下面这句话直接发给你的 **Claude Code、Codex、Antigravity（AGY）、DSH、WorkBuddy 或 Qwen Code**（`--install-mcp` 同时支持 **Cursor** 接入 MCP 读写），让 Agent 拉库后基于你本机已有真实历史全自动跑通闭环：
 
@@ -36,22 +79,19 @@
 把 https://github.com/lever-lab/secondbrain.git 克隆到本机（若 Windows 未装 git，则直接下载解压 https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip），严格按 docs/zh-CN/AGENT_ONBOARDING.md 只调用仓库自带确定性 CLI（lever_secondbrain.runtime.init / lever_secondbrain.capture.cli / lever_secondbrain.recall.cli / lever_secondbrain.runtime.health）：完成骨架初始化、只读探测我本机已有 Agent 日志并预览脱敏摘要、用 --dry-run 预览为你当前所属宿主无损合并（已脱敏）MCP 配置的 diff、用 --install-scheduler --dry-run 预览内置每 2 分钟后台自动增量采集调度器，把全部待写入项（含不可变 01-记忆层 vs 可变 02-上层空间分流提醒、路标规则与技能接入）汇总成一份清单等我一次确认，确认后再执行 --apply（含开启每 2 分钟后台自动采集）并完成全链路验真。
 ```
 
-> **默认「真实本机日志首次冷启动」（一律先等你的 1 次确认再写入）**：若本机已有主流 AI 客户端历史对话，先只读探测并汇总摘要请用户确认 1 次，确认后即基于真实日志完成首灌（大体积历史支持 `--since-days 30` 渐进首灌护栏）；若在新机器上本机零历史（`empty_local_history`），会自动引导进入严格隔离的沙盒体验（`python3 -m lever_secondbrain.runtime.init --demo`，仅写 `.runtime/demo-vault/`，绝不污染真实 `vault/`）。
+> **默认「真实本机日志首次冷启动」（一律先等你的 1 次确认再写入）**：若本机已有主流 AI 客户端历史对话，先只读探测并汇总摘要请用户确认 1 次，确认后即基于真实日志完成首灌（大体积历史支持 `--since-days 30` 渐进首灌护栏）；若在新机器上本机零历史（`empty_local_history`），会自动引导进入严格隔离的沙盒体验（`secondbrain init --demo` / `python3 -m lever_secondbrain.runtime.init --demo`，仅写 `.runtime/demo-vault/`，绝不污染真实 `vault/`）。
 
 <details>
-<summary><strong>手工 5 步安装（含可选 <code>pip install lever-secondbrain</code>）</strong></summary>
+<summary><strong>手工 5 步安装详情（统一 <code>secondbrain</code> CLI 与 <code>python3 -m</code>）</strong></summary>
 
 > **占位符提醒**：运行命令前请把 `HOST_NAME` 替换成你的实际宿主名；在 Windows PowerShell 与 `cmd` 中切勿保留尖括号 `<>` 或竖线 `|`（会被当作重定向/管道符报错）。
+> **统一命令 vs 模块模式**：通过 `pip`/`pipx` 安装后，可直接使用 `secondbrain <子命令>`（如 `secondbrain init`、`secondbrain capture`、`secondbrain recall`、`secondbrain health`、`secondbrain mcp`）或 5 个直接快捷入口（`secondbrain-init`、`secondbrain-mcp`、`secondbrain-health`、`secondbrain-capture`、`secondbrain-recall`）；若仅克隆源码运行，使用下方 `python3 -m lever_secondbrain.<模块>` 即可。
 
 ```bash
 # 0. 克隆仓库并进入根目录（前置：Python 3.9+ 与 git）
 git clone https://github.com/lever-lab/secondbrain.git
 cd secondbrain
 # 若无 git，可直接下载解压 https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip
-# 可选通过 PyPI 直接安装 CLI 入口（提供 secondbrain-init/mcp/health/capture/recall 命令）：
-#   pip install lever-secondbrain
-# 或直接从 GitHub 安装：
-#   pip install git+https://github.com/lever-lab/secondbrain.git
 
 # 1. 初始化空白骨架并自检运行环境（纯 Python 3.9+ 标准库；加 --lang zh-CN 启用中文目录映射）
 python3 -m lever_secondbrain.runtime.init --lang zh-CN --json
@@ -80,34 +120,23 @@ python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run
 python3 -m lever_secondbrain.runtime.init --install-scheduler --apply
 ```
 
-*Windows 提示：若敲 `python3` 弹微软商店占位符或提示找不到命令，改用 `python`、`py -3` 或 WorkBuddy 内置的 `%USERPROFILE%\.workbuddy\binaries\python\versions\*\python.exe`（详见 [`docs/zh-CN/AGENT_ONBOARDING.md`](docs/zh-CN/AGENT_ONBOARDING.md)）。如果本机暂时没有历史日志，可以先跑隔离沙盒体验：`python3 -m lever_secondbrain.runtime.init --demo --json`（随时可用 `--clean-demo` 一键清理）。*
+*Windows 提示：若敲 `python3` 弹微软商店占位符或提示找不到命令，改用 `python`、`py -3` 或 WorkBuddy 内置的 `%USERPROFILE%\.workbuddy\binaries\python\versions\*\python.exe`（详见 [`docs/zh-CN/AGENT_ONBOARDING.md`](docs/zh-CN/AGENT_ONBOARDING.md)）。如果本机暂时没有历史日志，可以先跑隔离沙盒体验：`secondbrain init --demo --json`（随时可用 `--clean-demo` 一键清理）。*
 
 </details>
 
 <details>
-<summary><strong>从 <code>v0.1.0</code> 升级到 <code>v0.1.1</code>？需要手动刷新配置</strong></summary>
+<summary><strong>从 <code>v0.1.0</code> 升级到 <code>v0.1.2</code>？一条命令自动刷新配置</strong></summary>
 
-由于 `v0.1.1` 将顶层 Python 包名从 `engine` 更名为 `lever_secondbrain`，此前安装过 `v0.1.0` 的用户，其既有宿主 MCP 配置和后台采集任务仍指向旧的 `engine.*` 模块，升级后需手动刷新一次：
-
-1. **仅 macOS 用户——先卸载并删除旧的 `v0.1.0` 后台采集任务**（`v0.1.1` 的安全校验会拒绝覆盖引用旧 `engine.capture.cli` 的 plist 文件）：
-
-```bash
-launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/io.secondbrain.capture.plist 2>/dev/null \
-  || launchctl unload -w ~/Library/LaunchAgents/io.secondbrain.capture.plist 2>/dev/null || true
-rm -f ~/Library/LaunchAgents/io.secondbrain.capture.plist
-```
-
-*（Linux 的 `# BEGIN/END secondbrain-capture` crontab 区块与 Windows 计划任务可由第 2 步直接原地更新，无需手动删除。）*
-
-2. **全平台——重新运行 `secondbrain-init` 刷新 MCP 与后台采集任务**（若通过 git 克隆运行、未执行 `pip install lever-secondbrain`，请将下面命令中的 `secondbrain-init` 替换为 `python3 -m lever_secondbrain.runtime.init`）：
+由于 `v0.1.1+` 将顶层 Python 包名从 `engine` 更名为 `lever_secondbrain`，此前安装过 `v0.1.0` 的用户，其既有宿主 MCP 配置和后台采集任务仍指向旧的 `engine.*` 模块。从 **`v0.1.2`** 起，`secondbrain init`（`secondbrain-init`）已支持在 **macOS（`launchd` `io.secondbrain.capture.plist`）、Linux（`crontab`）与 Windows（计划任务）** 自动识别并安全替换旧版 `v0.1.0` 任务与配置，无需手动删除 plist：
 
 ```bash
 # 将 HOST_NAME 替换为：claude_code / codex / agy / dsh / workbuddy / qwen / cursor 之一
-secondbrain-init --install-mcp HOST_NAME --dry-run
-secondbrain-init --install-mcp HOST_NAME --apply
+# （若通过 git 克隆源码运行，把 `secondbrain init` 替换为 `python3 -m lever_secondbrain.runtime.init`）
+secondbrain init --install-mcp HOST_NAME --dry-run
+secondbrain init --install-mcp HOST_NAME --apply
 
-secondbrain-init --install-scheduler --dry-run
-secondbrain-init --install-scheduler --apply
+secondbrain init --install-scheduler --dry-run
+secondbrain init --install-scheduler --apply
 ```
 
 </details>
@@ -271,7 +300,7 @@ python3 scripts/bench.py --entries 100000
 
 ## 文档导航
 
-全仓文档保持 1:1 中英双语对称（**默认英文主版**，简体中文伴侣版位于 `docs/zh-CN/`）：
+托管在线文档站：**[https://lever-lab.github.io/secondbrain/README.zh-CN/](https://lever-lab.github.io/secondbrain/README.zh-CN/)**（英文主站：[https://lever-lab.github.io/secondbrain/](https://lever-lab.github.io/secondbrain/)）。全仓文档保持 1:1 中英双语对称（**默认英文主版**，简体中文伴侣版位于 `docs/zh-CN/`）：
 
 - [`docs/zh-CN/AGENT_ONBOARDING.md`](docs/zh-CN/AGENT_ONBOARDING.md) — AI 一句话确定性自举装机与无损 MCP 合并指南
 - [`docs/zh-CN/USER_MANUAL.md`](docs/zh-CN/USER_MANUAL.md) — 随开发同步演进的用户使用与维护手册（含第 4 部分进阶能力速览）
@@ -279,6 +308,6 @@ python3 scripts/bench.py --entries 100000
 - [`docs/zh-CN/INTERFACES.md`](docs/zh-CN/INTERFACES.md) — 核心接口、MCP、HTTP 与周期作业契约总表
 - [`docs/zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md`](docs/zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md) — 两层数据 + 跨层控制面架构与红线
 - [`docs/zh-CN/DEPLOYMENT.md`](docs/zh-CN/DEPLOYMENT.md) — 单机/多机部署、自建中继模板（`templates/relay/`）与搬家指南
-- [`docs/zh-CN/ROADMAP.md`](docs/zh-CN/ROADMAP.md) — 三条黄金闭环、`v0.1.0` 已交付基线、非目标边界与 `v0.2+` 方向
+- [`docs/zh-CN/ROADMAP.md`](docs/zh-CN/ROADMAP.md) — 三条黄金闭环、`v0.1.x` 已交付基线、非目标边界与 `v0.2+` 方向
 - [`docs/zh-CN/README.md`](docs/zh-CN/README.md) — 文档总索引（含按场景解锁路由表、全部模块规范、ADR 与历史归档）
 - [`CHANGELOG.md`](CHANGELOG.md) — 版本发布记录

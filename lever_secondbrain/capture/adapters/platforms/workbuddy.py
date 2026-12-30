@@ -201,17 +201,25 @@ class WorkBuddyAdapter:
                 role = obj["role"]
                 if role == "user":
                     if _is_ignored_user_row(obj):
+                        result.filtered_noise += 1
                         continue
-                    content = _extract_user_content(obj.get("content"))
+                    raw_content = obj.get("content")
+                    raw_parts = list(_iter_user_text_parts(raw_content))
+                    content = _extract_user_content(raw_content)
+                    if not content.strip():
+                        if any(part.strip() for part in raw_parts):
+                            result.filtered_noise += 1
+                        continue
                 else:
                     if obj.get("status") not in (None, "completed"):
                         continue
                     req_id = _request_id(obj)
                     if req_id and req_id in ignored_request_ids:
+                        result.filtered_noise += 1
                         continue
                     content = join_text(obj.get("content"), ("text", "output_text"))
-                if not content.strip():
-                    continue
+                    if not content.strip():
+                        continue
                 ts = to_local(obj.get("timestamp"))
                 if ts is None:
                     result.errors.append(f"{file.name}:{lineno}: missing or invalid timestamp")

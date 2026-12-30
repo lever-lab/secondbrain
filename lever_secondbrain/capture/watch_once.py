@@ -9,9 +9,11 @@ from __future__ import annotations
 import sys
 
 from lever_secondbrain.capture.cli import main as cli_main
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdio()
     args = list(sys.argv[1:] if argv is None else argv)
     root_args: list[str] = []
     rest: list[str] = []

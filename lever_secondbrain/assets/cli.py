@@ -21,6 +21,8 @@ import json
 import sys
 from pathlib import Path
 
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
+
 from . import registry as R
 
 
@@ -35,6 +37,7 @@ def _print_json(payload: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="SecondBrain external asset pool CLI")
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
     parser.add_argument("--vault", type=Path, default=None, help="Vault directory override")

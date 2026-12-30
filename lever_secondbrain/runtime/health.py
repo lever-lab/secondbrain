@@ -26,7 +26,7 @@ from lever_secondbrain.recall import upper_index as UI
 from lever_secondbrain.runtime import audit as A
 from lever_secondbrain.runtime import contracts as C
 from lever_secondbrain.runtime import jobs as J
-from lever_secondbrain.runtime.paths import memory_dir, repo_root_of
+from lever_secondbrain.runtime.paths import _is_installed_wheel, memory_dir, repo_root_of
 from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 from lever_secondbrain.runtime.toml_compat import load_toml_file
 from lever_secondbrain.safeguards import integrity as IG
@@ -276,7 +276,12 @@ def collect_health(
     if git_info.get("behind_origin_main"):
         warnings.append(f"checkout is behind origin/main by {git_info['behind_origin_main']} commit(s)")
     if mem_files > 0 and not fts_info.get("exists"):
-        warnings.append("FTS5 index does not exist yet (run `python3 -m lever_secondbrain.state.cli index`)")
+        state_index_cmd = (
+            "secondbrain state index"
+            if _is_installed_wheel()
+            else "python3 -m lever_secondbrain.state.cli index"
+        )
+        warnings.append(f"FTS5 index does not exist yet (run `{state_index_cmd}`)")
     elif fts_lag_files > 0:
         warnings.append(f"FTS5 index lags behind memory dir by {fts_lag_files} file(s)")
     if stale_locks:
@@ -305,9 +310,14 @@ def collect_health(
     if media_info.get("missing_mounts"):
         warnings.append(f"missing media mount(s): {', '.join(media_info['missing_mounts'])}")
     if int(media_info.get("broken_count") or 0) > 0:
+        media_check_cmd = (
+            "secondbrain media check --scan-memory --json"
+            if _is_installed_wheel()
+            else "python3 -m lever_secondbrain.media.cli check --scan-memory --json"
+        )
         warnings.append(
             f"{media_info['broken_count']} broken media:// pointer(s) in 01-memory "
-            "(run `python3 -m lever_secondbrain.media.cli check --scan-memory --json`)"
+            f"(run `{media_check_cmd}`)"
         )
     if integrity_info.get("initialized"):
         ig_warned = False

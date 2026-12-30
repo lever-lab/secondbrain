@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from lever_secondbrain import __version__
 from scripts.build_docs_site import build_docs_site
 
 REPO = Path(__file__).resolve().parents[2]
@@ -48,7 +49,7 @@ class DocsSiteBuilderTests(unittest.TestCase):
             override = (out_dir / "overrides" / "main.html").read_text(encoding="utf-8")
             self.assertIn('property="og:image"', override)
             self.assertIn("SoftwareApplication", override)
-            self.assertIn('"softwareVersion": "0.1.1"', override)
+            self.assertIn(f'"softwareVersion": "{__version__}"', override)
             self.assertIn('hreflang="en"', override)
             self.assertIn('hreflang="zh-Hans"', override)
             self.assertIn('hreflang="x-default"', override)

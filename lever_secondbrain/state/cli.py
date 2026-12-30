@@ -44,10 +44,12 @@ def main(argv: list[str] | None = None) -> int:
     ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="SecondBrain state and facts CLI")
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
+    parser.add_argument("--vault", type=Path, default=None, help="Vault directory override")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--vault", type=Path, default=None, help="Vault directory override")
+        p.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
+        p.add_argument("--vault", type=Path, default=argparse.SUPPRESS, help="Vault directory override")
 
     idx = sub.add_parser("index", help="Incrementally index 01-memory into SQLite FTS5")
     common(idx)
@@ -115,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--skip-hindsight", action="store_true")
 
     pf = sub.add_parser("pref", help="Fast-channel live preferences (set, get, list, unset, rollback)")
+    common(pf)
     pf_sub = pf.add_subparsers(dest="pref_cmd", required=True)
 
     pf_set = pf_sub.add_parser("set", help="Set or update a live preference key")
@@ -154,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     pf_br.add_argument("--dry-run", action="store_true")
 
     ln = sub.add_parser("live-notes", help="Inspect or freeze in-place mirrored live notes")
+    common(ln)
     ln_sub = ln.add_subparsers(dest="live_notes_cmd", required=True)
 
     ln_list = ln_sub.add_parser("list", help="List active (or all) live notes")

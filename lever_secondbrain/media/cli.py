@@ -13,24 +13,35 @@ import json
 import sys
 from pathlib import Path
 
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
+
 from .mounts import MediaError, audit_memory_media_refs, check_mounts, list_mounts, resolve_uri
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Read-only external media pointer resolver")
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
     parser.add_argument("--vault", type=Path, default=None, help="Vault directory override")
     parser.add_argument("--config", type=Path, default=None, help="Path to media_mounts.toml override")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    def common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
+        p.add_argument("--vault", type=Path, default=argparse.SUPPRESS, help="Vault directory override")
+        p.add_argument("--config", type=Path, default=argparse.SUPPRESS, help="Path to media_mounts.toml override")
+
     p_res = sub.add_parser("resolve", help="Resolve a media://<mount>/<path> logical URI")
+    common(p_res)
     p_res.add_argument("uri", help="Logical media URI, e.g. media://local/2026/12/a1b2c3.png")
     p_res.add_argument("--json", action="store_true")
 
     p_list = sub.add_parser("list", help="List configured local media mounts")
+    common(p_list)
     p_list.add_argument("--json", action="store_true")
 
     p_chk = sub.add_parser("check", help="Check media mounts and optionally audit 01-memory media:// pointers")
+    common(p_chk)
     p_chk.add_argument(
         "--scan-memory",
         action="store_true",

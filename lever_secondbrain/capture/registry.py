@@ -260,6 +260,14 @@ def load_local_adapter(name: str, repo_root: Path | None = None) -> DialogueAdap
     module = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(module)
+    except ModuleNotFoundError as exc:
+        missing = str(getattr(exc, "name", "") or "")
+        if missing == "engine" or missing.startswith("engine."):
+            raise ValueError(
+                f"failed to load local adapter {name!r}: legacy 'engine.*' import detected "
+                f"({missing}); migrate imports from 'engine.*' to 'lever_secondbrain.*'"
+            ) from exc
+        raise ValueError(f"failed to load local adapter {name!r}: {exc}") from exc
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"failed to load local adapter {name!r}: {exc}") from exc
     obj = _extract_adapter_instance(module, slug)

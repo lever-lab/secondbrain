@@ -19,6 +19,7 @@ from typing import Any
 from lever_secondbrain.capture.adapters.dialogue import load_records, parse_timestamp
 from lever_secondbrain.capture.validator import validate_file
 from lever_secondbrain.capture.writer import VALID_ROLES, CaptureEntry, append_entry, load_paths, sanitize_slug
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 PACKET_SCHEMA = "sb-packet-v1"
 PACKET_FIELDS = ("machine_id", "stream", "source", "session", "role", "timestamp", "id", "content", "origin")
@@ -345,11 +346,13 @@ def flush_outbox(
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdio(include_stdin=True)
     parser = argparse.ArgumentParser(description="Multi-machine capture sync: edge outbox and hub ingest")
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_emit = sub.add_parser("emit", help="Edge: append one capture packet to the local outbox")
+    p_emit.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     p_emit.add_argument("--machine", required=True, help="Edge machine id")
     p_emit.add_argument("--stream", default="dialogue")
     p_emit.add_argument("--source", default="dialogue")
@@ -362,10 +365,12 @@ def main(argv: list[str] | None = None) -> int:
     p_emit.add_argument("text", nargs="*", help="Content; omit to read stdin")
 
     p_in = sub.add_parser("ingest", help="Hub: ingest incoming/<machine_id>/*.jsonl via writer.py")
+    p_in.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     p_in.add_argument("--incoming-dir", type=Path, default=None)
     p_in.add_argument("--dry-run", action="store_true")
 
     p_flush = sub.add_parser("flush", help="Edge: push queued outbox packets to the hub POST /v1/ingest")
+    p_flush.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     p_flush.add_argument("--remote", default=None, help="Hub base URL (default: config hub_url)")
     p_flush.add_argument("--ingest-token", default=None, help="Ingest token (default: config ingest_token)")
     p_flush.add_argument("--outbox-dir", type=Path, default=None)

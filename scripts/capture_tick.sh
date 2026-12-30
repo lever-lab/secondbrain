@@ -13,7 +13,8 @@
 #   SB_SKIP_FTS_INDEX=1                      optional: skip automatic post-capture FTS5 indexing
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="${SB_REPO_ROOT:-${SECONDBRAIN_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}}"
+export SB_REPO_ROOT="${REPO_ROOT}"
 cd "${REPO_ROOT}" || exit 1
 
 ENV_FILE="${SB_CAPTURE_ENV:-.runtime/capture_tick.env}"
@@ -25,7 +26,14 @@ if [ -f "${ENV_FILE}" ]; then
   set +a
 fi
 
-PYTHON_BIN="${SB_PYTHON:-/usr/bin/python3}"
+# Ensure optional tools (for example zstd) are found on macOS.
+if [ -n "${SB_EXTRA_PATH:-}" ]; then
+  export PATH="${SB_EXTRA_PATH}:/opt/homebrew/bin:${PATH}"
+else
+  export PATH="/opt/homebrew/bin:${PATH}"
+fi
+
+PYTHON_BIN="${SB_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}"
 if [ ! -x "${PYTHON_BIN}" ]; then
   PYTHON_BIN="python3"
 fi
@@ -60,13 +68,6 @@ if [ -n "${SB_SCHEDULED_JOB:-}" ]; then
   exec /bin/bash "${JOB_SCRIPT}"
 fi
 
-# Ensure optional tools (for example zstd) are found on macOS.
-if [ -n "${SB_EXTRA_PATH:-}" ]; then
-  export PATH="${SB_EXTRA_PATH}:/opt/homebrew/bin:${PATH}"
-else
-  export PATH="/opt/homebrew/bin:${PATH}"
-fi
-
 LOG_DIR="${SB_LOG_DIR:-.runtime/logs}"
 LOG_FILE="${LOG_DIR}/capture_tick.log"
 MAX_BYTES="${SB_LOG_MAX_BYTES:-5242880}"
@@ -79,7 +80,7 @@ if [ -f "${LOG_FILE}" ]; then
   fi
 fi
 
-OUTPUT="$("${PYTHON_BIN}" -m lever_secondbrain.capture.cli tick --json 2>&1)"
+OUTPUT="$("${PYTHON_BIN}" -m lever_secondbrain.capture.cli --root "${REPO_ROOT}" tick --json 2>&1)"
 STATUS=$?
 
 FTS_NOTE=""
@@ -97,7 +98,7 @@ db_missing = not os.path.isfile(".runtime/state/fts5.sqlite")
 print("1" if (written > 0 or db_missing) else "0")
 ' <<< "${OUTPUT}" 2>/dev/null || echo "0")"
   if [ "${SHOULD_INDEX}" = "1" ]; then
-    FTS_OUT="$("${PYTHON_BIN}" -m lever_secondbrain.state.cli index 2>&1)"
+    FTS_OUT="$("${PYTHON_BIN}" -m lever_secondbrain.state.cli --root "${REPO_ROOT}" index 2>&1)"
     FTS_STATUS=$?
     FTS_COMPACT="${FTS_OUT//$'\n'/ }"
     FTS_NOTE=" fts_exit=${FTS_STATUS} fts=${FTS_COMPACT}"

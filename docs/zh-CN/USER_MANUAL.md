@@ -20,8 +20,11 @@
 
 1. **第一层 · 1 句永不改的宿主路标规则（常驻必读）**：在各宿主客户端的全局规则文件粘贴 [`templates/plugins/signpost-rule.zh-CN.md`](../../templates/plugins/signpost-rule.zh-CN.md) 中的 1 句抽象指针；绝不硬编码具体私人采集流，也不要求在常驻规则输出前台 4 态角标。
 2. **第二层 · 零依赖完整插件包与无损 MCP 安装器（`templates/plugins/`、`lever_secondbrain.runtime.init`）**：将 `skills/` + MCP Server 配置 + `SessionStart` 钩子打包成一个一键开关单元（`templates/plugins/agy-secondbrain/` 供插件宿主使用，`templates/plugins/host-mcp-examples.json` 覆盖 DSH / Codex / Claude Code / Cursor / WorkBuddy / Qwen Code），也可直接运行 `python3 -m lever_secondbrain.runtime.init --install-mcp <host> --dry-run|--apply` 先落 `.bak` 备份再无损合并进任意宿主配置。
-3. **第三层 · 纯标准库 stdio MCP Server（`lever_secondbrain.mcp.server`）**：零外部 Python 依赖，支持 `2025-03-26` / `2024-11-05` 双协议版本协商，经 JSON-RPC 2.0 stdio 一跳直出 5 个统一语义原语（`sb_brief`、`sb_recall`、`sb_preflight`、`sb_trace`、`sb_capture`）；不支持 MCP 的宿主无缝回退 `python3 -m lever_secondbrain.recall.cli`（或 `pip install lever-secondbrain` 后的 `secondbrain-recall`）与受控快通道 CLI。
-4. **第四层 · 极轻只读 `SessionStart` 钩子（`scripts/hook_session_start.py`）**：新对话启动时仅注入严格 3 项白名单（动态能力一行目录 + `live-brief` + `pinned-brief`），严格零写盘；若 `--require-mount`、仓库根或 `vault/` 缺失/不可读（含 `0555` 只读目录），静默返回空输出与退出码 `0`，绝不阻断任何新对话。
+3. **第三层 · 纯标准库 stdio MCP Server（`lever_secondbrain.mcp.server`）**：零外部 Python 依赖，支持 `2025-03-26` / `2024-11-05` 双协议版本协商，经 JSON-RPC 2.0 stdio 一跳直出 5 个统一语义原语（`sb_brief`、`sb_recall`、`sb_preflight`、`sb_trace`、`sb_capture`）；不支持 MCP 的宿主无缝回退 `python3 -m lever_secondbrain.recall.cli`（或 `pip install lever-secondbrain` / `pipx install lever-secondbrain` 后的 `secondbrain recall` / `secondbrain-recall`）与受控快通道 CLI。
+4. **第四层 · 极轻只读 `SessionStart` 钩子（`scripts/hook_session_start.py` / `secondbrain hook`）**：新对话启动时仅注入严格 3 项白名单（动态能力一行目录 + `live-brief` + `pinned-brief`），严格零写盘；若 `--require-mount`、仓库根或 `vault/` 缺失/不可读（含 `0555` 只读目录），静默返回空输出与退出码 `0`，绝不阻断任何新对话。
+
+> **统一 `secondbrain` 命令与工作区根目录解析（`CWD` / `--root` / `SECONDBRAIN_ROOT`）**：
+> 通过 `pip install lever-secondbrain` 或 `pipx install lever-secondbrain` 安装后，下文所有 `python3 -m lever_secondbrain.<模块>` 均可用简洁的统一总命令 `secondbrain <子命令>` 替代（`secondbrain init`、`secondbrain health`、`secondbrain capture`、`secondbrain recall`、`secondbrain mcp`、`secondbrain state`、`secondbrain views`、`secondbrain knowledge`、`secondbrain safeguards`、`secondbrain backup`、`secondbrain hook` 等），并保留 5 个直接快捷命令（`secondbrain-init`、`secondbrain-mcp`、`secondbrain-health`、`secondbrain-capture`、`secondbrain-recall`）。在 wheel/`pipx` 安装态下，默认操作**当前工作目录（`CWD`）**（绝不写入 `site-packages/`）；也可随时用 `--root PATH`（子命令前后均可）、`SECONDBRAIN_ROOT` 或 `SB_REPO_ROOT` 指定个人库根目录。
 
 #### 可直接复制粘贴的 1 句宿主路标规则模板
 
@@ -35,8 +38,9 @@
 
 ```bash
 # 1. 预览并无损合并宿主 MCP 配置（100% 保留原有其他 MCP，自动落 .bak 备份）
-python3 -m lever_secondbrain.runtime.init --install-mcp <claude_code|codex|agy|dsh|workbuddy|qwen|cursor> --dry-run
-python3 -m lever_secondbrain.runtime.init --install-mcp <宿主名> --apply
+#    把 codex 替换为实际宿主：claude_code | codex | agy | dsh | workbuddy | qwen | cursor
+python3 -m lever_secondbrain.runtime.init --install-mcp codex --dry-run
+python3 -m lever_secondbrain.runtime.init --install-mcp codex --apply
 
 # 2. 或查看零依赖插件与多宿主 MCP 模板手动接入
 ls templates/plugins/agy-secondbrain/ templates/plugins/host-mcp-examples.json
@@ -182,7 +186,7 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
   # 仅支持 stdio MCP 的边缘机 HTTPS 代理回退
   python3 -m lever_secondbrain.mcp.server --remote --hub-url https://hub.example.invalid --caller edge-laptop
   # 离线 Outbox 联网后补发
-  python3 -m lever_secondbrain.capture.sync flush --hub-url https://hub.example.invalid
+  python3 -m lever_secondbrain.capture.sync flush --remote https://hub.example.invalid
   ```
 - **深入文档**：[`DEPLOYMENT.md`](DEPLOYMENT.md) · [`INTERFACES.md`](INTERFACES.md) · [`../../SECURITY.md`](../../SECURITY.md)
 
@@ -226,8 +230,8 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
   ```bash
   python3 -m lever_secondbrain.state.cli pref set output.style "先给结论再分点" --source cli
   python3 -m lever_secondbrain.state.cli pref rollback output.style --source cli
-  python3 -m lever_secondbrain.safeguards.cli promote-scan --json
-  python3 -m lever_secondbrain.safeguards.cli audit --from 2026-12-01 --to 2026-12-28 --json
+  python3 -m lever_secondbrain.safeguards.cli promote-scan
+  python3 -m lever_secondbrain.safeguards.cli audit --date 2026-12-28 --days 28 --dry-run
   ```
 - **深入文档**：[`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) · [`ARCHITECTURE_REDESIGN_DRAFT.md`](ARCHITECTURE_REDESIGN_DRAFT.md) · [`DEPLOYMENT.md`](DEPLOYMENT.md)
 
@@ -241,7 +245,7 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
   ```bash
   python3 -m lever_secondbrain.safeguards.cli integrity checkpoint --json
   python3 -m lever_secondbrain.backup.cli run --json
-  python3 -m lever_secondbrain.backup.cli verify --snapshot /path/to/snapshot.tar.zst.age --identity /path/to/key.txt --json
+  python3 -m lever_secondbrain.backup.cli verify --archive /path/to/snapshot.tar.zst.age --identity /path/to/key.txt --json
   scripts/deploy_pull.sh --plan && scripts/deploy_pull.sh --apply --auto-rollback
   ```
 - **深入文档**：[`BACKUP_DESIGN.md`](BACKUP_DESIGN.md) · [`DEPLOYMENT.md`](DEPLOYMENT.md) · [`INTERFACES.md`](INTERFACES.md)
@@ -255,7 +259,7 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
 - **最小命令入口**：
   ```bash
   # 按时间窗提取纯人声语料（仅 user/note，自动排除 AI 回复与系统噪音）
-  python3 -m lever_secondbrain.query.cli range --from 2026-01-01 --to 2026-12-31 --role user,note --json
+  python3 -m lever_secondbrain.query.cli range --from 2026-01-01 --to 2026-12-31 --role user,note
   # 决策前跨原则层、已确认认知与历史防呆台账执行红队压力测试检索
   python3 -m lever_secondbrain.recall.cli preflight "<决策主题>" --json
   python3 -m lever_secondbrain.recall.cli recall "<决策主题>" --layers principles,cognition,safeguards --json

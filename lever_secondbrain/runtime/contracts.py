@@ -47,7 +47,7 @@ PIPELINES: tuple[PipelineContract, ...] = (
     ),
     PipelineContract(
         "capture", "lever_secondbrain.capture.cli",
-        ("list", "run", "tick", "discover"),
+        ("list", "run", "tick", "discover", "append", "ingest-jsonl", "check-adapter"),
         ("skills/secondbrain-memory/SKILL.md",), ("deterministic",),
         extra_clis=(("lever_secondbrain.capture.sync", ("emit", "ingest", "flush")),),
     ),

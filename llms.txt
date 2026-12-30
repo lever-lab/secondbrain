@@ -18,12 +18,14 @@
 
 ## One-Sentence AI Onboarding & Deterministic CLI
 
+- Docs Site: `https://lever-lab.github.io/secondbrain/`
 - Repo: `https://github.com/lever-lab/secondbrain.git` (no-git zip: `https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip`)
-- Bootstrap skeleton & diagnostics: `python3 -m lever_secondbrain.runtime.init --json`
-- Read-only local log discovery: `python3 -m lever_secondbrain.runtime.init --discover-summary --json`
-- Isolated sandbox demo (zero writes to `vault/`): `python3 -m lever_secondbrain.runtime.init --demo --json`
-- Lossless redacted MCP config merge: `python3 -m lever_secondbrain.runtime.init --install-mcp <host> --dry-run` -> `--apply`
-- Built-in 2-minute background capture scheduler: `python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run` -> `--apply`
+- PyPI / unified CLI (`pip install lever-secondbrain` or `pipx install lever-secondbrain`): `secondbrain <subcommand>` (`secondbrain init --json`, `secondbrain health --recent-reads 10`, `secondbrain capture tick --with-index --json`, `secondbrain recall index --json`) plus 5 direct shortcuts (`secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, `secondbrain-recall`)
+- Bootstrap skeleton & diagnostics: `secondbrain init --json` (or `python3 -m lever_secondbrain.runtime.init --json`)
+- Read-only local log discovery: `secondbrain init --discover-summary --json`
+- Isolated sandbox demo (zero writes to `vault/`): `secondbrain init --demo --json`
+- Lossless redacted MCP config merge: `secondbrain init --install-mcp <host> --dry-run` -> `--apply`
+- Built-in 2-minute background capture scheduler: `secondbrain init --install-scheduler --dry-run` -> `--apply`
 
 ## Core Documentation (English Primary)
 

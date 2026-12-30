@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from lever_secondbrain.capture.writer import VALID_ROLES, CaptureEntry, WriteResult, append_entry
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 DEFAULT_SOURCE = "dialogue"
 ROLE_ALIASES = {
@@ -119,6 +120,7 @@ def ingest_records(
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdio(include_stdin=True)
     parser = argparse.ArgumentParser(description="Ingest JSONL / JSON dialogue records into 01-memory/dialogue/")
     parser.add_argument("input", nargs="?", default="-", help="JSONL or JSON array file ('-' or omitted: stdin)")
     parser.add_argument("--source", default=DEFAULT_SOURCE, help="Default source when a record has none")

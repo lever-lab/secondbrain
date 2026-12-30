@@ -21,8 +21,13 @@ param(
 $ErrorActionPreference = "Stop"
 
 $ResolvedRepo = (Resolve-Path -LiteralPath $RepoRoot).Path
-if (-not (Test-Path -LiteralPath (Join-Path $ResolvedRepo "lever_secondbrain\capture\cli.py"))) {
-    throw "RepoRoot does not look like a SecondBrain checkout: $ResolvedRepo"
+if (-not (Test-Path -LiteralPath $ResolvedRepo -PathType Container)) {
+    throw "RepoRoot is not a directory: $ResolvedRepo"
+}
+$IsCheckout = Test-Path -LiteralPath (Join-Path $ResolvedRepo "lever_secondbrain\capture\cli.py")
+$IsWorkspace = (Test-Path -LiteralPath (Join-Path $ResolvedRepo ".runtime") -PathType Container) -or (Test-Path -LiteralPath (Join-Path $ResolvedRepo "vault") -PathType Container)
+if (-not ($IsCheckout -or $IsWorkspace)) {
+    throw "RepoRoot does not look like a SecondBrain checkout or workspace: $ResolvedRepo"
 }
 
 function Resolve-WindowlessPython {

@@ -39,6 +39,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, TextIO
 
+from lever_secondbrain import __version__ as SERVER_VERSION
 from lever_secondbrain.knowledge import store as KS
 from lever_secondbrain.recall import service as RS
 from lever_secondbrain.runtime import audit as AUDIT
@@ -48,7 +49,6 @@ from lever_secondbrain.runtime.privacy import redact
 from lever_secondbrain.state import prefs as PREFS
 
 SERVER_NAME = "secondbrain"
-SERVER_VERSION = "0.1.1"
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05")
 PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
 
@@ -368,7 +368,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "dry_run": {
                     "type": "boolean",
                     "default": False,
-                    "description": "Preview preference diff without writing disk (for kind='pref').",
+                    "description": "Preview without writing disk (for kind='thought' or kind='pref').",
                 },
             },
             "required": ["kind"],
@@ -904,11 +904,16 @@ class SecondBrainMCPServer:
                     repo_root=self.repo_root,
                     vault=self.vault,
                     source=source,
+                    dry_run=dry_run,
                 )
             )
             if self.relativize_paths and "incubator" in out:
                 out["incubator"] = _relativize_path(out["incubator"], self.repo_root)
-            return _json_text(out), {"mode": "thought", "hits": 1, "fallback": None}
+            return _json_text(out), {
+                "mode": "thought_dry_run" if dry_run else "thought",
+                "hits": 1,
+                "fallback": None,
+            }
 
         # kind == "pref"
         key = _req_str(args, "key")
@@ -1127,7 +1132,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--root",
         type=Path,
         default=None,
-        help="Repository root override (default: $SB_REPO_ROOT or checkout root)",
+        help="Repository root override (default: $SECONDBRAIN_ROOT, $SB_REPO_ROOT, or CWD/checkout)",
     )
     parser.add_argument(
         "--vault",
@@ -1169,8 +1174,11 @@ def main(argv: list[str] | None = None) -> int:
 
     ensure_utf8_stdio(include_stdin=True)
     args = _build_parser().parse_args(argv)
-    env_root = os.environ.get("SB_REPO_ROOT")
-    env_vault = os.environ.get("SB_VAULT")
+    env_root = (
+        os.environ.get("SECONDBRAIN_ROOT", "").strip()
+        or os.environ.get("SB_REPO_ROOT", "").strip()
+    )
+    env_vault = os.environ.get("SB_VAULT", "").strip()
     root = args.root if args.root is not None else (Path(env_root) if env_root else None)
     vault = args.vault if args.vault is not None else (Path(env_vault) if env_vault else None)
     caller = args.caller if args.caller is not None else os.environ.get("SB_CALLER")

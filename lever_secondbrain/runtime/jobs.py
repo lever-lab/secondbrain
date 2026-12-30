@@ -31,6 +31,8 @@ import time
 from pathlib import Path
 
 from lever_secondbrain.runtime.filelock import file_lock, try_lock_exclusive, unlock_file
+from lever_secondbrain.runtime.paths import repo_root_of
+from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 STATUSES = ("idle", "running", "ok", "degraded", "failed")
 ALERT_DEGRADED_STREAK = 2  # task-specified consecutive-degraded alert threshold
@@ -428,21 +430,38 @@ def run_locked(repo_root: Path, task: str, command: list[str], *,
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="SecondBrain unified job status and locked runner")
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     st = sub.add_parser("status", help="Show job status records and alerts")
+    st.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
     st.add_argument("--task", default=None)
     st.add_argument("--locks", action="store_true", help="Include lock status for each known task")
 
-    rn = sub.add_parser("run", help="Run a command under a non-blocking per-task lock")
-    rn.add_argument("task")
-    rn.add_argument("command", nargs=argparse.REMAINDER,
-                    help="Command to run (prefix with -- to separate it from options)")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    has_dash = "--" in raw_argv
+    if has_dash:
+        dash_idx = raw_argv.index("--")
+        head_argv = raw_argv[:dash_idx]
+        tail_cmd: list[str] | None = raw_argv[dash_idx + 1 :]
+    else:
+        head_argv = raw_argv
+        tail_cmd = None
 
-    args = parser.parse_args(argv)
-    root = (args.root or Path(__file__).resolve().parents[2]).resolve()
+    rn = sub.add_parser("run", help="Run a command under a non-blocking per-task lock")
+    rn.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="Repository root override")
+    rn.add_argument("task")
+    if not has_dash:
+        rn.add_argument("command", nargs=argparse.REMAINDER,
+                        help="Command to run (prefix with -- to separate it from options)")
+
+    args = parser.parse_args(head_argv)
+    if has_dash and args.cmd != "run" and tail_cmd:
+        parser.error(f"unrecognized arguments: {' '.join(tail_cmd)}")
+
+    root = repo_root_of(args.root)
     if args.cmd == "status":
         out = load_status(root, args.task)
         if args.locks:
@@ -450,7 +469,7 @@ def main(argv: list[str] | None = None) -> int:
             out["locks"] = {name: lock_status(root, name) for name in jobs}
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
-    command = list(args.command)
+    command = list(tail_cmd) if tail_cmd is not None else list(args.command)
     if command and command[0] == "--":
         command = command[1:]
     if not command:

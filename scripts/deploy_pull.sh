@@ -176,6 +176,8 @@ verify_repo() {
     "${PYTHON_BIN}" -m lever_secondbrain.capture.cli list --json >/dev/null || exit 1
     echo "--- verify: jobs status ---"
     "${PYTHON_BIN}" -m lever_secondbrain.runtime.jobs status >/dev/null || exit 1
+    echo "--- verify: health check ---"
+    "${PYTHON_BIN}" -m lever_secondbrain.runtime.health --root "${REPO_DIR}" --json >/dev/null || exit 1
     echo "--- verify: boundary check ---"
     "${PYTHON_BIN}" lever_secondbrain/tests/check_boundaries.py || exit 1
     if [ "${SKIP_TESTS}" -eq 0 ]; then
@@ -187,7 +189,74 @@ verify_repo() {
   )
 }
 
+warn_legacy_engine_refs() {
+  "${PYTHON_BIN}" - "${REPO_DIR}" <<'PY' || true
+import re
+import sys
+from pathlib import Path
+
+repo = Path(sys.argv[1]).resolve()
+home = Path.home().expanduser()
+pat = re.compile(
+    r"(?:\bengine\.(?:capture|mcp|state|knowledge|views|safeguards|recall|runtime|assets|media|backup|query)\b"
+    r"|^\s*(?:from|import)\s+engine(?:\.|\b))",
+    re.MULTILINE,
+)
+
+candidates: list[Path] = []
+rt = repo / ".runtime"
+if rt.is_dir():
+    for rel in ("capture_tick.env", "capture_sources.toml"):
+        p = rt / rel
+        if p.is_file():
+            candidates.append(p)
+    for sub in ("bin", "adapters"):
+        sdir = rt / sub
+        if sdir.is_dir():
+            candidates.extend(sorted(p for p in sdir.iterdir() if p.is_file()))
+
+for rel in (
+    ".workbuddy/mcp.json",
+    ".dsh/mcp.json",
+    ".codex/config.toml",
+    ".claude.json",
+    ".gemini/antigravity/mcp_config.json",
+    ".qwen/settings.json",
+    ".cursor/mcp.json",
+    "Library/LaunchAgents/io.secondbrain.capture.plist",
+):
+    p = home / rel
+    if p.is_file():
+        candidates.append(p)
+
+hits: list[str] = []
+for p in candidates:
+    try:
+        if p.stat().st_size > 1024 * 1024:
+            continue
+        text = p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        continue
+    if pat.search(text):
+        hits.append(str(p))
+
+if hits:
+    print(
+        "WARNING: legacy 'engine.*' references detected (v0.1.0 -> v0.1.1+ migration needed):",
+        file=sys.stderr,
+    )
+    for h in hits:
+        print(f"  - {h}", file=sys.stderr)
+    print(
+        "  Run `python3 -m lever_secondbrain.runtime.init --install-mcp <host> --apply` and "
+        "`python3 -m lever_secondbrain.runtime.init --install-scheduler --apply` (and update any .runtime/ adapters/scripts to `lever_secondbrain.*`).",
+        file=sys.stderr,
+    )
+PY
+}
+
 if verify_repo; then
+  warn_legacy_engine_refs
   FINAL_SHA="$(git -C "${REPO_DIR}" rev-parse HEAD)"
   echo "DEPLOY_OK prev=${PREV_SHA} current=${FINAL_SHA}"
   echo "rollback_cmd=git -C \"${REPO_DIR}\" reset --hard ${PREV_SHA}"

@@ -29,6 +29,25 @@ jobs:
       - name: Install build & twine (build-time only, pinned range)
         run: python -m pip install --no-cache-dir "build>=1.2.2,<2" "twine>=6.1.0,<7"
 
+      - name: Verify version parity across pyproject.toml, server.json, and release tag
+        run: |
+          python - << 'PY'
+          import json, os, tomllib
+          with open("pyproject.toml", "rb") as fh:
+              py_ver = tomllib.load(fh)["project"]["version"]
+          with open("server.json", encoding="utf-8") as fh:
+              srv = json.load(fh)
+          srv_ver = srv["version"]
+          pkg_ver = srv["packages"][0]["version"]
+          assert srv_ver == py_ver, f"server.json version {srv_ver!r} != pyproject.toml {py_ver!r}"
+          assert pkg_ver == py_ver, f"server.json packages[0].version {pkg_ver!r} != pyproject.toml {py_ver!r}"
+          if os.environ.get("GITHUB_EVENT_NAME") == "release":
+              ref_name = os.environ.get("GITHUB_REF_NAME", "")
+              expected_tag = f"v{py_ver}"
+              assert ref_name == expected_tag, f"Release tag {ref_name!r} != expected {expected_tag!r}"
+          print(f"VERSION_PARITY_OK: {py_ver}")
+          PY
+
       - name: Build sdist and wheel
         run: python -m build
 
@@ -39,27 +58,79 @@ jobs:
         run: |
           python -m venv /tmp/sb-wheel-venv
           /tmp/sb-wheel-venv/bin/pip install --no-deps dist/*.whl
-          mkdir -p /tmp/sb-wheel-e2e-en /tmp/sb-wheel-e2e-zh
-          cd /tmp/sb-wheel-e2e-en
-          /tmp/sb-wheel-venv/bin/secondbrain-init --json
-          /tmp/sb-wheel-venv/bin/secondbrain-init --demo --json
-          /tmp/sb-wheel-venv/bin/secondbrain-health --json
-          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}\n{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}\n{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}\n' \
-            | /tmp/sb-wheel-venv/bin/secondbrain-mcp --root /tmp/sb-wheel-e2e-en > /tmp/sb-mcp-out.jsonl
-          python -c '
-          import json
-          lines = [json.loads(ln) for ln in open("/tmp/sb-mcp-out.jsonl", encoding="utf-8") if ln.strip()]
-          assert len(lines) == 3, lines
+          python - << 'PY'
+          import hashlib, json, os, pathlib, subprocess, sysconfig
+
+          def snap(root):
+              out = {}
+              for p in sorted(root.rglob("*")):
+                  if not p.is_file() or "__pycache__" in p.parts or p.suffix == ".pyc":
+                      continue
+                  data = p.read_bytes()
+                  out[p.relative_to(root).as_posix()] = (len(data), hashlib.sha256(data).hexdigest())
+              return out
+
+          bin_dir = pathlib.Path("/tmp/sb-wheel-venv/bin")
+          vpy = bin_dir / "python"
+          sp = pathlib.Path(
+              subprocess.check_output([str(vpy), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip()
+          ).resolve()
+          before = snap(sp)
+
+          ws_en = pathlib.Path("/tmp/sb-wheel-e2e-en")
+          ws_zh = pathlib.Path("/tmp/sb-wheel-e2e-zh")
+          ws_en.mkdir(parents=True, exist_ok=True)
+          ws_zh.mkdir(parents=True, exist_ok=True)
+          env = {k: v for k, v in os.environ.items() if k not in ("SECONDBRAIN_ROOT", "SB_REPO_ROOT", "PYTHONPATH")}
+          env["PYTHONUTF8"] = "1"
+
+          def run_ws(cmd, cwd=ws_en, stdin_text=None):
+              p = subprocess.run(cmd, cwd=str(cwd), env=env, input=stdin_text, capture_output=True, text=True, encoding="utf-8", check=False)
+              assert p.returncode == 0, f"{cmd} failed ({p.returncode}): stderr={p.stderr!r} stdout={p.stdout!r}"
+              return p.stdout
+
+          for script_name in ("secondbrain", "secondbrain-init", "secondbrain-capture", "secondbrain-recall", "secondbrain-health", "secondbrain-mcp"):
+              assert (bin_dir / script_name).is_file(), f"missing console script: {script_name}"
+
+          init_rep = json.loads(run_ws([str(bin_dir / "secondbrain-init"), "--json"]))
+          assert pathlib.Path(init_rep["root"]).resolve() == ws_en.resolve(), init_rep
+          demo_rep = json.loads(run_ws([str(bin_dir / "secondbrain-init"), "--demo", "--json"]))
+          assert demo_rep.get("ok") is True, demo_rep
+          run_ws([str(bin_dir / "secondbrain-capture"), "append", "--stream", "note", "--source", "pypi-wheel", "Wheel E2E note"])
+          run_ws([str(bin_dir / "secondbrain"), "state", "index"])
+          run_ws([str(bin_dir / "secondbrain-recall"), "index", "--json"])
+          brief_rep = json.loads(run_ws([str(bin_dir / "secondbrain-recall"), "brief", "--json"]))
+          assert isinstance(brief_rep.get("manifest_one_liner"), str) and brief_rep["manifest_one_liner"], brief_rep
+          assert json.loads(run_ws([str(bin_dir / "secondbrain"), "safeguards", "integrity", "init", "--json"])).get("ok") is True
+          assert json.loads(run_ws([str(bin_dir / "secondbrain"), "safeguards", "integrity", "verify", "--json"])).get("ok") is True
+          health_rep = json.loads(run_ws([str(bin_dir / "secondbrain-health"), "--json"]))
+          assert health_rep.get("status") == "ok" and pathlib.Path(health_rep["root"]).resolve() == ws_en.resolve(), health_rep
+          ver_out = run_ws([str(bin_dir / "secondbrain"), "--version"]).strip()
+          assert ver_out.startswith("secondbrain "), ver_out
+
+          mcp_in = (
+              '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}\n'
+              '{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}\n'
+              '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}\n'
+              '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sb_brief","arguments":{}}}\n'
+          )
+          mcp_out = run_ws([str(bin_dir / "secondbrain-mcp")], stdin_text=mcp_in)
+          lines = [json.loads(ln) for ln in mcp_out.splitlines() if ln.strip()]
+          assert len(lines) == 4, lines
           assert lines[0]["result"]["protocolVersion"] == "2025-03-26", lines[0]
           assert lines[1]["result"]["protocolVersion"] == "2024-11-05", lines[1]
           assert lines[0]["result"]["serverInfo"]["name"] == "secondbrain", lines[0]
           tools = {t["name"] for t in lines[2]["result"]["tools"]}
           assert tools == {"sb_brief", "sb_recall", "sb_preflight", "sb_trace", "sb_capture"}, tools
-          print("WHEEL_MCP_OK:", lines[0]["result"]["serverInfo"])
-          '
-          cd /tmp/sb-wheel-e2e-zh
-          /tmp/sb-wheel-venv/bin/secondbrain-init --lang zh-CN --json
-          test -f /tmp/sb-wheel-e2e-zh/.runtime/paths.local.toml
+          assert not lines[3]["result"].get("isError"), lines[3]
+
+          run_ws([str(bin_dir / "secondbrain"), "init", "--lang", "zh-CN", "--json"], cwd=ws_zh)
+          assert (ws_zh / ".runtime" / "paths.local.toml").is_file()
+
+          after = snap(sp)
+          assert before == after, "site-packages was mutated during wheel E2E!"
+          print("WHEEL_MCP_OK:", lines[0]["result"]["serverInfo"], ver_out)
+          PY
 
       - name: Upload built distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

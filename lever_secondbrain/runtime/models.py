@@ -1,7 +1,7 @@
 """Unified external model configuration loader (stdlib only, Python 3.9+).
 
 One gitignored local file, `<repo>/.runtime/models.env`, configures every layer that
-calls an external OpenAI-compatible model (see docs/zh-CN/MODEL_CONFIG.md).
+calls an external OpenAI-compatible model (see docs/MODEL_CONFIG.md).
 
 Slots:
   default  SB_MODEL_DEFAULT_BASE / SB_MODEL_DEFAULT_KEY / SB_MODEL_DEFAULT_MODEL
@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
+from lever_secondbrain.runtime.paths import repo_root_of
 from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 MODELS_ENV_REL = Path(".runtime") / "models.env"
@@ -108,10 +109,6 @@ class ModelSettings:
             "custom_header_keys": sorted(self.headers.keys()),
             "sources": dict(self.sources),
         }
-
-
-def repo_root_of(root: Path | None) -> Path:
-    return (root or Path(__file__).resolve().parents[2]).resolve()
 
 
 def models_env_path(repo_root: Path | None = None) -> Path:

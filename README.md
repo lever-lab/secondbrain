@@ -3,14 +3,17 @@ English | [简体中文](README.zh-CN.md)
 
 # SecondBrain
 
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
-[![Python 3.9+ Stdlib Only](https://img.shields.io/badge/Python-3.9%2B%20stdlib%20%28CI%203.9%2F3.12%29-3776AB.svg)](pyproject.toml)
-[![Zero Dependencies](https://img.shields.io/badge/Dependencies-0%20third--party-2ea44f.svg)](scripts/release_audit.py)
-[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](.github/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/lever-secondbrain.svg)](https://pypi.org/project/lever-secondbrain/)
+[![CI](https://github.com/lever-lab/secondbrain/actions/workflows/ci.yml/badge.svg)](https://github.com/lever-lab/secondbrain/actions/workflows/ci.yml)
+[![Docs Site](https://img.shields.io/badge/Docs-GitHub%20Pages-0ea5e9.svg)](https://lever-lab.github.io/secondbrain/)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://github.com/lever-lab/secondbrain/blob/main/LICENSE)
+[![Python 3.9+ Stdlib Only](https://img.shields.io/badge/Python-3.9%2B%20stdlib%20%28CI%203.9%2F3.12%29-3776AB.svg)](https://github.com/lever-lab/secondbrain/blob/main/pyproject.toml)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-0%20third--party-2ea44f.svg)](https://github.com/lever-lab/secondbrain/blob/main/scripts/release_audit.py)
+[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](https://github.com/lever-lab/secondbrain/blob/main/.github/workflows/ci.yml)
 
 > **Offload memory, free up thinking.**
 >
-> **Your sovereign, plain-Markdown personal memory, knowledge & digital asset kernel** — local-first, pure Python 3.9+ standard library, zero third-party packages, zero required API keys. Owned by you forever; open to any AI agent via MCP.
+> **Your sovereign, plain-Markdown personal memory, knowledge & digital asset kernel** — local-first, pure Python 3.9+ standard library, zero third-party packages, zero required API keys. Owned by you forever; open to any AI agent via MCP. · **[Documentation Site](https://lever-lab.github.io/secondbrain/)** · **[GitHub Repository](https://github.com/lever-lab/secondbrain)**
 
 ---
 
@@ -27,9 +30,49 @@ Most "AI memory" projects are plugins built **for an agent**. SecondBrain is a m
 
 ---
 
+## 3-Minute Beginner Quickstart
+
+Pick **one** installation path:
+
+### Option A: PyPI / `pipx` Install (Recommended for End Users)
+
+When installed as a package, `secondbrain` (and its 5 shortcuts `secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, `secondbrain-recall`) operate on your **current working directory (CWD)** by default—never writing into `site-packages/`. You can also override the workspace anywhere via `--root PATH` (before or after any subcommand) or `SECONDBRAIN_ROOT` / `SB_REPO_ROOT`.
+
+```bash
+# Install with pipx (or pip / uv tool) — Python 3.9+ required, zero third-party deps
+pipx install lever-secondbrain
+# Or: pip install lever-secondbrain
+
+# Create or enter your personal vault workspace, then initialize
+mkdir -p ~/my-secondbrain && cd ~/my-secondbrain
+secondbrain init --json                      # add --lang zh-CN for Chinese folder names
+secondbrain init --discover-summary --json   # read-only local agent log discovery
+# If local logs exist:
+secondbrain capture discover --write-config
+secondbrain capture tick --with-index --json
+# Or on a clean machine with zero logs, try the isolated sandbox (zero writes to vault/):
+# secondbrain init --demo --json
+secondbrain recall index --json
+secondbrain safeguards integrity init --json
+secondbrain health --recent-reads 10
+```
+
+### Option B: `git clone` Source Checkout (or Contributors)
+
+```bash
+git clone https://github.com/lever-lab/secondbrain.git
+cd secondbrain
+# Optional editable install for contributors (requires pip >= 21.3 for PEP 660;
+# upgrade pip first if on older macOS system Python: python3 -m pip install --upgrade pip):
+#   pip install -e .
+python3 -m lever_secondbrain.runtime.init --json
+```
+
+---
+
 ## One-Sentence AI Auto-Install (Recommended)
 
-**Prerequisites:** Python 3.9+ (stdlib only, zero third-party runtime packages) and `git` (or the repository zip archive if `git` is absent). Zero API keys required.
+**Prerequisites:** Python 3.9+ (stdlib only, zero third-party runtime packages) and `git` (or the repository zip archive if `git` is absent; or `pip install lever-secondbrain` / `pipx install lever-secondbrain`). Zero API keys required.
 
 Paste this single instruction into **Claude Code, Codex, Antigravity (AGY), DSH, WorkBuddy, or Qwen Code** (MCP setup also supports **Cursor** via `--install-mcp cursor`) to initialize SecondBrain from your existing local history:
 
@@ -37,22 +80,19 @@ Paste this single instruction into **Claude Code, Codex, Antigravity (AGY), DSH,
 Clone https://github.com/lever-lab/secondbrain.git locally (if git is unavailable on Windows, download and extract https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip), then follow docs/AGENT_ONBOARDING.md using only deterministic repo CLIs (lever_secondbrain.runtime.init / lever_secondbrain.capture.cli / lever_secondbrain.recall.cli / lever_secondbrain.runtime.health) to initialize the skeleton, discover my existing local agent logs, preview lossless redacted MCP config merging for your current host with --dry-run, preview the built-in 2-minute background auto-capture scheduler with --install-scheduler --dry-run, summarize everything (including immutable 01-memory vs mutable 02-spaces routing, signpost rule, and skills wiring) for my single confirmation, and only after I confirm apply (including --install-scheduler --apply) and verify the full loop.
 ```
 
-> **Real-Log First-Hydrate by default (always after one confirmation):** On machines with existing local AI chat logs, SecondBrain inspects them read-only first, pauses once for your confirmation, and then hydrates (with an optional `--since-days 30` guardrail for large archives). On a clean machine with zero local history (`empty_local_history`), it automatically offers a strictly isolated sandbox (`python3 -m lever_secondbrain.runtime.init --demo`, inside `.runtime/demo-vault/`, zero writes to `vault/`).
+> **Real-Log First-Hydrate by default (always after one confirmation):** On machines with existing local AI chat logs, SecondBrain inspects them read-only first, pauses once for your confirmation, and then hydrates (with an optional `--since-days 30` guardrail for large archives). On a clean machine with zero local history (`empty_local_history`), it automatically offers a strictly isolated sandbox (`secondbrain init --demo` / `python3 -m lever_secondbrain.runtime.init --demo`, inside `.runtime/demo-vault/`, zero writes to `vault/`).
 
 <details>
-<summary><strong>Manual 5-Step Install (or Optional <code>pip install lever-secondbrain</code>)</strong></summary>
+<summary><strong>Manual 5-Step Install Details (Unified <code>secondbrain</code> CLI &amp; <code>python3 -m</code>)</strong></summary>
 
 > **Placeholder note:** Replace `HOST_NAME` with your actual host name before running — in Windows PowerShell and `cmd`, literal `<`, `>`, and `|` are shell operators and will error if left unreplaced.
+> **Unified CLI vs. module mode:** When installed via `pip`/`pipx`, use `secondbrain <subcommand>` (e.g. `secondbrain init`, `secondbrain capture`, `secondbrain recall`, `secondbrain health`, `secondbrain mcp`) or the 5 direct shortcuts (`secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, `secondbrain-recall`). From a source checkout without installing, use `python3 -m lever_secondbrain.<module>` as shown below.
 
 ```bash
 # 0. Clone the repository and enter its root directory (requires Python 3.9+ and git)
 git clone https://github.com/lever-lab/secondbrain.git
 cd secondbrain
 # Without git: download & extract https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip
-# Optional PyPI / CLI install (provides secondbrain-init/mcp/health/capture/recall commands):
-#   pip install lever-secondbrain
-# Or install directly from GitHub:
-#   pip install git+https://github.com/lever-lab/secondbrain.git
 
 # 1. Initialize blank vault skeleton & check environment (pure stdlib, Python 3.9+)
 python3 -m lever_secondbrain.runtime.init --json
@@ -83,34 +123,23 @@ python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run
 python3 -m lever_secondbrain.runtime.init --install-scheduler --apply
 ```
 
-*Windows tip:* If `python3` triggers the Microsoft Store stub or is not found on Windows, substitute `python`, `py -3`, or WorkBuddy's bundled `%USERPROFILE%\.workbuddy\binaries\python\versions\*\python.exe` (see [`docs/AGENT_ONBOARDING.md`](docs/AGENT_ONBOARDING.md)). *No local logs yet? Try the isolated sandbox first: `python3 -m lever_secondbrain.runtime.init --demo --json` (clean up anytime with `--clean-demo`).*
+*Windows tip:* If `python3` triggers the Microsoft Store stub or is not found on Windows, substitute `python`, `py -3`, or WorkBuddy's bundled `%USERPROFILE%\.workbuddy\binaries\python\versions\*\python.exe` (see [`docs/AGENT_ONBOARDING.md`](https://lever-lab.github.io/secondbrain/docs/AGENT_ONBOARDING/)). *No local logs yet? Try the isolated sandbox first: `secondbrain init --demo --json` (clean up anytime with `--clean-demo`).*
 
 </details>
 
 <details>
-<summary><strong>Upgrading from <code>v0.1.0</code> to <code>v0.1.1</code>? Manual Refresh Required</strong></summary>
+<summary><strong>Upgrading from <code>v0.1.0</code> to <code>v0.1.2</code>? One-Command Automatic Refresh</strong></summary>
 
-Because `v0.1.1` renamed the Python package from `engine` to `lever_secondbrain`, previously installed `v0.1.0` host MCP entries and background capture schedulers still point to `engine.*` and will fail to start until refreshed:
-
-1. **macOS users only — unload and delete the old `v0.1.0` background capture task first** (`v0.1.1` intentionally refuses to overwrite unrecognized legacy plists):
-
-```bash
-launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/io.secondbrain.capture.plist 2>/dev/null \
-  || launchctl unload -w ~/Library/LaunchAgents/io.secondbrain.capture.plist 2>/dev/null || true
-rm -f ~/Library/LaunchAgents/io.secondbrain.capture.plist
-```
-
-*(Linux `# BEGIN/END secondbrain-capture` crontab blocks and Windows scheduled tasks are updated in place by Step 2.)*
-
-2. **All platforms — re-run `secondbrain-init`** (if running from a git clone without `pip install lever-secondbrain`, replace `secondbrain-init` with `python3 -m lever_secondbrain.runtime.init`):
+Because `v0.1.1+` renamed the Python package from `engine` to `lever_secondbrain`, previously installed `v0.1.0` host MCP entries and background capture schedulers still point to `engine.*` until refreshed. Starting in **`v0.1.2`**, `secondbrain init` (`secondbrain-init`) automatically recognizes and replaces legacy `v0.1.0` configurations on **macOS (`launchd` `io.secondbrain.capture.plist`), Linux (`crontab`), and Windows (Scheduled Tasks)** — no manual plist deletion required:
 
 ```bash
 # Replace HOST_NAME with: claude_code, codex, agy, dsh, workbuddy, qwen, or cursor
-secondbrain-init --install-mcp HOST_NAME --dry-run
-secondbrain-init --install-mcp HOST_NAME --apply
+# (Or use `python3 -m lever_secondbrain.runtime.init` from a git clone)
+secondbrain init --install-mcp HOST_NAME --dry-run
+secondbrain init --install-mcp HOST_NAME --apply
 
-secondbrain-init --install-scheduler --dry-run
-secondbrain-init --install-scheduler --apply
+secondbrain init --install-scheduler --dry-run
+secondbrain init --install-scheduler --apply
 ```
 
 </details>
@@ -118,14 +147,14 @@ secondbrain-init --install-scheduler --apply
 <details>
 <summary><strong>Day-2 Advanced Capabilities Map (Unlock Only When Needed)</strong></summary>
 
-1. **Beyond AI chats — personal digital asset pillars:** Co-axial timeline (`--with-metrics`), `asset://` deliverables lifecycle, `media://` zero-copy mounts (Immich/Zotero/Eagle), and 3-tier DIY adapters ([Playbook §4.1](docs/USER_MANUAL.md#41-beyond-chat-logs-four-pillars-of-personal-digital-assets) · [`ADAPTER_AND_DIY_GUIDE.md`](docs/ADAPTER_AND_DIY_GUIDE.md)).
-2. **Immutable history vs. live workspace & safe backfill:** `live-notes/` 1-to-1 mirror with one-way freezing, privacy-gated `markdown_archive` backfill, and shared harness denoising ([Playbook §4.2](docs/USER_MANUAL.md#42-immutable-history-ledger-vs-mutable-live-workspace--safe-historical-backfill) · [`CAPTURE_DESIGN.md`](docs/CAPTURE_DESIGN.md)).
-3. **Single machine -> LAN -> public Internet & work-PC isolation:** Four zero-migration topologies (`stdio` / SSH / TLS 443 `POST /mcp` / `--remote`), offline Outbox, read-only `read_token` isolation, and 3-step migration ([Playbook §4.3](docs/USER_MANUAL.md#43-single-machine-to-lan-to-public-internet-four-topology-zero-migration-evolution--work-computer-isolation) · [`DEPLOYMENT.md`](docs/DEPLOYMENT.md)).
-4. **Zero-extra-API-fee cognition extraction & AI write lock:** Host-subscription `prepare`/`apply`, zero silent drops (`entries_dropped == 0`), 5-state relative authority, and `review-queue.md` ([Playbook §4.4](docs/USER_MANUAL.md#44-zero-extra-api-fee-dual-mode-cognition-extraction--code-locked-humanai-write-separation) · [`MODEL_CONFIG.md`](docs/MODEL_CONFIG.md)).
-5. **High-fidelity recall, low-pollution hooks & cross-window handoff:** 4 lookup modes, `range` truncation guard, zero-write `SessionStart` hook, metadata-only recall audit, and `spec-handoff` ([Playbook §4.5](docs/USER_MANUAL.md#45-high-fidelity-recall-routing-low-pollution-agent-access--cross-window-handoff) · [`RETRIEVAL_DESIGN.md`](docs/RETRIEVAL_DESIGN.md)).
-6. **8-tier boundaries, dual channels & anti-ossification:** Instant `pref` fast channel vs. read-only `00-principles/` slow channel, rule retirement, 5-field audit, and POSIX/Windows scheduling ([Playbook §4.6](docs/USER_MANUAL.md#46-eight-tier-concept-boundaries-fastslow-dual-channels--anti-ossification-self-evolution) · [`GOVERNANCE_AND_CHANNELS.md`](docs/GOVERNANCE_AND_CHANNELS.md)).
-7. **Encrypted cold backup, tamper anchoring & safe ops:** `age` public-key snapshots anchored to `01-memory/` SHA-256 chain, sandbox `backup verify`, `deploy_pull.sh --auto-rollback`, and custom `.runtime/privacy_patterns.local.toml` ([Playbook §4.7](docs/USER_MANUAL.md#47-production-grade-encrypted-cold-backup-tamper-evident-anchoring--low-friction-operations) · [`BACKUP_DESIGN.md`](docs/BACKUP_DESIGN.md)).
-8. **Future-ready personal corpus & decision sandbox:** Pure human-voice (`user`/`note`), denoised, privacy-isolated corpus + `confirmed`/`verified` evolution & `safeguards` failure trails for future external fine-tuning/distillation and historical decision red-team stress testing ([Playbook §4.8](docs/USER_MANUAL.md#48-future-ready-personal-corpus-for-local-fine-tuningdistillation--personal-decision-sandbox) · [`GOVERNANCE_AND_CHANNELS.md`](docs/GOVERNANCE_AND_CHANNELS.md)).
+1. **Beyond AI chats — personal digital asset pillars:** Co-axial timeline (`--with-metrics`), `asset://` deliverables lifecycle, `media://` zero-copy mounts (Immich/Zotero/Eagle), and 3-tier DIY adapters ([Playbook §4.1](https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/#41-beyond-chat-logs-four-pillars-of-personal-digital-assets) · [`ADAPTER_AND_DIY_GUIDE.md`](https://lever-lab.github.io/secondbrain/docs/ADAPTER_AND_DIY_GUIDE/)).
+2. **Immutable history vs. live workspace & safe backfill:** `live-notes/` 1-to-1 mirror with one-way freezing, privacy-gated `markdown_archive` backfill, and shared harness denoising ([Playbook §4.2](https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/#42-immutable-history-ledger-vs-mutable-live-workspace--safe-historical-backfill) · [`CAPTURE_DESIGN.md`](https://lever-lab.github.io/secondbrain/docs/CAPTURE_DESIGN/)).
+3. **Single machine -> LAN -> public Internet & work-PC isolation:** Four zero-migration topologies (`stdio` / SSH / TLS 443 `POST /mcp` / `--remote`), offline Outbox, read-only `read_token` isolation, and 3-step migration ([Playbook §4.3](https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/#43-single-machine-to-lan-to-public-internet-four-topology-zero-migration-evolution--work-computer-isolation) · [`DEPLOYMENT.md`](https://lever-lab.github.io/secondbrain/docs/DEPLOYMENT/)).
+4. **Zero-extra-API-fee cognition extraction & AI write lock:** Host-subscription `prepare`/`apply`, zero silent drops (`entries_dropped == 0`), 5-state relative authority, and `review-queue.md` ([Playbook §4.4](https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/#44-zero-extra-api-fee-dual-mode-cognition-extraction--code-locked-humanai-write-separation) · [`MODEL_CONFIG.md`](https://lever-lab.github.io/secondbrain/docs/MODEL_CONFIG/)).
+5. **High-fidelity recall, low-pollution hooks & cross-window handoff:** 4 lookup modes, `range` truncation guard, zero-write `SessionStart` hook, metadata-only recall audit, and `spec-handoff` ([Playbook §4.5](https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/#45-high-fidelity-recall-routing-low-pollution-agent-access--cross-window-handoff) · [`RETRIEVAL_DESIGN.md`](https://lever-lab.github.io/secondbrain/docs/RETRIEVAL_DESIGN/)).
+6. **8-tier boundaries, dual channels & anti-ossification:** Instant `pref` fast channel vs. read-only `00-principles/` slow channel, rule retirement, 5-field audit, and POSIX/Windows scheduling ([Playbook §4.6](https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/#46-eight-tier-concept-boundaries-fastslow-dual-channels--anti-ossification-self-evolution) · [`GOVERNANCE_AND_CHANNELS.md`](https://lever-lab.github.io/secondbrain/docs/GOVERNANCE_AND_CHANNELS/)).
+7. **Encrypted cold backup, tamper anchoring & safe ops:** `age` public-key snapshots anchored to `01-memory/` SHA-256 chain, sandbox `backup verify`, `deploy_pull.sh --auto-rollback`, and custom `.runtime/privacy_patterns.local.toml` ([Playbook §4.7](https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/#47-production-grade-encrypted-cold-backup-tamper-evident-anchoring--low-friction-operations) · [`BACKUP_DESIGN.md`](https://lever-lab.github.io/secondbrain/docs/BACKUP_DESIGN/)).
+8. **Future-ready personal corpus & decision sandbox:** Pure human-voice (`user`/`note`), denoised, privacy-isolated corpus + `confirmed`/`verified` evolution & `safeguards` failure trails for future external fine-tuning/distillation and historical decision red-team stress testing ([Playbook §4.8](https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/#48-future-ready-personal-corpus-for-local-fine-tuningdistillation--personal-decision-sandbox) · [`GOVERNANCE_AND_CHANNELS.md`](https://lever-lab.github.io/secondbrain/docs/GOVERNANCE_AND_CHANNELS/)).
 
 </details>
 
@@ -265,23 +294,23 @@ python3 scripts/bench.py --entries 100000
 
 ## License, Security & Open Ecosystem Governance
 
-- **License:** [GNU Affero General Public License v3.0 (`AGPL-3.0`)](LICENSE).
+- **License:** [GNU Affero General Public License v3.0 (`AGPL-3.0`)](https://github.com/lever-lab/secondbrain/blob/main/LICENSE).
   - *License scope in practice:* Running or modifying SecondBrain locally for your own personal use (without distributing it or operating it as a network service for others) carries **zero copyleft disclosure obligation**. The `sb-mem-v2` Markdown format, CLI (`append` / `ingest-jsonl`), and MCP protocol are open process/protocol boundaries — independent external tools communicating across those boundaries remain separate programs.
-- **Security & Privacy:** Read [`SECURITY.md`](SECURITY.md) (including our honest disclosure on regex redaction limits, custom `.runtime/privacy_patterns.local.toml` rules, and work-computer isolation).
-- **Microkernel × Open Ecosystem Governance:** Read [`CONTRIBUTING.md`](CONTRIBUTING.md). To keep the core microkernel tiny, coherent, and zero-dependency, core architecture stays maintainer-directed — **bug fixes, security patches, documentation/test improvements, design RFC issues, and external ecosystem integrations are warmly welcomed**. Peripheral data-source adapters (health trackers, note apps, specialized AI hosts) live cleanly as external `secondbrain-adapter-<tool>` satellite repositories verified with `check-adapter` and can be listed in the community directory.
-- **Platform Support & CI Verification:** Supports **macOS, Linux, and Windows** on pure Python 3.9+ standard library. macOS is the project's primary native development environment, where the full test suite and benchmarks are continuously verified natively. Public push automatic CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs **Linux (Python 3.9 & 3.12 with `age`), Windows (Python 3.12), and offline Docker Cleanroom**; the cloud macOS workflow is kept independently at [`.github/workflows/ci-macos.yml`](.github/workflows/ci-macos.yml) (`workflow_dispatch` manual trigger) and will be merged back into automatic push triggers once new-organization macOS runner quota stabilizes.
+- **Security & Privacy:** Read [`SECURITY.md`](https://lever-lab.github.io/secondbrain/SECURITY/) (including our honest disclosure on regex redaction limits, custom `.runtime/privacy_patterns.local.toml` rules, and work-computer isolation).
+- **Microkernel × Open Ecosystem Governance:** Read [`CONTRIBUTING.md`](https://lever-lab.github.io/secondbrain/CONTRIBUTING/). To keep the core microkernel tiny, coherent, and zero-dependency, core architecture stays maintainer-directed — **bug fixes, security patches, documentation/test improvements, design RFC issues, and external ecosystem integrations are warmly welcomed**. Peripheral data-source adapters (health trackers, note apps, specialized AI hosts) live cleanly as external `secondbrain-adapter-<tool>` satellite repositories verified with `check-adapter` and can be listed in the community directory.
+- **Platform Support & CI Verification:** Supports **macOS, Linux, and Windows** on pure Python 3.9+ standard library. macOS is the project's primary native development environment, where the full test suite and benchmarks are continuously verified natively. Public push automatic CI ([`.github/workflows/ci.yml`](https://github.com/lever-lab/secondbrain/blob/main/.github/workflows/ci.yml)) runs **Linux (Python 3.9 & 3.12 with `age`), Windows (Python 3.12), and offline Docker Cleanroom**; the cloud macOS workflow is kept independently at [`.github/workflows/ci-macos.yml`](https://github.com/lever-lab/secondbrain/blob/main/.github/workflows/ci-macos.yml) (`workflow_dispatch` manual trigger) and will be merged back into automatic push triggers once new-organization macOS runner quota stabilizes.
 - **Explicit Non-Goals:** No chasing LLM-as-judge academic leaderboards; no mandatory vector DB daemon in the core; no heavy cloud SaaS or multi-tenant team mode; no OS-specific immutable file flags forced into default onboarding.
 
 ## Documentation
 
-All documentation is maintained 1:1 bilingually (**English primary by default**, Simplified Chinese companion under `docs/zh-CN/`):
+Full hosted documentation: **[https://lever-lab.github.io/secondbrain/](https://lever-lab.github.io/secondbrain/)**. All documentation is maintained 1:1 bilingually (**English primary by default**, Simplified Chinese companion under `docs/zh-CN/`):
 
-- [`docs/AGENT_ONBOARDING.md`](docs/AGENT_ONBOARDING.md) — Deterministic AI-assisted onboarding & lossless MCP setup guide
-- [`docs/USER_MANUAL.md`](docs/USER_MANUAL.md) — Living user manual & Advanced Capabilities Playbook (auto-read layers, 5 MCP primitives, 3-tier write matrix)
-- [`docs/ADAPTER_AND_DIY_GUIDE.md`](docs/ADAPTER_AND_DIY_GUIDE.md) — `sb-mem-v2` format specification, 3-tier DIY interfaces, and `check-adapter`
-- [`docs/INTERFACES.md`](docs/INTERFACES.md) — Machine-readable CLI, MCP, HTTP, and periodic job contracts
-- [`docs/ARCHITECTURE_REDESIGN_DRAFT.md`](docs/ARCHITECTURE_REDESIGN_DRAFT.md) — Two-layer + control-plane architecture & invariants
-- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — Single-machine, multi-machine, relay (`templates/relay/`), and migration guide
-- [`docs/ROADMAP.md`](docs/ROADMAP.md) — Operational loops, `v0.1.0` baseline, explicit non-goals, and `v0.2+` directions
-- [`docs/README.md`](docs/README.md) — Full documentation hub (scenario routing table, all module specs, ADRs, and archives)
-- [`CHANGELOG.md`](CHANGELOG.md) — Release history
+- [`docs/AGENT_ONBOARDING.md`](https://lever-lab.github.io/secondbrain/docs/AGENT_ONBOARDING/) — Deterministic AI-assisted onboarding & lossless MCP setup guide
+- [`docs/USER_MANUAL.md`](https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/) — Living user manual & Advanced Capabilities Playbook (auto-read layers, 5 MCP primitives, 3-tier write matrix)
+- [`docs/ADAPTER_AND_DIY_GUIDE.md`](https://lever-lab.github.io/secondbrain/docs/ADAPTER_AND_DIY_GUIDE/) — `sb-mem-v2` format specification, 3-tier DIY interfaces, and `check-adapter`
+- [`docs/INTERFACES.md`](https://lever-lab.github.io/secondbrain/docs/INTERFACES/) — Machine-readable CLI, MCP, HTTP, and periodic job contracts
+- [`docs/ARCHITECTURE_REDESIGN_DRAFT.md`](https://lever-lab.github.io/secondbrain/docs/ARCHITECTURE_REDESIGN_DRAFT/) — Two-layer + control-plane architecture & invariants
+- [`docs/DEPLOYMENT.md`](https://lever-lab.github.io/secondbrain/docs/DEPLOYMENT/) — Single-machine, multi-machine, relay ([`templates/relay/`](https://github.com/lever-lab/secondbrain/tree/main/templates/relay)), and migration guide
+- [`docs/ROADMAP.md`](https://lever-lab.github.io/secondbrain/docs/ROADMAP/) — Operational loops, `v0.1.x` baseline, explicit non-goals, and `v0.2+` directions
+- [`docs/README.md`](https://lever-lab.github.io/secondbrain/docs/) — Full documentation hub (scenario routing table, all module specs, ADRs, and archives)
+- [`CHANGELOG.md`](https://lever-lab.github.io/secondbrain/CHANGELOG/) — Release history

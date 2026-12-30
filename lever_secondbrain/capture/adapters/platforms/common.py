@@ -20,6 +20,7 @@ class ParseResult:
     errors: list[str] = field(default_factory=list)
     files_scanned: int = 0
     ignored_files: int = 0
+    filtered_noise: int = 0
 
 
 class DialogueAdapter(Protocol):

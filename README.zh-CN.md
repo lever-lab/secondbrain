@@ -150,7 +150,7 @@ secondbrain init --install-scheduler --apply
 4. **零额外 API 费认知提炼与人机写权硬锁**：复用宿主订阅 `prepare`/`apply`、零静默截断（`entries_dropped == 0`）、五态相对权威与 `待复核建议.md`（[速览 §4.4](docs/zh-CN/USER_MANUAL.md#44-零额外-api-费认知提炼双模式与代码级人机写权硬锁) · [`MODEL_CONFIG.md`](docs/zh-CN/MODEL_CONFIG.md)）。
 5. **高保真检索分流、低污染接入与跨窗防污染交接**：4 类查找直切、`range` 截断导航、零写盘 `SessionStart` 钩子、无隐私召回审计与 `spec-handoff`（[速览 §4.5](docs/zh-CN/USER_MANUAL.md#45-高保真检索分流低污染-agent-接入与跨窗防污染交接) · [`RETRIEVAL_DESIGN.md`](docs/zh-CN/RETRIEVAL_DESIGN.md)）。
 6. **8 阶概念边界、快慢双通道与防僵化自进化**：`pref` 秒生效快通道 vs 只读 `00-原则层/` 慢通道、规则毕业退役、五字段审计与 POSIX/Windows 无黑框调度（[速览 §4.6](docs/zh-CN/USER_MANUAL.md#46-8-阶概念边界快慢双通道与防僵化自进化体系) · [`GOVERNANCE_AND_CHANNELS.md`](docs/zh-CN/GOVERNANCE_AND_CHANNELS.md)）。
-7. **加密冷备、防篡改锚定与无痛运维工程**：`age` 公钥单向冷备锚定 `01-记忆层` SHA-256 链、隔离沙盒 `backup verify`、`deploy_pull.sh --auto-rollback` 与自定义行业脱敏规则（[速览 §4.7](docs/zh-CN/USER_MANUAL.md#47-生产级加密冷备防篡改锚定与无痛运维工程) · [`BACKUP_DESIGN.md`](docs/zh-CN/BACKUP_DESIGN.md)）。
+7. **加密冷备、OS 封存、防篡改锚定与无痛运维工程**：`age` 公钥单向冷备锚定 `01-记忆层` SHA-256 链、可选三平面 `soft`/`hard` OS 封存、全局生命周期 GC、隔离沙盒 `backup verify`、`deploy_pull.sh --auto-rollback` 与自定义行业脱敏规则（[速览 §4.7](docs/zh-CN/USER_MANUAL.md#47-生产级加密冷备防篡改锚定os-封存与无痛运维工程) · [`HARDENING.md`](docs/zh-CN/HARDENING.md) · [`BACKUP_DESIGN.md`](docs/zh-CN/BACKUP_DESIGN.md)）。
 8. **面向未来：专属微调/蒸馏语料底座与决策沙盘推演**：纯人声（`user`/`note`）分离 + 去注入噪音 + `ai-stop` 硬隔离 + `confirmed`/`verified` 演进与 `safeguards` 真实踩坑样本，为未来外部微调/蒸馏与基于历史轨迹的个人决策红队压力测试打底（[速览 §4.8](docs/zh-CN/USER_MANUAL.md#48-面向未来个人专属模型微调蒸馏语料底座与个人决策沙盘推演) · [`GOVERNANCE_AND_CHANNELS.md`](docs/zh-CN/GOVERNANCE_AND_CHANNELS.md)）。
 
 </details>
@@ -312,6 +312,7 @@ python3 scripts/bench.py --entries 100000
 - [`docs/zh-CN/ADAPTER_AND_DIY_GUIDE.md`](docs/zh-CN/ADAPTER_AND_DIY_GUIDE.md) — `sb-mem-v2` 格式规范、3 档 DIY 接口与 `check-adapter` 自检
 - [`docs/zh-CN/INTERFACES.md`](docs/zh-CN/INTERFACES.md) — 核心接口、MCP、HTTP 与周期作业契约总表
 - [`docs/zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md`](docs/zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md) — 两层数据 + 跨层控制面架构与红线
+- [`docs/zh-CN/HARDENING.md`](docs/zh-CN/HARDENING.md) — 三平面 `PlanePolicy`、跨平面流转、渐进式 `soft`/`hard` OS 封存与生命周期 GC
 - [`docs/zh-CN/DEPLOYMENT.md`](docs/zh-CN/DEPLOYMENT.md) — 单机/多机部署、自建中继模板（`templates/relay/`）与搬家指南
 - [`docs/zh-CN/ROADMAP.md`](docs/zh-CN/ROADMAP.md) — 三条黄金闭环、`v0.1.x` 已交付基线、非目标边界与 `v0.2+` 方向
 - [`docs/zh-CN/README.md`](docs/zh-CN/README.md) — 文档总索引（含按场景解锁路由表、全部模块规范、ADR 与历史归档）

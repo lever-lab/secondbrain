@@ -43,7 +43,7 @@ PIPELINES: tuple[PipelineContract, ...] = (
         ("index", "search", "query", "sync-hindsight", "recall", "status", "pref", "live-notes"),
         ("skills/secondbrain/SKILL.md",), ("deterministic", "api"),
         extra_clis=(
-            ("lever_secondbrain.views.cli", ("build", "timeline", "rollup-milestones")),
+            ("lever_secondbrain.views.cli", ("build", "timeline", "rollup-milestones", "promote", "init-curated-git")),
             ("lever_secondbrain.assets.cli", (
                 "mounts", "register", "list", "search", "resolve",
                 "promote", "retire", "pin", "unpin", "check", "gc-plan",
@@ -82,6 +82,7 @@ PIPELINES: tuple[PipelineContract, ...] = (
         (), ("deterministic", "api"),
         extra_clis=(
             ("lever_secondbrain.runtime.planes", ("status", "classify", "suppress")),
+            ("lever_secondbrain.runtime.seal", ("status", "seal", "unseal", "extract-out", "redact")),
         ),
     ),
     PipelineContract(

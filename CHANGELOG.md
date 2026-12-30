@@ -4,6 +4,30 @@ All notable public releases of **SecondBrain** (`lever-lab/secondbrain`) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Three-Plane Microkernel Policy & Controlled Cross-Plane Transfers (`lever_secondbrain/runtime/planes.py`, `lever_secondbrain/runtime/curated.py`, `lever_secondbrain/views/cli.py`, `ADR-13`)**:
+  - Formalized `PlanePolicy` (`immutable`, `curated`, `ephemeral`) dynamically resolved via `paths.py` plus user `[planes]` / `[seal].immutable_extra` overrides (longest-prefix match, `immutable > curated > ephemeral`, symlink-escape rejection, core downgrade guard, and fail-safe `curated` fallback for unmatched `vault/` paths).
+  - Added two-way-door logical withdrawal (`planes suppress <coord_or_id> --reason ...` -> `.runtime/capture_suppressed_ids.txt`), enforced uniformly across `writer`, `reader`, `fts`, `recall/service`, and `views/builder` without touching `01-memory/` or breaking the SHA-256 chain.
+  - Added curated-to-immutable promotion (`views.cli promote`, delegating `sb-live-note-v1` to `live_notes.freeze_live_note`) and opt-in standalone 1.5-layer curated Git tracking (`views.cli init-curated-git`).
+- **Progressive Cross-Platform OS Sealing (`lever_secondbrain/runtime/seal.py`, `lever_secondbrain/capture/writer.py`, `templates/hardening/`)**:
+  - Added opt-in Consumer `soft` (macOS `UF_APPEND`/`UF_IMMUTABLE`, Linux `0o444`, Windows `FILE_ATTRIBUTE_READONLY`) and Pro `hard` (macOS `SF_APPEND`/`SF_IMMUTABLE`, Linux `chattr +a/+i`, Windows `icacls` `Administrators`) sealing with backfill grace window (`grace_days = 7`), graceful `unsupported_fs` degradation, post-write `UF_APPEND` hook on macOS, privileged `extract-out`/`redact` surgical transforms (`finally:` re-seal + `integrity.reseal_paths`), and elevated scheduler templates (`launchd`, `systemd`, Windows Task Scheduler). Unconfigured repos default to `mode="off", configured=False`.
+- **`sb_trace(mode="daily")` & Bounded `mode="date"` (`lever_secondbrain/recall/`, `lever_secondbrain/mcp/server.py`, `lever_secondbrain/query/server.py`)**:
+  - Added `mode="daily"` (`include_delta=True` / `--no-delta`) returning the daily digest + post-cutoff `01-memory/` delta (`partial_with_delta` / `complete`) with automatic `live_fallback` when today's digest is absent.
+  - Bounded `mode="date"` (`DEFAULT_DATE_TRACE_LIMIT = 50`, `MAX_DATE_TRACE_LIMIT = 500`, `group_by_session`, `session_summary`).
+- **Global Lifecycle GC, Lossless Cursor Compaction & Multi-Generation Log Rotation (`lever_secondbrain/runtime/gc.py`, `lever_secondbrain/capture/cursor.py`, `lever_secondbrain/capture/adapters/platforms/agy.py`, `lever_secondbrain/runtime/jobs.py`, `lever_secondbrain/runtime/audit.py`, `scripts/`)**:
+  - Added safe-by-default (`--dry-run`) lifecycle GC with hard `immutable` & `curated` immunity, formal `backup.local_dir` protection, multi-generation log rotation, stale temp cleanup, verified-superseded temp-backup pruning, and monthly read-only slimming checklists (`gc checklist`).
+  - Eliminated `capture_cursor.json` bloat by storing `last_user_sha256` instead of raw `last_user_content` in `agy.py` and auto-compacting legacy cursor entries losslessly in `cursor.py`.
+- **Health Integration, Unified CLI Subcommands & Bilingual Hardening Docs (`lever_secondbrain/runtime/health.py`, `lever_secondbrain/cli.py`, `docs/HARDENING.md`, `docs/zh-CN/HARDENING.md`)**:
+  - Added read-only `planes`, `seal`, and `gc` summaries and actionable alerts to `collect_health()` (without degrading unconfigured fresh vaults), wired `planes`/`seal`/`gc` into `secondbrain` dispatcher, deduplicated `secondbrain` vs `secondbrain-memory` skills, and documented the hardening architecture in 1:1 EN/ZH docs (`ADR-13` & `HARDENING.md`).
+
+### Fixed
+
+- **Views Builder Resilience & Curated Overwrite Guard (`lever_secondbrain/views/builder.py`, `lever_secondbrain/knowledge/consolidate.py`)**:
+  - Added transient HTTP retry (`429`/`5xx`/network errors), redact-before-slice HTTP error diagnostics, pre-write coordinate verification against `memory_dir` (stripping hallucinated placeholders), and `PlanePolicy` write protection blocking `immutable` writes and un-marked `curated` overwrites.
+
 ## [0.1.2] - 2026-12-30
 
 ### Added

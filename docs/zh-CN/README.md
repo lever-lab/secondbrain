@@ -38,8 +38,9 @@
 
 | 简体中文 | 英文主版 | 内容 |
 | --- | --- | --- |
-| [`ROADMAP.md`](ROADMAP.md) | [English](../ROADMAP.md) | **公开工程路线图。** 三条黄金运行闭环、`v0.1.0` 已交付基线、明确边界与 `v0.2+` 开放演进方向 |
-| [`EVOLUTION_AND_ADR.md`](EVOLUTION_AND_ADR.md) | [English](../EVOLUTION_AND_ADR.md) | **演进脉络与 12 项核心架构决策记录（ADR）。** 完整记录两层微内核、零依赖、双层检索、代码级人机写权分离与隐私防线背后的第一性原理取舍 |
+| [`ROADMAP.md`](ROADMAP.md) | [English](../ROADMAP.md) | **公开工程路线图。** 三条黄金运行闭环、`v0.1.x` / `v0.2` 加固基线、明确边界与 `v0.2+` 开放演进方向 |
+| [`EVOLUTION_AND_ADR.md`](EVOLUTION_AND_ADR.md) | [English](../EVOLUTION_AND_ADR.md) | **演进脉络与 13 项核心架构决策记录（ADR）。** 完整记录两层微内核、零依赖、双层检索、三平面加固与人机写权分离背后的第一性原理取舍 |
+| [`HARDENING.md`](HARDENING.md) | [English](../HARDENING.md) | **系统封存、三平面策略与生命周期 GC。** `PlanePolicy`（`immutable`/`curated`/`ephemeral`）、跨平面 `promote`/`suppress`/`extract-out`/`redact`、消费级 `soft` vs 专业级 `hard` OS 封存、可选 1.5 层策展 Git、NAS WORM 契约与全局清理治理 |
 | [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) | [English](../GOVERNANCE_AND_CHANNELS.md) | 快慢双通道治理、`00-原则层/` 三文件边界、防僵化体检与规则退役机制、认知相对权威态与 AI 写权硬锁 |
 | [`CAPTURE_DESIGN.md`](CAPTURE_DESIGN.md) | [English](../CAPTURE_DESIGN.md) | 记忆层存储规范（`sb-mem-v2`）、4 核心仓 + DIY `streams.toml`、4 类源形态插件、12 个内置适配器（含 `claude_code`、`apple_notes`、`markdown_archive`）+ `local:` 本地热挂载、共享噪音过滤与多机同步 |
 | [`RETRIEVAL_DESIGN.md`](RETRIEVAL_DESIGN.md) | [English](../RETRIEVAL_DESIGN.md) | 四类查找动作、FTS5 v2（写锁/原子重建/`filter_version`）、伴随外部资产召回、统一读/调用层（`lever_secondbrain/recall/`）与独立上层空间索引 `upper_fts.sqlite` |
@@ -84,4 +85,4 @@
 - `lever_secondbrain.knowledge`：`02-上层空间/个人认知/` 与 `领域知识/`——零静默截断直读 `01-记忆层/`、双模式提炼（`extract` / `prepare`+`apply`）、原地相对权威态与 AI 写权硬锁（`待复核建议.md`）、防误杀复活、`consolidate` 权威分栏 MOC 与 `pinned-brief.md`。
 - `lever_secondbrain.safeguards`：`02-上层空间/防呆与复盘/`——偏差台账、活清单、五字段语义 `audit`、安静 `daily-review` / `monthly-audit`、确定性 `promote-scan` 与 `01-记忆层/` 纯文本前缀 SHA-256 防篡改指纹链（`integrity.py`）。
 - `lever_secondbrain.media` 与 `lever_secondbrain.assets`：共享防穿越/防符号链接安全挂载内核，承载只读 `media://` 指针与外部 `asset://` 生产资产全生命周期治理（`managed` + `readonly`、零物理删除、伴随活跃资产召回）。
-- `lever_secondbrain.runtime`：路径解析（`paths.toml`）、机器可读契约注册表（`contracts.py`）、统一外发脱敏与受保护区/停读硬拦截（`privacy.py`）、无隐私调用审计（`audit.py`）、一键只读体检（`health.py`）、作业锁与台账（`jobs.py`）与统一模型配置加载器（`models.py`）。
+- `lever_secondbrain.runtime`：路径解析（`paths.toml`）、三平面策略（`planes.py`）、跨平台 OS 封存（`seal.py`）、策展晋升与可选 Git（`curated.py`）、生命周期清理（`gc.py`）、机器可读契约注册表（`contracts.py`）、统一外发脱敏与受保护区/停读硬拦截（`privacy.py`）、无隐私调用审计（`audit.py`）、一键只读体检（`health.py`）、作业锁与台账（`jobs.py`）与统一模型配置加载器（`models.py`）。

@@ -2,7 +2,7 @@
 
 # SecondBrain 架构演进脉络与核心架构决策记录（ADR）
 
-> 本文档记录 SecondBrain 从早期探索逐步收敛为「双层主权微内核 + 跨层控制面」的架构演进逻辑与十二项核心架构决策记录（ADR），总导航见 [文档中心](README.md)。所有外部借鉴均严格遵循 [REFERENCES.md](REFERENCES.md)「仅记录真正改变设计的来源」口径。
+> 本文档记录 SecondBrain 从早期探索逐步收敛为「双层主权微内核 + 跨层控制面」的架构演进逻辑与十三项核心架构决策记录（ADR），总导航见 [文档中心](README.md)。所有外部借鉴均严格遵循 [REFERENCES.md](REFERENCES.md)「仅记录真正改变设计的来源」口径。
 
 ---
 
@@ -168,3 +168,14 @@ flowchart LR
   2. **微内核 × 卫星适配器生态**：主流参考宿主与通用导入器留在主仓，长尾边缘数据源与行业专用适配器一律走外部独立卫星仓（`secondbrain-adapter-<tool>` + `check-adapter` 契约自检）或本地 `.runtime/adapters/` 热插件，不使主仓代码膨胀；
   3. **单一干净代码流与自动化门禁**：所有公开发布与日常演进共用同一条干净开源代码流（个人 `vault/` 与 `.runtime/` 永久 gitignored），依赖覆盖 Linux（Python 3.9 / 3.12 含 `age`）、Windows（Python 3.12）与离线 Docker 洁净室的自动 CI（macOS 原生主力开发环境持续实测并保留独立手动 `.github/workflows/ci-macos.yml`）、AST 零依赖审计、边界扫描与可复现基准脚本守住长期质量。
 - **现行代码与文档落点**：`CONTRIBUTING.md`、`docs/zh-CN/ROADMAP.md`、`lever_secondbrain/tests/check_boundaries.py`、`scripts/release_audit.py`。
+
+### ADR-13：三平面微内核策略、受控跨平面流转、写硬读韧护栏与渐进式个人/专业加固体系
+
+- **背景与真实痛点**：长期实盘运行暴露出四类加固缺口：① 引擎各模块缺少不硬编码中文/业务目录名的统一机读平面边界，无法从代码层区分不可变真源、人类策展区与可重算缓存；② `sb_trace(mode="date")` 缺乏返回上限，当日未跑夜间摘要前查今日概览易失败或诱发扫盘，且 `views/builder` 外部模型请求缺少瞬态重试与写前坐标核验；③ `capture_cursor.json` 因持久化原始 `last_user_content` 长文本而膨胀，且日志缺少多代轮转；④ `01-记忆层/` 缺少系统级只追加/不可变文件标志封存及误录条目的受审计退出通道。
+- **曾走弯路或否决方案**：否决了在引擎内硬编码具体业务/本地化目录归属的做法；否决了把仅限 root 的 `chflags`/`chattr` 硬塞进默认新手装机流程（会破坏普通用户开箱与多批历史回灌）；否决了撤回条目时物理删改 `01-记忆层/`（会破坏 SHA-256 指纹链）；也否决了在自动 GC 中无损压缩外直接删除 `curated` 文件。
+- **最终抉择与第一性原理依据**：
+  1. **三平面策略与安全兜底（`lever_secondbrain/runtime/planes.py`）**：通过 `paths.py` 与用户可选 `[planes]` 覆盖将所有路径动态归入 `immutable`、`curated` 或 `ephemeral`（最长前缀优先、同长按 `immutable > curated > ephemeral` 裁定、拦截符号链接越界、默认禁止核心平面降级，且任何 `vault/` 下未匹配路径一律兜底 `curated`）。
+  2. **受控跨平面流转**：提供 `curated.promote_to_immutable`（`views.cli promote`）、双向门逻辑撤回（`planes.suppress_entry` 追加至 `.runtime/capture_suppressed_ids.txt`，零改写 `01-记忆层/` 并在 `writer`/`reader`/`fts`/`recall/service`/`views/builder` 全链过滤），以及硬单向门特权手术 `seal.unseal_and_transform`（`extract-out`/`redact` 动盘前强制校验完整性、改写墓碑、`integrity.reseal_paths`，并在 `finally:` 保证重新上锁）。
+  3. **写硬读韧护栏**：落地 `sb_trace(mode="daily")`（摘要 + `cutoff` 后增量 + 缺失自动 `live_fallback`）、有界 `mode="date"`（默认 `50` / 上限 `500`、支持 `group_by_session` 与 `session_summary`）、`views/builder.py` 瞬态 HTTP 重试 + 先脱敏后截断 + 写前坐标验真 + 策展区防覆盖保护，以及可选独立 1.5 层 `init-curated-git`。
+  4. **渐进式 `soft`/`hard` OS 封存与全局生命周期 GC**：未配置 `.runtime/hardening.toml` 时保持 `SealConfig(mode="off", configured=False)`；启用消费级 `soft` 后，`00-原则层/` 只读锁定、`01-记忆层/` 按宽限期分级封存（macOS `UF_APPEND`/`UF_IMMUTABLE`、Linux `0o444`、Windows 只读属性）并在不支持文件系统优雅降级；专业级 `hard` 升级为 `SF_APPEND`/`SF_IMMUTABLE`、`chattr +a/+i` 与 `icacls` `Administrators` 锁。全局 `gc.py` 物理免疫 `immutable` 与 `curated`，执行多代日志轮转、过期临时文件与已验证替代临时备份清理，将 `agy.py` + `cursor.py` 游标正文无损替换为 `last_user_sha256`，并将 `planes`/`seal`/`gc` 状态以只读方式接入 `runtime.health`。
+- **现行代码与文档落点**：`lever_secondbrain/runtime/{planes,seal,curated,gc,config,health}.py`、`lever_secondbrain/capture/{writer,cursor}.py`、`lever_secondbrain/capture/adapters/platforms/agy.py`、`lever_secondbrain/recall/service.py`、`lever_secondbrain/views/{builder,cli}.py`、`templates/hardening/`、`docs/zh-CN/HARDENING.md`。

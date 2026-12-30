@@ -517,7 +517,7 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
 
     def test_logical_suppression_across_reader_fts_and_recall(self) -> None:
         day = "2026-12-27"
-        tz = dt.timezone(dt.timedelta(hours=8))
+        tz = dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
         res = append_entries(
             [
                 CaptureEntry(
@@ -621,8 +621,14 @@ class RecallDailyAndGuardrailsTests(unittest.TestCase):
         # Rebuilding FTS index keeps suppressed entries indexed and enforces suppression at query time
         idx_stats = F.index_memory(repo_root=self.root, reset=True)
         self.assertEqual(idx_stats["total_entries"], 5)
+        db_file = F.db_path(self.root)
+        self.assertFalse((db_file.parent / f"{db_file.name}-wal").exists())
+        self.assertFalse((db_file.parent / f"{db_file.name}-shm").exists())
+        self.assertEqual(F.status(repo_root=self.root)["entries"], 5)
         self.assertEqual(F.search("secret_needle_alpha", repo_root=self.root)["count"], 0)
         self.assertEqual(F.search("secret_needle_beta", repo_root=self.root)["count"], 0)
+        self.assertFalse((db_file.parent / f"{db_file.name}-wal").exists())
+        self.assertFalse((db_file.parent / f"{db_file.name}-shm").exists())
 
         # Suppress -> rebuild -> unsuppress -> incremental index -> search restores entry without mtime change
         supp_path = self.root / ".runtime" / "capture_suppressed_ids.txt"

@@ -84,17 +84,19 @@ def hardening_config_path(repo_root: Path | None = None) -> Path:
 
 
 def _load_toml_dict(path: Path) -> dict[str, Any] | None:
-    if not hasattr(os, "O_NOFOLLOW"):
+    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+    pre_st: os.stat_result | None = None
+    if o_nofollow == 0:
         try:
-            lst = os.lstat(path)
+            pre_st = os.lstat(path)
         except FileNotFoundError:
             return None
-        if stat.S_ISLNK(lst.st_mode):
+        if stat.S_ISLNK(pre_st.st_mode):
             raise ValueError(f"invalid {path.name}: symlink config files are not allowed")
-        if not stat.S_ISREG(lst.st_mode):
+        if not stat.S_ISREG(pre_st.st_mode):
             raise ValueError(f"invalid {path.name}: expected regular file")
 
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | o_nofollow | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
@@ -112,6 +114,8 @@ def _load_toml_dict(path: Path) -> dict[str, Any] | None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"invalid {path.name}: expected regular file")
+        if pre_st is not None and not os.path.samestat(pre_st, st):
+            raise ValueError(f"config path changed concurrently (possible symlink swap): {path}")
     except BaseException:
         os.close(fd)
         raise

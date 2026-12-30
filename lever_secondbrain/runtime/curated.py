@@ -520,7 +520,7 @@ def promote_to_immutable(
     lndir = live_notes_dir(root, vault).resolve()
     if fm_meta.get("schema") == live_notes.SCHEMA_NAME and _is_under(src.resolve(), lndir):
         ln_title = fm_meta.get("title") or src.stem
-        ln_content = fm_body.strip() or ln_title.strip()
+        ln_content = (fm_body.strip() or ln_title.strip()).replace("\r\n", "\n").replace("\r", "\n")
         ln_content_sha = hashlib.sha256(ln_content.encode("utf-8")).hexdigest()
         try:
             freeze_rep = live_notes.freeze_live_note(
@@ -640,7 +640,7 @@ def promote_to_immutable(
         if has_stop_marker(snap_text):
             raise CuratedError(f"refusing to promote stop-marked file: {source_path}")
 
-        content = _strip_promote_markers(snap_text).strip()
+        content = _strip_promote_markers(snap_text).replace("\r\n", "\n").replace("\r", "\n").strip()
         if not content:
             raise CuratedError(f"cannot promote empty file: {rel_path}")
 

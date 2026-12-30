@@ -469,7 +469,7 @@ def append_entries(entries: list[CaptureEntry], repo_root: Path | None = None) -
                 )
 
             if chunks:
-                with dest.open("a", encoding="utf-8") as out:
+                with dest.open("a", encoding="utf-8", newline="\n") as out:
                     if first_header is not None:
                         out.write(first_header)
                     out.write("".join(chunks))

@@ -912,6 +912,28 @@ ephemeral = ["vault/01-memory"]
                 finally:
                     hpath.unlink()
 
+        # No-O_NOFOLLOW fallback (e.g. Windows): symlink/inode swap between lstat and open raises ValueError
+        hpath.write_text('[seal]\nmode = "soft"\n', encoding="utf-8")
+        orig_lstat = os.lstat
+
+        def swap_after_lstat(path_arg, *args, **kwargs):
+            res = orig_lstat(path_arg, *args, **kwargs)
+            if Path(path_arg) == hpath:
+                hpath.unlink()
+                try:
+                    os.symlink(real_cfg, hpath)
+                except OSError:
+                    # Fallback if symlink creation is unsupported: swap to a new inode
+                    hpath.write_text('[seal]\nmode = "hard"\n', encoding="utf-8")
+            return res
+
+        with mock.patch.object(os, "O_NOFOLLOW", 0, create=True):
+            with mock.patch("os.lstat", side_effect=swap_after_lstat):
+                with self.assertRaisesRegex(ValueError, "changed concurrently"):
+                    CFG._load_toml_dict(hpath)
+        if hpath.is_symlink() or hpath.exists():
+            hpath.unlink()
+
         # _rel_posix with vault_prefix="." never emits "./..."
         rel_dot = P._rel_posix(
             (self.root / "vault" / "archive").resolve(),

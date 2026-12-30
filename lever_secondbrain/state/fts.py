@@ -121,8 +121,10 @@ def _connect(db: Path, *, ensure_schema: bool = True, journal_mode: str = "WAL")
 def _connect_readonly(db: Path) -> sqlite3.Connection:
     """Open an existing FTS5 database strictly read-only, falling back to immutable=1 on 0555 dirs."""
     base_uri = db.resolve().as_uri()
+    has_wal = (db.parent / f"{db.name}-wal").exists()
+    suffixes = ("?mode=ro", "?mode=ro&immutable=1") if has_wal else ("?mode=ro&immutable=1", "?mode=ro")
     last_exc: sqlite3.Error | None = None
-    for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
+    for suffix in suffixes:
         conn: sqlite3.Connection | None = None
         try:
             conn = sqlite3.connect(f"{base_uri}{suffix}", uri=True, timeout=30.0)

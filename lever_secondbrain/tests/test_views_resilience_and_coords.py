@@ -1242,6 +1242,39 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
         )
         self.assertEqual(proc_pdf.returncode, 0, "managed block at end must override earlier !keep.pdf negation")
 
+    def test_promote_crlf_note_double_link_and_content_verification(self) -> None:
+        kdir = self.root / "vault" / "02-spaces" / "knowledge"
+        crlf_note = kdir / "win-crlf.md"
+        crlf_note.write_bytes(b"# CRLF Title\r\n\r\nLine one\r\nLine two\r\n")
+
+        captured_contents: list[str] = []
+        orig_append = CW.append_entry
+
+        def spy_append(entry: CaptureEntry, repo_root: Path | None = None):
+            captured_contents.append(entry.content)
+            return orig_append(entry, repo_root=repo_root)
+
+        with mock.patch.object(CW, "append_entry", side_effect=spy_append):
+            rep1 = RC.promote_to_immutable(self.root, crlf_note, post_action="link")
+            bytes_after_1 = crlf_note.read_bytes()
+            rep2 = RC.promote_to_immutable(self.root, crlf_note, post_action="link")
+            bytes_after_2 = crlf_note.read_bytes()
+
+        self.assertTrue(rep1["ok"])
+        self.assertEqual(rep1["status"], "promoted")
+        self.assertTrue(rep1["validated"])
+        self.assertTrue(rep2["ok"])
+        self.assertEqual(rep2["status"], "already_promoted")
+        self.assertEqual(rep1["entry_id"], rep2["entry_id"])
+        self.assertEqual(rep1["coordinate"], rep2["coordinate"])
+        self.assertEqual(len(captured_contents), 2)
+        self.assertNotIn("\r", captured_contents[0])
+        self.assertEqual(captured_contents[0], captured_contents[1])
+        self.assertEqual(bytes_after_1, bytes_after_2)
+        self.assertIn(b"<!-- sb-promoted:", bytes_after_2)
+        self.assertNotIn(b"\n", bytes_after_2.replace(b"\r\n", b""))
+        self.assertTrue(bytes_after_2.endswith(b"Line one\r\nLine two\r\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

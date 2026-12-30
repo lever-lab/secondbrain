@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Sequence
 from unittest import mock
 
 from lever_secondbrain.capture import CaptureEntry, append_entry, validate_file
@@ -42,6 +43,13 @@ def _make_stat_with_flags(base_stat: os.stat_result, st_flags: int) -> object:
             self.st_flags = flags
 
     return _StatProxy(base_stat, st_flags)
+
+
+def _linux_clean_lsattr_runner(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    if cmd and cmd[0] == "lsattr":
+        target = str(cmd[-1])
+        return subprocess.CompletedProcess(list(cmd), 0, f"--------------e------- {target}\n", "")
+    raise AssertionError(f"unexpected command in simulated Linux runner: {cmd!r}")
 
 
 class SealCrossPlatformTests(unittest.TestCase):
@@ -1111,6 +1119,7 @@ class SealCrossPlatformTests(unittest.TestCase):
                     target_dir=export_dir,
                     dry_run=False,
                     platform_name="linux",
+                    runner=_linux_clean_lsattr_runner,
                 )
         self.assertEqual(special_mem.read_bytes(), raw_content)
         self.assertEqual(list(export_dir.glob("*.md")), [])
@@ -1126,6 +1135,7 @@ class SealCrossPlatformTests(unittest.TestCase):
                     reason="reseal check",
                     dry_run=False,
                     platform_name="linux",
+                    runner=_linux_clean_lsattr_runner,
                 )
         self.assertIn("mock OS re-seal missing", str(re_ctx.exception))
         self.assertIn("rolled back", str(re_ctx.exception))
@@ -1151,6 +1161,7 @@ class SealCrossPlatformTests(unittest.TestCase):
             dry_run=False,
             platform_name="linux",
             today=dt.date(2026, 12, 30),
+            runner=_linux_clean_lsattr_runner,
         )
         self.assertTrue(ext["ok"])
         self.assertEqual(existing_collision.read_text(encoding="utf-8"), "existing export\n")
@@ -1178,6 +1189,7 @@ class SealCrossPlatformTests(unittest.TestCase):
                 dry_run=False,
                 platform_name="linux",
                 today=dt.date(2026, 12, 30),
+                runner=_linux_clean_lsattr_runner,
             )
         self.assertIn("already transformed", str(rep_ctx.exception))
 
@@ -1303,6 +1315,7 @@ class SealCrossPlatformTests(unittest.TestCase):
                 dry_run=False,
                 platform_name="linux",
                 today=dt.date(2026, 12, 30),
+                runner=_linux_clean_lsattr_runner,
             )
         self.assertTrue(res_mix["integrity_resealed"])
         self.assertEqual(res_mix["integrity_chain_seq"], 1)
@@ -1318,6 +1331,7 @@ class SealCrossPlatformTests(unittest.TestCase):
             dry_run=False,
             platform_name="linux",
             today=dt.date(2026, 12, 30),
+            runner=_linux_clean_lsattr_runner,
         )
         self.assertTrue(res_no_eol["ok"])
         after_no_eol = mixed_mem.read_bytes()
@@ -1348,6 +1362,7 @@ class SealCrossPlatformTests(unittest.TestCase):
                     dry_run=False,
                     platform_name="linux",
                     today=dt.date(2026, 12, 30),
+                    runner=_linux_clean_lsattr_runner,
                 )
         msg = str(rb_ctx.exception)
         self.assertIn("reseal failed", msg)
@@ -1540,6 +1555,7 @@ class SealCrossPlatformTests(unittest.TestCase):
             dry_run=False,
             platform_name="linux",
             today=dt.date(2026, 12, 30),
+            runner=_linux_clean_lsattr_runner,
         )
         exp_nonl_bytes = Path(ext_nonl["export_path"]).read_bytes()
         self.assertTrue(exp_nonl_bytes.endswith(b"body without trailing newline"))
@@ -1587,6 +1603,7 @@ class SealCrossPlatformTests(unittest.TestCase):
                 dry_run=False,
                 platform_name="linux",
                 today=dt.date(2026, 12, 30),
+                runner=_linux_clean_lsattr_runner,
             )
         expected_key = hashlib.sha256(str(no_nl_mem.resolve()).encode("utf-8")).hexdigest()[:16]
         self.assertTrue(any(lp.name == f"capture-{expected_key}.lock" for lp in lock_paths_seen))

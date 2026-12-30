@@ -12,9 +12,7 @@ import importlib
 import json
 import re
 import shutil
-import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -194,8 +192,6 @@ class HealthContractMonitoringTests(unittest.TestCase):
         self.assertTrue(any("OS seal" in w and "outside grace" in w for w in rep["warnings"]))
 
     def test_gc_health_warnings_when_threshold_exceeded(self) -> None:
-        fake_gc = types.ModuleType("lever_secondbrain.runtime.gc")
-
         def fake_collect_gc_status(root: Path, vault: Path | None = None) -> dict:
             return {
                 "runtime_bytes": 12_000_000,
@@ -207,8 +203,7 @@ class HealthContractMonitoringTests(unittest.TestCase):
                 "cursor_compactable_entries": 4,
             }
 
-        fake_gc.collect_gc_status = fake_collect_gc_status  # type: ignore[attr-defined]
-        with mock.patch.dict(sys.modules, {"lever_secondbrain.runtime.gc": fake_gc}):
+        with mock.patch("lever_secondbrain.runtime.gc.collect_gc_status", side_effect=fake_collect_gc_status):
             rep = H.collect_health(self.root)
 
         self.assertEqual(rep["status"], "attention")
@@ -220,6 +215,38 @@ class HealthContractMonitoringTests(unittest.TestCase):
         self.assertTrue(any("oversized log" in w for w in rep["warnings"]))
         self.assertTrue(any("capture_cursor.json" in w for w in rep["warnings"]))
         self.assertTrue(any("idle .runtime" in w for w in rep["warnings"]))
+
+    def test_gc_real_module_health_integration(self) -> None:
+        logs_dir = self.root / ".runtime" / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        (logs_dir / "jobs.log").write_text("x" * 128, encoding="utf-8")
+        (self.root / ".runtime" / "hardening.toml").write_text(
+            "[seal]\nmode = \"off\"\n\n[gc]\nlog_max_bytes = 64\n",
+            encoding="utf-8",
+        )
+        (self.root / ".runtime" / "capture_cursor.json").write_text(
+            json.dumps({
+                "version": 1,
+                "files": {
+                    "agy|/tmp/sample.jsonl": {
+                        "mtime_ns": 1000,
+                        "size": 10,
+                        "last_run_at": "2026-12-30T10:00:00+08:00",
+                        "byte_offset": 10,
+                        "meta": {"last_user_content": "legacy raw text"},
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        rep = H.collect_health(self.root)
+        self.assertEqual(rep["status"], "attention")
+        self.assertGreater(rep["gc"]["runtime_bytes"], 0)
+        self.assertEqual(len(rep["gc"]["oversized_logs"]), 1)
+        self.assertEqual(rep["gc"]["oversized_logs"][0]["name"], "jobs.log")
+        self.assertEqual(rep["gc"]["cursor_compactable_entries"], 1)
+        self.assertTrue(any("oversized log" in w for w in rep["warnings"]))
 
     def test_stale_primary_alias_triggers_degraded(self) -> None:
         self._write_jobs({

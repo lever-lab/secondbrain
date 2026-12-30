@@ -49,6 +49,7 @@ PIPELINES: tuple[PipelineContract, ...] = (
                 "promote", "retire", "pin", "unpin", "check", "gc-plan",
             )),
             ("lever_secondbrain.media.cli", ("resolve", "list", "check")),
+            ("lever_secondbrain.runtime.gc", ("run", "status", "checklist", "rotate-logs")),
         ),
     ),
     PipelineContract(

@@ -126,7 +126,7 @@ All mutations must go through deterministic CLIs under file locks — never hand
 | --- | --- | --- |
 | **Every Release** | Preview release diff, pull safely with auto-rollback, verify health, verify `SessionStart` hook, and check zero skill/plugin drift across hosts | `scripts/deploy_pull.sh --plan` -> `scripts/deploy_pull.sh --apply --auto-rollback` -> `python3 -m lever_secondbrain.runtime.health --recent-reads 10` -> `python3 scripts/hook_session_start.py --format json` -> `diff -rq` on mounted skills |
 | **Weekly** | Check health status (including `01-memory/` integrity chain when initialized), capture source probes, live-notes mirror counts, FTS5 & upper-index freshness (`upper_fts.sqlite`), recent multi-agent MCP/CLI recall balance (`recall_audit.jsonl`), and pending cognition review queue | `python3 -m lever_secondbrain.runtime.health --recent-reads 10`, `python3 -m lever_secondbrain.state.cli live-notes status`, `python3 -m lever_secondbrain.recall.cli index --status`, inspect `vault/02-spaces/cognition/review-queue.md` and `.runtime/state/pinned-brief.md` |
-| **Monthly** | Review monthly job status (`monthly-audit`, `rollup-milestones`, `assets-audit`, `media-audit`), OS seal compliance, lifecycle GC slimming checklist (see [`HARDENING.md`](HARDENING.md)), and nightly `integrity-check` + `backup` root anchoring, verify encrypted cold backup in an isolated sandbox, and audit offsite backup availability | `python3 -m lever_secondbrain.runtime.jobs status --locks`, `python3 -m lever_secondbrain.runtime.seal status --json`, `python3 -m lever_secondbrain.safeguards.cli integrity verify --json`, `python3 -m lever_secondbrain.assets.cli check`, `python3 -m lever_secondbrain.media.cli check --scan-memory --json`, `python3 -m lever_secondbrain.backup.cli verify ...` |
+| **Monthly** | Review monthly job status (`monthly-audit`, `rollup-milestones`, `assets-audit`, `media-audit`), OS seal compliance, lifecycle GC slimming checklist (see [`HARDENING.md`](HARDENING.md)), and nightly `integrity-check` + `backup` root anchoring, verify encrypted cold backup in an isolated sandbox, and audit offsite backup availability | `python3 -m lever_secondbrain.runtime.jobs status --locks`, `python3 -m lever_secondbrain.runtime.seal status --json`, `python3 -m lever_secondbrain.runtime.gc checklist --json`, `python3 -m lever_secondbrain.safeguards.cli integrity verify --json`, `python3 -m lever_secondbrain.assets.cli check`, `python3 -m lever_secondbrain.media.cli check --scan-memory --json`, `python3 -m lever_secondbrain.backup.cli verify ...` |
 | **Cross-Host Plugin & Signpost Check** | Verify each host still carries the single-sentence signpost rule (`templates/plugins/signpost-rule.md`), zero legacy 4-state badge lines, and a working `lever_secondbrain.mcp.server` entry | Compare host configs against `templates/plugins/` and check `by_caller` / `mcp.*` entries in `lever_secondbrain.runtime.health --recent-reads 10` |
 
 ### 3.2 Living Manual Discipline (Mandatory Engineering Gate)
@@ -247,6 +247,10 @@ Everything below is already shipped in the pure-stdlib kernel and templates. Unl
   ```bash
   python3 -m lever_secondbrain.safeguards.cli integrity checkpoint --json
   python3 -m lever_secondbrain.runtime.seal seal --mode soft --dry-run --json
+  python3 -m lever_secondbrain.runtime.gc status --json
+  python3 -m lever_secondbrain.runtime.gc run --dry-run --json
+  python3 -m lever_secondbrain.runtime.gc checklist --json
+  python3 -m lever_secondbrain.runtime.gc rotate-logs --dry-run --json
   python3 -m lever_secondbrain.backup.cli run --json
   python3 -m lever_secondbrain.backup.cli verify --archive /path/to/snapshot.tar.zst.age --identity /path/to/key.txt --json
   scripts/deploy_pull.sh --plan && scripts/deploy_pull.sh --apply --auto-rollback

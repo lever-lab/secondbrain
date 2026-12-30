@@ -126,7 +126,7 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
 | --- | --- | --- |
 | **每次发版** | 预览发版 diff → 带自动回滚拉取生产 → 只读体检 → 验活 `SessionStart` 钩子 → 跨宿主插件与技能零漂移校验 | `scripts/deploy_pull.sh --plan` → `scripts/deploy_pull.sh --apply --auto-rollback` → `python3 -m lever_secondbrain.runtime.health --recent-reads 10` → `python3 scripts/hook_session_start.py --format json` → 核对挂载技能 `diff -rq` |
 | **每周** | 巡检体检状态（含已初始化时的 `01-记忆层` 防篡改指纹链）、分源采集探针、活备忘录镜像计数、FTS5 与上层索引（`upper_fts.sqlite`）新鲜度、近期多端 MCP/CLI 调用分布（`recall_audit.jsonl`）与待复核认知队列 | `python3 -m lever_secondbrain.runtime.health --recent-reads 10`、`python3 -m lever_secondbrain.state.cli live-notes status`、`python3 -m lever_secondbrain.recall.cli index --status`，审阅 `vault/02-上层空间/个人认知/待复核建议.md` 与 `.runtime/state/pinned-brief.md` |
-| **每月** | 核查月度作业台账（`monthly-audit`、`rollup-milestones`、`assets-audit`、`media-audit`）、OS 封存合规度、生命周期 GC 月度瘦身待办单（见 [`HARDENING.md`](HARDENING.md)）及夜间 `integrity-check` + `backup` 根哈希锚定、隔离沙盒加密冷备解密验真、核查异地第三备份点状态 | `python3 -m lever_secondbrain.runtime.jobs status --locks`、`python3 -m lever_secondbrain.runtime.seal status --json`、`python3 -m lever_secondbrain.safeguards.cli integrity verify --json`、`python3 -m lever_secondbrain.assets.cli check`、`python3 -m lever_secondbrain.media.cli check --scan-memory --json`、`python3 -m lever_secondbrain.backup.cli verify ...` |
+| **每月** | 核查月度作业台账（`monthly-audit`、`rollup-milestones`、`assets-audit`、`media-audit`）、OS 封存合规度、生命周期 GC 月度瘦身待办单（见 [`HARDENING.md`](HARDENING.md)）及夜间 `integrity-check` + `backup` 根哈希锚定、隔离沙盒加密冷备解密验真、核查异地第三备份点状态 | `python3 -m lever_secondbrain.runtime.jobs status --locks`、`python3 -m lever_secondbrain.runtime.seal status --json`、`python3 -m lever_secondbrain.runtime.gc checklist --json`、`python3 -m lever_secondbrain.safeguards.cli integrity verify --json`、`python3 -m lever_secondbrain.assets.cli check`、`python3 -m lever_secondbrain.media.cli check --scan-memory --json`、`python3 -m lever_secondbrain.backup.cli verify ...` |
 | **跨宿主插件与路标巡检** | 核对各端宿主仅保留 1 句稳定路标规则（无旧版 4 态角标），且 `lever_secondbrain.mcp.server` 与钩子运行正常 | 对照 `templates/plugins/` 核查配置，并通过 `lever_secondbrain.runtime.health --recent-reads 10` 检查 `by_caller` 与 `mcp.*` 分布 |
 
 ### 3.2 随开发同步维护纪律（Living Manual Rule）
@@ -247,6 +247,10 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
   ```bash
   python3 -m lever_secondbrain.safeguards.cli integrity checkpoint --json
   python3 -m lever_secondbrain.runtime.seal seal --mode soft --dry-run --json
+  python3 -m lever_secondbrain.runtime.gc status --json
+  python3 -m lever_secondbrain.runtime.gc run --dry-run --json
+  python3 -m lever_secondbrain.runtime.gc checklist --json
+  python3 -m lever_secondbrain.runtime.gc rotate-logs --dry-run --json
   python3 -m lever_secondbrain.backup.cli run --json
   python3 -m lever_secondbrain.backup.cli verify --archive /path/to/snapshot.tar.zst.age --identity /path/to/key.txt --json
   scripts/deploy_pull.sh --plan && scripts/deploy_pull.sh --apply --auto-rollback

@@ -791,6 +791,23 @@ class ViewsResilienceAndCoordsTests(unittest.TestCase):
         self.assertTrue(unverified_new.is_file())
         self.assertEqual(unverified_new.read_text(encoding="utf-8"), "# Concurrent file\n")
 
+        # 12. Fault during timeline._atomic_write after replacing tpath still rolls back tpath + 3 views
+        from lever_secondbrain.views import timeline as VT
+
+        orig_vt_atomic_write = VT._atomic_write
+
+        def replace_then_raise(target_p: Path, content_str: str) -> None:
+            orig_vt_atomic_write(target_p, content_str)
+            raise RuntimeError("interrupted inside timeline _atomic_write after replace")
+
+        with mock.patch.object(VT, "_atomic_write", side_effect=replace_then_raise):
+            with self.assertRaises(RuntimeError):
+                VB.build_views("2026-12-25", repo_root=self.root, llm=ok_llm)
+        self.assertIn("# Base Daily", dpath.read_text(encoding="utf-8"))
+        self.assertIn("# Base Index", ipath.read_text(encoding="utf-8"))
+        self.assertIn("# Base Hot", hpath.read_text(encoding="utf-8"))
+        self.assertEqual(tpath.read_text(encoding="utf-8"), "<!-- sb-timeline-1 derived -->\n# Timeline 2026\n")
+
     def test_promote_to_immutable_keep_link_archive_and_guards(self) -> None:
         kdir = self.root / "vault" / "02-spaces" / "knowledge"
 

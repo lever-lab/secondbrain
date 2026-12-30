@@ -1141,6 +1141,7 @@ def build_views(
         t_snap = _inspect_view_target(tpath, policy=policy)
         committed: list[tuple[Path, dict | None, object, tuple[int, int] | None]] = []
         timeline_written = False
+        tl_write_attempted = False
         tl_staged_id: tuple[int, int] | None = None
         try:
             for target_p, snap, content_str in pre_snaps:
@@ -1155,17 +1156,28 @@ def build_views(
             with _TIMELINE_HOOK_LOCK:
                 orig_tl_write = _timeline_mod._atomic_write
 
-                def _observed_tl_write(target_p: Path, content_str: str) -> None:
-                    nonlocal timeline_written, tl_staged_id
-                    orig_tl_write(target_p, content_str)
-                    if target_p.resolve(strict=False) == tpath.resolve(strict=False):
+                def _observed_tl_write(
+                    target_p: Path,
+                    content_str: str,
+                    *args: object,
+                    **kwargs: object,
+                ) -> None:
+                    nonlocal timeline_written, tl_write_attempted, tl_staged_id
+                    is_target = target_p.resolve(strict=False) == tpath.resolve(strict=False)
+                    if is_target:
+                        tl_write_attempted = True
+                    try:
+                        orig_tl_write(target_p, content_str, *args, **kwargs)
+                    finally:
+                        if is_target:
+                            try:
+                                st_tl = target_p.lstat()
+                                if not stat.S_ISLNK(st_tl.st_mode):
+                                    tl_staged_id = (st_tl.st_dev, st_tl.st_ino)
+                            except OSError:
+                                tl_staged_id = None
+                    if is_target:
                         timeline_written = True
-                        try:
-                            st_tl = target_p.lstat()
-                            if not stat.S_ISLNK(st_tl.st_mode):
-                                tl_staged_id = (st_tl.st_dev, st_tl.st_ino)
-                        except OSError:
-                            tl_staged_id = None
 
                 _timeline_mod._atomic_write = _observed_tl_write  # type: ignore[assignment]
                 try:
@@ -1206,7 +1218,7 @@ def build_views(
             tl_out_path = str(raw_tl_path)
             tl_written_count = raw_tl_written
         except BaseException as exc:
-            if timeline_written and not any(p == tpath for p, _, _, _ in committed):
+            if (tl_write_attempted or timeline_written) and not any(p == tpath for p, _, _, _ in committed):
                 t_pre_stat = t_snap["stat"] if t_snap is not None else None
                 try:
                     t_err_stat = _stat_tuple(tpath)

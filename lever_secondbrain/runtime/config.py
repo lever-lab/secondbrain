@@ -6,9 +6,10 @@ Keys: hub_url, read_token, ingest_token, machine_id.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path
-from typing import Mapping
+from typing import Any, Literal, Mapping
 
 from .paths import repo_root_of
 from .toml_compat import load_toml_file
@@ -20,6 +21,28 @@ ENV_NAMES = {
     "ingest_token": "SECONDBRAIN_INGEST_TOKEN",
     "machine_id": "SECONDBRAIN_MACHINE_ID",
 }
+
+SEAL_MODES: tuple[str, ...] = ("off", "soft", "hard")
+SealMode = Literal["off", "soft", "hard"]
+
+
+@dataclasses.dataclass(frozen=True)
+class SealConfig:
+    mode: SealMode = "soft"
+    grace_days: int = 7          # quota-ok: offline multi-device backfill grace window (days)
+    immutable_extra: tuple[str, ...] = ()
+    configured: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class GCConfig:
+    log_max_bytes: int = 5 * 1024 * 1024    # quota-ok: single operational log rotation threshold (5 MiB)
+    log_rotations: int = 3                  # quota-ok: rotated log generation count
+    temp_ttl_days: int = 7                  # quota-ok: disposable temp artifact TTL
+    temp_backup_ttl_days: int = 14          # quota-ok: manual pre-backup temp archive TTL
+    idle_dir_warn_mb: int = 100             # quota-ok: .runtime directory bloat alert threshold
+    archive_review_days: int = 90           # quota-ok: checklist-only review age for _archived/superseded items
+    cursor_meta_max_bytes: int = 4096       # quota-ok: per-cursor meta field byte ceiling preventing JSON bloat
 
 
 def config_path(repo_root: Path | None = None) -> Path:
@@ -51,3 +74,159 @@ def load_config(
         value = cli.get(key) or env.get(ENV_NAMES[key]) or file_cfg.get(key) or None
         resolved[key] = value.strip() if isinstance(value, str) and value.strip() else None
     return resolved
+
+
+def hardening_config_path(repo_root: Path | None = None) -> Path:
+    root = repo_root_of(repo_root)
+    return root / ".runtime" / "hardening.toml"
+
+
+def _load_toml_dict(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    data = load_toml_file(path)
+    if not isinstance(data, dict):
+        raise ValueError(f"invalid {path.name}: top-level table expected")
+    return data
+
+
+def _require_pos_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"hardening.toml: '{field}' must be a positive integer")
+    return value
+
+
+def _require_nonneg_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"hardening.toml: '{field}' must be a non-negative integer")
+    return value
+
+
+def load_seal_config(repo_root: Path | None = None) -> SealConfig:
+    path = hardening_config_path(repo_root)
+    data = _load_toml_dict(path)
+    if data is None:
+        return SealConfig(mode="off", configured=False)
+
+    section = data.get("seal", {})
+    if not isinstance(section, dict):
+        raise ValueError("hardening.toml: [seal] must be a table")
+
+    raw_mode = section.get("mode")
+    if raw_mode is None:
+        mode: SealMode = "soft"
+    elif isinstance(raw_mode, str):
+        normalized = raw_mode.strip().lower()
+        if normalized == "none":
+            normalized = "off"
+        if normalized not in SEAL_MODES:
+            raise ValueError(f"hardening.toml: invalid [seal].mode {raw_mode!r}; expected one of {SEAL_MODES}")
+        mode = normalized  # type: ignore[assignment]
+    else:
+        raise ValueError("hardening.toml: [seal].mode must be a string")
+
+    grace_days = _require_nonneg_int(section.get("grace_days", 7), "seal.grace_days")
+
+    raw_extra = section.get("immutable_extra", ())
+    if not isinstance(raw_extra, (list, tuple)):
+        raise ValueError("hardening.toml: [seal].immutable_extra must be a list of strings")
+    extra_items: list[str] = []
+    for item in raw_extra:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("hardening.toml: [seal].immutable_extra entries must be non-empty strings")
+        cleaned = item.strip()
+        if cleaned not in extra_items:
+            extra_items.append(cleaned)
+
+    return SealConfig(
+        mode=mode,
+        grace_days=grace_days,
+        immutable_extra=tuple(extra_items),
+        configured=True,
+    )
+
+
+def load_gc_config(repo_root: Path | None = None) -> GCConfig:
+    path = hardening_config_path(repo_root)
+    data = _load_toml_dict(path)
+    if data is None:
+        return GCConfig()
+
+    section = data.get("gc", {})
+    if not isinstance(section, dict):
+        raise ValueError("hardening.toml: [gc] must be a table")
+
+    defaults = GCConfig()
+    return GCConfig(
+        log_max_bytes=_require_pos_int(section.get("log_max_bytes", defaults.log_max_bytes), "gc.log_max_bytes"),
+        log_rotations=_require_pos_int(section.get("log_rotations", defaults.log_rotations), "gc.log_rotations"),
+        temp_ttl_days=_require_pos_int(section.get("temp_ttl_days", defaults.temp_ttl_days), "gc.temp_ttl_days"),
+        temp_backup_ttl_days=_require_pos_int(
+            section.get("temp_backup_ttl_days", defaults.temp_backup_ttl_days),
+            "gc.temp_backup_ttl_days",
+        ),
+        idle_dir_warn_mb=_require_pos_int(section.get("idle_dir_warn_mb", defaults.idle_dir_warn_mb), "gc.idle_dir_warn_mb"),
+        archive_review_days=_require_pos_int(
+            section.get("archive_review_days", defaults.archive_review_days),
+            "gc.archive_review_days",
+        ),
+        cursor_meta_max_bytes=_require_pos_int(
+            section.get("cursor_meta_max_bytes", defaults.cursor_meta_max_bytes),
+            "gc.cursor_meta_max_bytes",
+        ),
+    )
+
+
+def _plane_toml_sources(repo_root: Path | None = None) -> list[tuple[str, dict[str, Any]]]:
+    root = repo_root_of(repo_root)
+    sources: list[tuple[str, dict[str, Any]]] = []
+    for label, path in (
+        ("paths.local.toml", root / ".runtime" / "paths.local.toml"),
+        ("hardening.toml", hardening_config_path(root)),
+    ):
+        data = _load_toml_dict(path)
+        if data is None:
+            continue
+        section = data.get("planes")
+        if section is None:
+            continue
+        if not isinstance(section, dict):
+            raise ValueError(f"{label}: [planes] must be a table")
+        sources.append((label, section))
+    return sources
+
+
+def load_plane_overrides(repo_root: Path | None = None) -> dict[str, tuple[str, ...]]:
+    merged: dict[str, tuple[str, ...]] = {
+        "immutable": (),
+        "curated": (),
+        "ephemeral": (),
+    }
+    for label, section in _plane_toml_sources(repo_root):
+        for plane in ("immutable", "curated", "ephemeral"):
+            if plane not in section:
+                continue
+            raw_list = section[plane]
+            if not isinstance(raw_list, list):
+                raise ValueError(f"{label}: [planes].{plane} must be a list of paths")
+            items: list[str] = []
+            for entry in raw_list:
+                if not isinstance(entry, str) or not entry.strip():
+                    raise ValueError(f"{label}: [planes].{plane} entries must be non-empty strings")
+                cleaned = entry.strip()
+                if cleaned not in items:
+                    items.append(cleaned)
+            merged[plane] = tuple(items)
+    return merged
+
+
+def load_plane_allow_core_downgrade(repo_root: Path | None = None) -> bool:
+    allow = False
+    for label, section in _plane_toml_sources(repo_root):
+        if "allow_core_downgrade" not in section:
+            continue
+        raw = section["allow_core_downgrade"]
+        if not isinstance(raw, bool):
+            raise ValueError(f"{label}: [planes].allow_core_downgrade must be a boolean")
+        allow = raw
+    return allow

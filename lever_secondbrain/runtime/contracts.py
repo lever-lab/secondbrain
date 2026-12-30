@@ -10,6 +10,12 @@ from dataclasses import dataclass
 
 CORE_MEMORY_STREAMS: tuple[str, ...] = ("dialogue", "note", "writing", "reference")
 CAPTURE_SOURCE_KINDS: tuple[str, ...] = ("stream", "snapshot_diff", "batch_import", "summary_pointer")
+TRACE_MODES: tuple[str, ...] = ("session", "range", "date", "daily", "get", "timeline")
+PLANE_NAMES: tuple[str, ...] = ("immutable", "curated", "ephemeral")
+SEAL_MODES: tuple[str, ...] = ("off", "soft", "hard")
+CROSS_PLANE_OPERATIONS: tuple[str, ...] = ("promote", "suppress", "extract-out", "redact")
+# quota-ok: physical MCP/HTTP tool-response payload safety cap preventing context overflow
+SB_TRACE_DATE_DEFAULT_LIMIT = 50
 
 
 @dataclass(frozen=True)
@@ -74,6 +80,9 @@ PIPELINES: tuple[PipelineContract, ...] = (
         ("init", "record", "close", "checklist-add", "checklist-remove",
          "audit", "daily-review", "monthly-audit", "promote-scan", "integrity", "status"),
         (), ("deterministic", "api"),
+        extra_clis=(
+            ("lever_secondbrain.runtime.planes", ("status", "classify", "suppress")),
+        ),
     ),
     PipelineContract(
         "backup", "lever_secondbrain.backup.cli",

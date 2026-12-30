@@ -1727,6 +1727,75 @@ class SealCrossPlatformTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout.strip(), "ok")
 
+    @unittest.skipIf(os.name != "posix", "POSIX uid/mode preservation test")
+    def test_persist_seal_config_skips_noop_and_preserves_owner_and_readability(self) -> None:
+        hpath = self.root / ".runtime" / "hardening.toml"
+        hpath.parent.mkdir(parents=True, exist_ok=True)
+        commented = '# keep this user comment\n[seal]\nmode = "hard"\ngrace_days = 7\n'
+        hpath.write_text(commented, encoding="utf-8")
+        os.chmod(hpath, 0o600)
+
+        # 1. No-op update must skip rewriting and preserve comments verbatim
+        with mock.patch.object(S, "_atomic_write_text", side_effect=AssertionError("should not rewrite")):
+            out = S._persist_seal_config(self.root, mode="hard", grace_days=7)
+        self.assertEqual(out, hpath)
+        self.assertEqual(hpath.read_text(encoding="utf-8"), commented)
+
+        # 2. Root writing an updated config owned by non-root user preserves (uid, gid) and mode
+        real_st = os.lstat(hpath)
+        fake_user_st = os.stat_result(
+            (stat.S_IFREG | 0o600, real_st.st_ino, real_st.st_dev, real_st.st_nlink, 501, 20, real_st.st_size, real_st.st_atime, real_st.st_mtime, real_st.st_ctime)
+        )
+        fchown_calls: list[tuple[int, int]] = []
+        fchmod_calls: list[int] = []
+        with (
+            mock.patch.object(os, "geteuid", return_value=0),
+            mock.patch.object(os, "lstat", return_value=fake_user_st),
+            mock.patch.object(os, "fchown", side_effect=lambda _fd, u, g: fchown_calls.append((u, g))),
+            mock.patch.object(os, "fchmod", side_effect=lambda _fd, m: fchmod_calls.append(m)),
+        ):
+            S._persist_seal_config(self.root, mode="soft", grace_days=5)
+        self.assertEqual(fchown_calls, [(501, 20)])
+        self.assertEqual(fchmod_calls, [0o600])
+
+        # 3. Root repairing an existing unreadable root:0600 file upgrades mode to 0644 on no-op or rewrite
+        fake_root_0600 = os.stat_result(
+            (stat.S_IFREG | 0o600, real_st.st_ino, real_st.st_dev, real_st.st_nlink, 0, 0, real_st.st_size, real_st.st_atime, real_st.st_mtime, real_st.st_ctime)
+        )
+        chmod_calls: list[int] = []
+        with (
+            mock.patch.object(os, "geteuid", return_value=0),
+            mock.patch.object(os, "lstat", return_value=fake_root_0600),
+            mock.patch.object(os, "chmod", side_effect=lambda _p, m: chmod_calls.append(m)),
+        ):
+            S._persist_seal_config(self.root, mode="soft", grace_days=5)
+        self.assertEqual(chmod_calls, [0o644])
+
+        # 4. Root creating hardening.toml from scratch inherits .runtime/ parent (uid, gid)
+        hpath.unlink()
+        parent_st = os.stat(hpath.parent)
+        fake_parent_st = os.stat_result(
+            (parent_st.st_mode, parent_st.st_ino, parent_st.st_dev, parent_st.st_nlink, 501, 20, parent_st.st_size, parent_st.st_atime, parent_st.st_mtime, parent_st.st_ctime)
+        )
+        fchown_new: list[tuple[int, int]] = []
+        fchmod_new: list[int] = []
+        orig_stat = os.stat
+
+        def _fake_stat(p: object, *args: object, **kwargs: object) -> os.stat_result:
+            if Path(str(p)) == hpath.parent:
+                return fake_parent_st
+            return orig_stat(p, *args, **kwargs)  # type: ignore[arg-type]
+
+        with (
+            mock.patch.object(os, "geteuid", return_value=0),
+            mock.patch.object(os, "stat", side_effect=_fake_stat),
+            mock.patch.object(os, "fchown", side_effect=lambda _fd, u, g: fchown_new.append((u, g))),
+            mock.patch.object(os, "fchmod", side_effect=lambda _fd, m: fchmod_new.append(m)),
+        ):
+            S._persist_seal_config(self.root, mode="hard", grace_days=7)
+        self.assertEqual(fchown_new, [(501, 20)])
+        self.assertEqual(fchmod_new, [0o600])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@ All notable public releases of **SecondBrain** (`lever-lab/secondbrain`) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-31
 
 ### Added
 
@@ -27,6 +27,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **Views Builder Resilience & Curated Overwrite Guard (`lever_secondbrain/views/builder.py`, `lever_secondbrain/knowledge/consolidate.py`)**:
   - Added transient HTTP retry (`429`/`5xx`/network errors), redact-before-slice HTTP error diagnostics, pre-write coordinate verification against `memory_dir` (stripping hallucinated placeholders), and `PlanePolicy` write protection blocking `immutable` writes and un-marked `curated` overwrites.
+- **Root-Executed Hard Sealing Config Permissions (`lever_secondbrain/runtime/seal.py`)**:
+  - Preserved existing `.runtime/hardening.toml` POSIX `(uid, gid, mode)` (or inherited `.runtime/` ownership / `0o644` readability when created or repaired by root) and skipped no-op rewrites so elevated `seal --mode hard --apply` runs never lock out non-root vault readers (`health`, `capture`, `recall`, `mcp`).
 
 ## [0.1.2] - 2026-12-30
 

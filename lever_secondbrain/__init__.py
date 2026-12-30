@@ -1,3 +1,3 @@
 """SecondBrain: local-first, plain-Markdown personal memory & digital asset kernel."""
 
-__version__ = "0.1.2"
+__version__ = "0.2.0"

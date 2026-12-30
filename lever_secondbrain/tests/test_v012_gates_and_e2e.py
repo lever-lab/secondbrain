@@ -905,7 +905,7 @@ class GroupEDocsLinksAndVersionParityTests(unittest.TestCase):
 
         # Cross-file version parity
         expected_ver = lever_secondbrain.__version__
-        self.assertEqual(expected_ver, "0.1.2")
+        self.assertRegex(expected_ver, r"^\d+\.\d+\.\d+$")
         pyproj = load_toml_file(REPO / "pyproject.toml")
         self.assertEqual(pyproj["project"]["version"], expected_ver)
         server_json = json.loads((REPO / "server.json").read_text(encoding="utf-8"))

@@ -80,17 +80,17 @@ class DocsSiteBuilderTests(unittest.TestCase):
             self.assertLessEqual(len(SITE_DESCRIPTION), 158)
             self.assertIn("lever-secondbrain", SITE_DESCRIPTION)
 
-            # Standard .well-known AI Catalog v0.9 & MCP Server Card files are staged cleanly.
+            # Standard AI Catalog v0.9 & MCP Server Card files are staged at docs_src root.
             self.assertIn("ai-catalog.json", summary["well_known"])
             self.assertIn("mcp-server-card.json", summary["well_known"])
-            catalog = json.loads((out_dir / "well_known" / "ai-catalog.json").read_text(encoding="utf-8"))
+            catalog = json.loads((docs_src / "ai-catalog.json").read_text(encoding="utf-8"))
             self.assertEqual(catalog["specVersion"], "0.9")
             self.assertEqual(catalog["entries"][0]["type"], "application/mcp-server-card+json")
             self.assertEqual(
                 catalog["entries"][0]["url"],
-                "https://lever-lab.github.io/secondbrain/.well-known/mcp-server-card.json",
+                "https://lever-lab.github.io/secondbrain/mcp-server-card.json",
             )
-            card = json.loads((out_dir / "well_known" / "mcp-server-card.json").read_text(encoding="utf-8"))
+            card = json.loads((docs_src / "mcp-server-card.json").read_text(encoding="utf-8"))
             self.assertEqual(card["name"], "io.github.lever-lab/secondbrain")
             self.assertEqual(card["version"], __version__)
             self.assertEqual(len(card["tools"]), 5)

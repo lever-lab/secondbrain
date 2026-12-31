@@ -505,9 +505,9 @@ extra:
 
 
 def _build_well_known_payloads(clean_site_url: str, repo_url: str) -> dict[str, dict[str, object]]:
-    """Build standard .well-known AI Catalog v0.9 and MCP Server Card JSON documents."""
+    """Build standard AI Catalog v0.9 and MCP Server Card JSON documents."""
     clean_repo_url = repo_url.rstrip("/")
-    card_url = f"{clean_site_url}.well-known/mcp-server-card.json"
+    card_url = f"{clean_site_url}mcp-server-card.json"
     server_card: dict[str, object] = {
         "name": "io.github.lever-lab/secondbrain",
         "displayName": "SecondBrain",
@@ -624,13 +624,11 @@ def build_docs_site(
         encoding="utf-8",
     )
 
-    # Write standard .well-known AI Catalog & MCP Server Card payloads to out_dir/well_known/
-    # (pages.yml copies this directory to site/.well-known/ after mkdocs build so dotdir filters never drop it).
-    well_known_dir = out_dir / "well_known"
-    well_known_dir.mkdir(parents=True, exist_ok=True)
+    # Write standard AI Catalog v0.9 & MCP Server Card payloads to docs_src/ root
+    # (served at <site_url>ai-catalog.json so GitHub Pages upload-pages-artifact never strips dotdirs).
     well_known_files: list[str] = []
     for fname, payload in _build_well_known_payloads(clean_site_url, repo_url).items():
-        (well_known_dir / fname).write_text(
+        (docs_src / fname).write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )

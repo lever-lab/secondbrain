@@ -55,6 +55,9 @@ secondbrain capture discover --write-config
 secondbrain capture tick --with-index --json
 # Or on a clean machine with zero logs, try the isolated sandbox (zero writes to vault/):
 # secondbrain init --demo --json
+# After any manual write (`secondbrain note`, `secondbrain capture append`, or editing `01-memory/`),
+# refresh the 01-memory FTS5 index with `secondbrain state index`:
+secondbrain state index
 secondbrain recall index --json
 secondbrain safeguards integrity init --json
 secondbrain health --recent-reads 10
@@ -144,6 +147,15 @@ secondbrain init --install-mcp HOST_NAME --apply
 secondbrain init --install-scheduler --dry-run
 secondbrain init --install-scheduler --apply
 ```
+
+</details>
+
+<details>
+<summary><strong>Upgrading to <code>v0.2.x</code> (from <code>v0.1.x</code>)? Zero Migration &amp; Opt-In Hardening</strong></summary>
+
+- **Zero vault migration required:** `v0.2.x` is 100% backward-compatible with existing `v0.1.x` vaults (`00-principles/`, `01-memory/`, `02-spaces/`, and `.runtime/`). Update your package (`pipx upgrade lever-secondbrain` / `pip install -U lever-secondbrain`) or pull `main` and keep running.
+- **`seal` and `gc` remain disabled / opt-in by default:** When `.runtime/hardening.toml` is absent, OS sealing stays `mode = "off"` (`configured = false`), `secondbrain seal seal` requires an explicit `--mode soft|hard|off` (never silently enabling read-only flags), and `secondbrain gc run` defaults to `--dry-run`.
+- **Elevated permissions warning for `hard` sealing:** Consumer `soft` sealing runs unprivileged; enabling Pro **`hard` OS sealing** (`SF_IMMUTABLE`/`SF_APPEND`, `chattr +i/+a`, Windows `icacls` `Administrators`) and installing elevated root/Administrator daemons (`templates/hardening/`) are privileged system operations — review [`HARDENING.md`](https://lever-lab.github.io/secondbrain/docs/HARDENING/) and test with `--dry-run` first.
 
 </details>
 

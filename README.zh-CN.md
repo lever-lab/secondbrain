@@ -54,6 +54,9 @@ secondbrain capture discover --write-config
 secondbrain capture tick --with-index --json
 # 若新机器暂无历史日志，可先跑隔离沙盒体验（绝不写 vault/）：
 # secondbrain init --demo --json
+# 若通过 `secondbrain note`、`secondbrain capture append` 等方式手工写入记忆，
+# 请运行 `secondbrain state index` 刷新 01-记忆层 FTS5 索引：
+secondbrain state index
 secondbrain recall index --json
 secondbrain safeguards integrity init --json
 secondbrain health --recent-reads 10
@@ -141,6 +144,15 @@ secondbrain init --install-mcp HOST_NAME --apply
 secondbrain init --install-scheduler --dry-run
 secondbrain init --install-scheduler --apply
 ```
+
+</details>
+
+<details>
+<summary><strong>升级到 <code>v0.2.x</code>（从 <code>v0.1.x</code>）？零迁移且加固默认关闭</strong></summary>
+
+- **无需任何 Vault 迁移**：`v0.2.x` 与既有 `v0.1.x` 目录结构（`00-原则层/`、`01-记忆层/`、`02-上层空间/`、`.runtime/`）100% 兼容，直接升级安装包（`pipx upgrade lever-secondbrain` / `pip install -U lever-secondbrain`）或拉取 `main` 即可平滑使用。
+- **`seal` 与 `gc` 默认保持关闭 / 按需开启**：未创建 `.runtime/hardening.toml` 时，OS 封存默认保持 `mode = "off"`（`configured = false`），`secondbrain seal seal` 强制要求显式传入 `--mode soft|hard|off`（绝不意外开启文件只读标志），`secondbrain gc run` 默认仅 `--dry-run` 预览。
+- **`hard` 封存与 root 守护进程属高权限操作**：消费级 `soft` 封存免 root 即可使用；启用专业级 **`hard` OS 封存**（macOS `SF_IMMUTABLE`/`SF_APPEND`、Linux `chattr +i/+a`、Windows `icacls` `Administrators`）及安装 root/管理员守护进程（`templates/hardening/`）属于系统级高权限操作，请先通读 [`docs/zh-CN/HARDENING.md`](docs/zh-CN/HARDENING.md) 并用 `--dry-run` 核对后再启用。
 
 </details>
 

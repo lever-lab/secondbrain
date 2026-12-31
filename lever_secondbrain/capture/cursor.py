@@ -53,9 +53,16 @@ def _resolve_meta_max_bytes(repo_root: Path | None = None) -> int:
         return DEFAULT_META_MAX_BYTES
     from lever_secondbrain.runtime.config import hardening_config_path, load_gc_config
 
-    if not hardening_config_path(repo_root).is_file():
+    hpath = hardening_config_path(repo_root)
+    try:
+        return _validate_max_field_bytes(load_gc_config(repo_root).cursor_meta_max_bytes)
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        print(
+            f"WARNING: cannot read hardening config {hpath} ({exc}); "
+            f"falling back to default cursor_meta_max_bytes={DEFAULT_META_MAX_BYTES}",
+            file=sys.stderr,
+        )
         return DEFAULT_META_MAX_BYTES
-    return _validate_max_field_bytes(load_gc_config(repo_root).cursor_meta_max_bytes)
 
 
 def _is_valid_sha256(value: Any) -> bool:

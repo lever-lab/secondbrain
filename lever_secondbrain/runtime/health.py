@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -86,7 +87,12 @@ def _memory_and_capture(root: Path, vault: Path | None) -> dict[str, Any]:
         newest = max(md_files, key=lambda p: p.stat().st_mtime)
         latest_mtime = dt.datetime.fromtimestamp(newest.stat().st_mtime).astimezone().isoformat(timespec="seconds")
 
-    cursor = load_cursor(root)
+    cursor_error: str | None = None
+    try:
+        cursor = load_cursor(root)
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        cursor = {}
+        cursor_error = str(exc)
     cfiles = cursor.get("files", {}) if isinstance(cursor, dict) else {}
     last_capture_at = max((str(v.get("last_run_at") or "") for v in cfiles.values()), default=None) or None
 
@@ -106,7 +112,7 @@ def _memory_and_capture(root: Path, vault: Path | None) -> dict[str, Any]:
             pass
 
     probe = load_capture_sources_status(root)
-    return {
+    result: dict[str, Any] = {
         "memory_dir": str(mdir),
         "memory_files": len(md_files),
         "latest_memory_mtime": latest_mtime,
@@ -118,6 +124,9 @@ def _memory_and_capture(root: Path, vault: Path | None) -> dict[str, Any]:
         "sources_status": probe.get("sources") or {},
         "source_alerts": probe.get("alerts") or [],
     }
+    if cursor_error is not None:
+        result["cursor_error"] = cursor_error
+    return result
 
 
 def _parse_iso_ts(raw: object) -> dt.datetime | None:
@@ -384,6 +393,8 @@ def collect_health(
     warnings: list[str] = []
     backup_failed = False
     capture_probe_error = False
+    if capture_info.get("cursor_error"):
+        warnings.append(f"capture cursor read error: {capture_info['cursor_error']}")
     for alert in capture_info.get("source_alerts") or []:
         if not isinstance(alert, dict):
             continue
@@ -466,17 +477,29 @@ def collect_health(
             warnings.append(f"01-memory integrity error: {integrity_info['error']}")
     if planes_err:
         warnings.append(planes_err)
-    if seal_info.get("configured") and seal_info.get("configured_mode") != "off":
-        if seal_err:
-            warnings.append(seal_err)
-        else:
-            if seal_info["unsupported_fs"]:
-                reason = seal_info["unsupported_reason"] or "filesystem does not support OS sealing"
-                warnings.append(f"OS seal unsupported on filesystem: {reason}")
-            if int(seal_info.get("unsealed_outside_grace") or 0) > 0:
-                warnings.append(
-                    f"OS seal: {seal_info['unsealed_outside_grace']} immutable file(s) unsealed outside grace window"
-                )
+    hardening_exists = False
+    try:
+        from lever_secondbrain.runtime import config as runtime_config
+
+        os.lstat(runtime_config.hardening_config_path(root))
+        hardening_exists = True
+    except FileNotFoundError:
+        hardening_exists = False
+    except OSError:
+        hardening_exists = True
+    if seal_err and (
+        hardening_exists
+        or (seal_info.get("configured") and seal_info.get("configured_mode") != "off")
+    ):
+        warnings.append(seal_err)
+    elif seal_info.get("configured") and seal_info.get("configured_mode") != "off":
+        if seal_info["unsupported_fs"]:
+            reason = seal_info["unsupported_reason"] or "filesystem does not support OS sealing"
+            warnings.append(f"OS seal unsupported on filesystem: {reason}")
+        if int(seal_info.get("unsealed_outside_grace") or 0) > 0:
+            warnings.append(
+                f"OS seal: {seal_info['unsealed_outside_grace']} immutable file(s) unsealed outside grace window"
+            )
     if gc_err:
         warnings.append(gc_err)
     else:

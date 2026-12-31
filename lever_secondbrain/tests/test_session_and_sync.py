@@ -226,7 +226,7 @@ class RemoteReadTests(SessionContinuityTests.__bases__[0]):
         self.assertEqual(ctx.exception.code, 405)
 
     def test_remote_cli_matches_local(self) -> None:
-        remote = ["--remote", self.base_url, "--token", TOKEN]
+        remote = ["--root", str(self.root), "--remote", self.base_url, "--token", TOKEN]
         for cmd in (["session", "sess-A"], ["date", "2026-12-25"], ["search", "remote"],
                     ["sessions"], ["get", "dialogue/2026-12-25__agent-a.md#a2"]):
             local = self.cli_json("--root", str(self.root), *cmd)
@@ -234,11 +234,27 @@ class RemoteReadTests(SessionContinuityTests.__bases__[0]):
             self.assertEqual(local, over_net, cmd)
         session = self.cli_json(*remote, "session", "sess-A")
         self.assertEqual([h["entry_id"] for h in session], ["a1", "a2"])
+        audit_file = self.root / ".runtime" / "logs" / "recall_audit.jsonl"
+        self.assertTrue(audit_file.is_file())
+        self.assertIn('"mode":"remote"', audit_file.read_text(encoding="utf-8"))
 
     def test_remote_cli_wrong_token(self) -> None:
-        proc = run_cli(["lever_secondbrain.query.cli", "--remote", self.base_url, "--token", "wrong", "session", "sess-A"])
+        proc = run_cli([
+            "lever_secondbrain.query.cli",
+            "--root",
+            str(self.root),
+            "--remote",
+            self.base_url,
+            "--token",
+            "wrong",
+            "session",
+            "sess-A",
+        ])
         self.assertEqual(proc.returncode, 1)
         self.assertIn("REMOTE_ERROR 401", proc.stderr)
+        audit_file = self.root / ".runtime" / "logs" / "recall_audit.jsonl"
+        self.assertTrue(audit_file.is_file())
+        self.assertIn('"fallback":"http_401"', audit_file.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

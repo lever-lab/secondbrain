@@ -495,33 +495,57 @@ class SealCrossPlatformTests(unittest.TestCase):
         self.assertTrue(lin_rep["ok"])
         self.assertTrue(lin_rep["unsupported_fs"])
 
-    def test_cli_seal_apply_defaults_to_soft_and_persists_hardening_toml(self) -> None:
+    def test_cli_seal_requires_explicit_mode_when_unconfigured_and_preserves_sections(self) -> None:
         # Before applying, hardening.toml does not exist -> configured=False, mode="off"
         before_cfg = CFG.load_seal_config(self.root)
         self.assertFalse(before_cfg.configured)
         self.assertEqual(before_cfg.mode, "off")
 
-        # Pre-populate [gc] to confirm atomic update preserves existing sections
         hpath = CFG.hardening_config_path(self.root)
-        hpath.write_text("[gc]\nlog_rotations = 5\n", encoding="utf-8")
-        # Remove [seal] scenario via clean file, test dry-run first
-        hpath.unlink()
+        if hpath.exists():
+            hpath.unlink()
 
+        # Unconfigured seal without --mode refuses on both --dry-run and --apply (never silently defaults to soft)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc_dry = S.main(["--root", str(self.root), "seal", "--json"])
-        self.assertEqual(rc_dry, 0)
+        self.assertEqual(rc_dry, 2)
         dry_rep = json.loads(buf.getvalue())
-        self.assertTrue(dry_rep["dry_run"])
-        self.assertEqual(dry_rep["mode"], "soft")
+        self.assertFalse(dry_rep["ok"])
+        self.assertIn("--mode soft|hard|off", dry_rep["error"])
         self.assertFalse(hpath.exists())
 
-        # Create [gc] + [planes] and apply without --mode -> defaults to soft & preserves sections
+        before_mode = stat.S_IMODE(self.principle.stat().st_mode)
+        before_flags = getattr(self.principle.stat(), "st_flags", 0)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_apply_unconf = S.main(["--root", str(self.root), "seal", "--apply", "--json"])
+        self.assertEqual(rc_apply_unconf, 2)
+        apply_unconf = json.loads(buf.getvalue())
+        self.assertFalse(apply_unconf["ok"])
+        self.assertIn("--mode soft|hard|off", apply_unconf["error"])
+        self.assertFalse(hpath.exists())
+        # Target immutable file must keep exact permissions and OS flags unchanged
+        self.assertEqual(stat.S_IMODE(self.principle.stat().st_mode), before_mode)
+        self.assertEqual(getattr(self.principle.stat(), "st_flags", 0), before_flags)
+        self.assertTrue(os.access(self.principle, os.W_OK))
+
+        # Explicit --mode soft --dry-run previews without creating hardening.toml
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_explicit_dry = S.main(["--root", str(self.root), "seal", "--mode", "soft", "--json"])
+        self.assertEqual(rc_explicit_dry, 0)
+        explicit_dry_rep = json.loads(buf.getvalue())
+        self.assertTrue(explicit_dry_rep["dry_run"])
+        self.assertEqual(explicit_dry_rep["mode"], "soft")
+        self.assertFalse(hpath.exists())
+
+        # Create [gc] + [planes] and apply with explicit --mode soft -> persists [seal] & preserves sections
         (self.root / "vault" / "02-spaces" / "knowledge" / "scratch").mkdir(parents=True, exist_ok=True)
         hpath.write_text('[gc]\nlog_rotations = 5\n\n[planes]\nephemeral = ["vault/02-spaces/knowledge/scratch"]\n', encoding="utf-8")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc_apply = S.main(["--root", str(self.root), "seal", "--apply", "--json"])
+            rc_apply = S.main(["--root", str(self.root), "seal", "--mode", "soft", "--apply", "--json"])
         self.assertEqual(rc_apply, 0)
         apply_rep = json.loads(buf.getvalue())
         self.assertFalse(apply_rep["dry_run"])
@@ -535,6 +559,13 @@ class SealCrossPlatformTests(unittest.TestCase):
         gc_after = CFG.load_gc_config(self.root)
         self.assertEqual(gc_after.log_rotations, 5)
         self.assertEqual(P.classify_path("vault/02-spaces/knowledge/scratch/note.md", repo_root=self.root), "ephemeral")
+
+        # Once configured in hardening.toml, omitting --mode uses the configured mode
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_configured_dry = S.main(["--root", str(self.root), "seal", "--json"])
+        self.assertEqual(rc_configured_dry, 0)
+        self.assertEqual(json.loads(buf.getvalue())["mode"], "soft")
 
     def test_writer_multi_batch_historical_backfill_and_suppressed_coordinates(self) -> None:
         # Configure soft seal

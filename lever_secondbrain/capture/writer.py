@@ -42,11 +42,40 @@ DEFAULT_STREAM_ROLES: dict[str, EntryRole] = {
 CORE_KINDS = frozenset({"dialogue", "note"})
 
 
-def _read_toml(path: Path) -> dict:
+def _read_toml(path: Path, *, required: bool = False) -> dict:
+    try:
+        os.lstat(path)
+    except FileNotFoundError as exc:
+        if required:
+            raise FileNotFoundError(
+                errno.ENOENT,
+                f"required path config file not found: {path}",
+            ) from exc
+        return {}
+    except PermissionError as exc:
+        raise PermissionError(
+            exc.errno or errno.EACCES,
+            f"cannot access path config file {path}: {exc.strerror or exc}",
+        ) from exc
+    except OSError as exc:
+        raise OSError(
+            exc.errno,
+            f"cannot access path config file {path}: {exc.strerror or exc}",
+        ) from exc
     try:
         return load_toml_file(path)
-    except OSError:
-        return {}
+    except PermissionError as exc:
+        raise PermissionError(
+            exc.errno or errno.EACCES,
+            f"cannot read path config file {path}: {exc.strerror or exc}",
+        ) from exc
+    except OSError as exc:
+        raise OSError(
+            exc.errno,
+            f"cannot read path config file {path}: {exc.strerror or exc}",
+        ) from exc
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f"cannot parse path config file {path}: {exc}") from exc
 
 
 def load_paths_config(repo_root: Path | None = None) -> dict:
@@ -55,12 +84,24 @@ def load_paths_config(repo_root: Path | None = None) -> dict:
 
     root = repo_root_of(repo_root)
     paths_toml = root / "lever_secondbrain" / "paths.toml"
-    if not paths_toml.is_file():
+    try:
+        os.lstat(paths_toml)
+    except FileNotFoundError:
         pkg_paths = Path(__file__).resolve().parents[1] / "paths.toml"
         if pkg_paths.is_file():
             paths_toml = pkg_paths
-    cfg = _read_toml(paths_toml)
-    local = _read_toml(root / ".runtime" / "paths.local.toml")
+    except PermissionError as exc:
+        raise PermissionError(
+            exc.errno or errno.EACCES,
+            f"cannot access path config file {paths_toml}: {exc.strerror or exc}",
+        ) from exc
+    except OSError as exc:
+        raise OSError(
+            exc.errno,
+            f"cannot access path config file {paths_toml}: {exc.strerror or exc}",
+        ) from exc
+    cfg = _read_toml(paths_toml, required=True)
+    local = _read_toml(root / ".runtime" / "paths.local.toml", required=False)
     for section, values in local.items():
         if isinstance(values, dict):
             merged = dict(cfg.get(section, {})) if isinstance(cfg.get(section), dict) else {}
@@ -149,14 +190,29 @@ def default_repo_root() -> Path:
 def load_paths(repo_root: Path | None = None) -> dict[str, Path]:
     root = (repo_root or default_repo_root()).resolve()
     cfg = load_paths_config(root)
+    text_cfg = cfg.get("text")
+    runtime_cfg = cfg.get("runtime")
+    if not isinstance(text_cfg, dict) or not isinstance(runtime_cfg, dict):
+        raise ValueError(
+            f"invalid path config for {root}: missing required [text] or [runtime] section"
+        )
+    missing = [
+        f"text.{k}" for k in ("vault", "memory") if not text_cfg.get(k)
+    ] + [
+        f"runtime.{k}" for k in ("root", "cursors", "logs", "cache") if not runtime_cfg.get(k)
+    ]
+    if missing:
+        raise ValueError(
+            f"invalid path config for {root}: missing required key(s): {', '.join(missing)}"
+        )
     return {
         "root": root,
-        "vault": root / cfg["text"]["vault"],
-        "memory": root / cfg["text"]["memory"],
-        "runtime": root / cfg["runtime"]["root"],
-        "cursors": root / cfg["runtime"]["cursors"],
-        "logs": root / cfg["runtime"]["logs"],
-        "cache": root / cfg["runtime"]["cache"],
+        "vault": root / text_cfg["vault"],
+        "memory": root / text_cfg["memory"],
+        "runtime": root / runtime_cfg["root"],
+        "cursors": root / runtime_cfg["cursors"],
+        "logs": root / runtime_cfg["logs"],
+        "cache": root / runtime_cfg["cache"],
     }
 
 

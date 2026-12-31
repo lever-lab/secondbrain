@@ -11,6 +11,8 @@ English | [简体中文](README.zh-CN.md)
 [![Python 3.9+ Stdlib Only](https://img.shields.io/badge/Python-3.9%2B%20stdlib%20%28CI%203.9%2F3.12%29-3776AB.svg)](https://github.com/lever-lab/secondbrain/blob/main/pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-0%20third--party-2ea44f.svg)](https://github.com/lever-lab/secondbrain/blob/main/scripts/release_audit.py)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](https://github.com/lever-lab/secondbrain/blob/main/.github/workflows/ci.yml)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-lever-lab-secondbrain-d5fc1046/badge.svg)](https://www.tensorblock.co/mcp/servers/github-lever-lab-secondbrain-d5fc1046)
+
 
 > **Offload memory, free up thinking.**
 >

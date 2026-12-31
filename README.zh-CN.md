@@ -10,6 +10,8 @@
 [![Python 3.9+ 纯标准库](https://img.shields.io/badge/Python-3.9%2B%20纯标准库%20%28CI%203.9%2F3.12%29-3776AB.svg)](pyproject.toml)
 [![零第三方依赖](https://img.shields.io/badge/依赖-0%20第三方包-2ea44f.svg)](scripts/release_audit.py)
 [![跨平台](https://img.shields.io/badge/平台-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](.github/workflows/ci.yml)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-lever-lab-secondbrain-d5fc1046/badge.svg)](https://www.tensorblock.co/mcp/servers/github-lever-lab-secondbrain-d5fc1046)
+
 
 > **卸载记忆，解放思考。**
 >

@@ -18,7 +18,7 @@
 
 ## One-Sentence AI Onboarding & Deterministic CLI
 
-- Docs Site: `https://lever-lab.github.io/secondbrain/` (AI Catalog: `https://lever-lab.github.io/secondbrain/.well-known/ai-catalog.json`)
+- Docs Site: `https://lever-lab.github.io/secondbrain/` (AI Catalog: `https://lever-lab.github.io/secondbrain/ai-catalog.json`)
 - Repo: `https://github.com/lever-lab/secondbrain.git` (no-git zip: `https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip`)
 - PyPI / unified CLI (`pip install lever-secondbrain` or `pipx install lever-secondbrain`): `secondbrain <subcommand>` (`secondbrain init --json`, `secondbrain health --recent-reads 10`, `secondbrain capture tick --with-index --json`, `secondbrain recall index --json`) plus 5 direct shortcuts (`secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, `secondbrain-recall`)
 - Bootstrap skeleton & diagnostics: `secondbrain init --json` (or `python3 -m lever_secondbrain.runtime.init --json`)

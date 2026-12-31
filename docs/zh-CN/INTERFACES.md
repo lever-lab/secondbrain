@@ -14,7 +14,7 @@
 | `capture` | `lever_secondbrain.capture.cli` | `list`、`run`、`tick`、`discover`、`append`、`ingest-jsonl`、`check-adapter` | `lever_secondbrain.capture.sync`（`emit`、`ingest`、`flush`） | `skills/secondbrain-memory/SKILL.md` | `deterministic` |
 | `query` | `lever_secondbrain.query.cli` | `date`、`range`、`search`、`get`、`session`、`sessions` | `lever_secondbrain.recall.cli`（`brief`、`recall`、`preflight`、`trace`、`manifest`、`index`）、`lever_secondbrain.mcp.server`（stdio MCP） | `skills/secondbrain-memory/SKILL.md` | `deterministic` |
 | `cognition` | `lever_secondbrain.knowledge.cli` | `init`、`capture`、`capture-scan`、`extract`、`prepare`、`apply`、`remove`、`consolidate`、`confirm`、`supersede`、`feedback`、`unexclude`、`pin`、`unpin`、`list`、`brief`、`status` | — | `skills/cognition-extract/SKILL.md` | `deterministic`、`api`、`agent-hosted` |
-| `safeguards` | `lever_secondbrain.safeguards.cli` | `init`、`record`、`close`、`checklist-add`、`checklist-remove`、`audit`、`daily-review`、`monthly-audit`、`promote-scan`、`integrity`、`status` | `lever_secondbrain.runtime.planes`（`status`、`classify`、`suppress`）、`lever_secondbrain.runtime.seal`（`status`、`seal`、`unseal`、`extract-out`、`redact`） | — | `deterministic`、`api` |
+| `safeguards` | `lever_secondbrain.safeguards.cli` | `init`、`record`、`close`、`checklist-add`、`checklist-remove`、`audit`、`daily-review`、`monthly-audit`、`promote-scan`、`integrity`、`status` | `lever_secondbrain.runtime.planes`（`status`、`classify`、`suppress`、`unsuppress`）、`lever_secondbrain.runtime.seal`（`status`、`seal`、`unseal`、`extract-out`、`redact`） | — | `deterministic`、`api` |
 | `backup` | `lever_secondbrain.backup.cli` | `run`、`snapshot`、`sync`、`verify`、`status` | — | — | `deterministic` |
 
 ## 核心记忆流与源驱动协议
@@ -283,12 +283,12 @@ python3 scripts/release_audit.py [--with-tests] [--json]
 完整规范见 [`HARDENING.md`](HARDENING.md)。
 
 ```bash
-# 三平面归属检查与双向门逻辑撤回
-python3 -m lever_secondbrain.runtime.planes status|classify|suppress ...
+# 三平面归属检查与双向门逻辑撤回 / 恢复
+python3 -m lever_secondbrain.runtime.planes status|classify|suppress|unsuppress ...
 
-# 渐进式 OS 封存与特权手术（默认 --dry-run）
+# 渐进式 OS 封存与特权手术（默认 --dry-run；未配置 hardening.toml 时必须显式指定 --mode）
 python3 -m lever_secondbrain.runtime.seal status
-python3 -m lever_secondbrain.runtime.seal seal [--mode off|soft|hard] [--grace-days N] [--dry-run|--apply]
+python3 -m lever_secondbrain.runtime.seal seal --mode off|soft|hard [--grace-days N] [--dry-run|--apply]
 python3 -m lever_secondbrain.runtime.seal unseal --path PATH --reason TEXT [--dry-run|--apply]
 python3 -m lever_secondbrain.runtime.seal extract-out --coordinate COORD [--to-dir DIR] --reason TEXT [--dry-run|--apply]
 python3 -m lever_secondbrain.runtime.seal redact --coordinate COORD --reason TEXT [--dry-run|--apply]

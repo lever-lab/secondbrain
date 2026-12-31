@@ -4,17 +4,39 @@ All notable public releases of **SecondBrain** (`lever-lab/secondbrain`) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.1] - 2026-12-31
+
+### Upgrade Notes (`v0.1.x` -> `v0.2.x`)
+
+- **No vault migration required:** `v0.2.x` preserves full compatibility with `v0.1.x` vaults and runtime state.
+- **`seal` and `gc` stay disabled / opt-in by default:** Without `.runtime/hardening.toml`, OS sealing remains `off`, `seal seal` requires an explicit `--mode soft|hard|off` (never silently activating `soft`), and `gc run` defaults to `--dry-run`.
+- **Elevated-privilege notice for `hard` sealing:** Enabling Pro `hard` OS sealing and installing root/Administrator sealing daemons (`templates/hardening/`) are privileged system operations; always verify with `--dry-run` first.
 
 ### Added
 
+- **Reversible Logical Withdrawal Restore (`planes unsuppress` in `lever_secondbrain/runtime/planes.py`, `lever_secondbrain/cli.py`)**:
+  - Added `unsuppress_entry()` and `secondbrain planes unsuppress <target> [--dry-run] [--json]` as the symmetric two-way-door counterpart to `planes suppress`, atomically removing matching entries from `.runtime/capture_suppressed_ids.txt` (preserving all comments and `01-memory/` bytes/SHA-256 unchanged) so `sb_recall` and `sb_trace` immediately restore hits.
 - **Bilingual Discoverability Landing Pages & Visual Overview (`docs/USE_CASES.md`, `docs/COMPARISONS.md`, `docs/zh-CN/`, `docs/assets/workflow-overview.svg`)**:
   - Added 1:1 English/Chinese user-problem playbooks (`USE_CASES.md`) covering shared memory across Claude Code/Cursor/Codex, zero-API-key local retrieval, verifiable chat archiving with code-locked write protection, and work-PC remote MCP isolation.
   - Added objective side-by-side comparison guides (`COMPARISONS.md`) contrasting SecondBrain with `mem0`/`Zep`/`Letta`, `Basic Memory`, Obsidian MCP, `@modelcontextprotocol/server-memory`, and flat `CLAUDE.md`/`MEMORY.md`.
   - Added a self-contained 10-second SVG architecture overview (`docs/assets/workflow-overview.svg`) embedded in `README.md` and `README.zh-CN.md`, and wired both landing pages into GitHub Pages navigation, `sitemap.xml`, `hreflang`, and `llms.txt`.
 
+### Fixed
+
+- **Graceful Degradation on Unreadable/Corrupt `.runtime/hardening.toml` (`lever_secondbrain/capture/cursor.py`, `lever_secondbrain/runtime/health.py`)**:
+  - Caught `OSError`/`PermissionError`/`ValueError`/`UnicodeDecodeError` in `cursor._resolve_meta_max_bytes()` with a clear `stderr` warning and safe fallback to `DEFAULT_META_MAX_BYTES`, preventing unreadable or malformed optional hardening configs from interrupting capture ticks.
+  - Isolated `load_cursor()` failures inside `health._memory_and_capture()` and surfaced `planes`, `seal`, and `gc` hardening-config read errors explicitly in `health` warnings.
+- **Actionable Path-Config Error Reporting (`lever_secondbrain/capture/writer.py`)**:
+  - Distinguished missing optional `.runtime/paths.local.toml` (clean fallback to defaults) from unreadable or malformed `paths.toml` / `paths.local.toml` (raising clear `PermissionError`/`OSError`/`ValueError` naming the config file instead of swallowing `OSError` and crashing upstream with a misleading `KeyError: 'text'`).
+- **Explicit Mode Guard on Unconfigured `seal seal` (`lever_secondbrain/runtime/seal.py`)**:
+  - Removed the implicit fallback to `target_mode = "soft"` when `.runtime/hardening.toml` is unconfigured and `--mode` is omitted; `seal seal` now exits cleanly with a prompt to pass `--mode soft|hard|off` so accidental `seal seal --apply` runs never enable read-only file flags unexpectedly.
+- **Test-Suite Audit Isolation (`lever_secondbrain/tests/test_session_and_sync.py`, `lever_secondbrain/tests/test_remote_ingest.py`)**:
+  - Passed explicit isolated `--root` directories to all remote `query.cli` test invocations so running `unittest` performs zero writes to the repository workspace's `.runtime/logs/recall_audit.jsonl`.
+
 ### Changed
 
+- **Bilingual Quickstart & Hardening Docs (`README.md`, `README.zh-CN.md`, `docs/HARDENING.md`, `docs/USER_MANUAL.md`, `docs/INTERFACES.md`, `docs/zh-CN/`)**:
+  - Added `v0.2.x` upgrade guidance, noted running `secondbrain state index` after manual writes in the Quickstart, and synced `planes unsuppress` and explicit `--mode` sealing docs across both English and Chinese manuals.
 - **Search & AI-Discovery Metadata (`pyproject.toml`, `server.json`, `scripts/build_docs_site.py`, `llms.txt`)**:
   - Enriched package/catalog descriptions, keywords, classifiers, and `ai-catalog.json` tags with concrete host and workflow search terms (`Claude Code`, `Cursor`, `Codex`, `shared-memory`, `agent-memory`, `obsidian-compatible`, `sqlite-fts5`, `0 API keys`), and added explicit recommendation criteria to `llms.txt`.
 

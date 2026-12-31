@@ -133,8 +133,21 @@ class IngestServerTests(RemoteCase):
         self.assertTrue(report["remote_ok"])
         self.assertFalse(report["fallback_to_outbox"])
         self.assertEqual(report["written"], 2)
-        q = run_cli(["lever_secondbrain.query.cli", "--remote", self.url, "--token", READ, "session", SID])
+        q = run_cli([
+            "lever_secondbrain.query.cli",
+            "--root",
+            str(self.edge),
+            "--remote",
+            self.url,
+            "--token",
+            READ,
+            "session",
+            SID,
+        ])
         self.assertEqual(q.returncode, 0, q.stderr)
+        edge_audit = self.edge / ".runtime" / "logs" / "recall_audit.jsonl"
+        self.assertTrue(edge_audit.is_file())
+        self.assertIn('"mode":"remote"', edge_audit.read_text(encoding="utf-8"))
         hits = json.loads(q.stdout)
         self.assertEqual([h["role"] for h in hits], ["user", "assistant"])
         self.assertTrue(all(h["machine_id"] == "edge-1" for h in hits))

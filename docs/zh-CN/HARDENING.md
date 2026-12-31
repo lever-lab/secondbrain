@@ -38,7 +38,7 @@ python3 -m lever_secondbrain.runtime.planes classify vault/02-spaces/cognition/f
 | 操作 | 方向 | 门型 | 标准接口与 CLI | 硬不变量 |
 | --- | --- | --- | --- | --- |
 | **晋升 / 封存（`promote`）** | `curated` 或 `ephemeral` → `immutable` | 受控单向追加 | `curated.promote_to_immutable(...)` · `python3 -m lever_secondbrain.views.cli promote <path> [--stream writing] [--post-action keep\|link\|archive] [--dry-run]` | `sb-live-note-v1` 自动委托 `live_notes.freeze_live_note`；其余 Markdown 经 `writer.append_entry(..., origin=<rel_path>)` + `validator.validate_file()` 追加进 `01-记忆层`，绝不覆盖历史。 |
-| **逻辑撤回（`suppress`）** | `immutable` → 从检索与视图隐身 | **双向门（默认推荐）** | `planes.suppress_entry(target, reason)` · `python3 -m lever_secondbrain.runtime.planes suppress "<rel_path>#<entry_id>" --reason "..." [--dry-run]` | 原子追加 `entry_id` 或 `<rel_path>#<entry_id>` 至 `.runtime/capture_suppressed_ids.txt`；零改动 `01-记忆层/`、不断裂 SHA-256 指纹链；在 `writer`、`reader`、`fts`、`recall/service` 与 `views/builder` 全链过滤。 |
+| **逻辑撤回 / 恢复（`suppress` / `unsuppress`）** | `immutable` ↔ 从检索与视图隐身/恢复 | **双向门（默认推荐）** | `planes.suppress_entry(target, reason)` / `planes.unsuppress_entry(target)` · `python3 -m lever_secondbrain.runtime.planes suppress "<rel_path>#<entry_id>" --reason "..." [--dry-run]` · `python3 -m lever_secondbrain.runtime.planes unsuppress "<rel_path>#<entry_id>" [--dry-run] [--json]` | 原子追加或移除 `.runtime/capture_suppressed_ids.txt` 中的 `entry_id` 或 `<rel_path>#<entry_id>`；零改动 `01-记忆层/`、不断裂 SHA-256 指纹链；在 `writer`、`reader`、`fts`、`recall/service` 与 `views/builder` 全链动态过滤，`unsuppress` 后立即恢复检索与回溯命中。 |
 | **特权迁出 / 脱敏墓碑（`extract-out` / `redact`）** | `immutable` → `curated` 或原地墓碑 | **硬单向门（提权手术）** | `seal.unseal_and_transform(...)` · `python3 -m lever_secondbrain.runtime.seal extract-out\|redact --coordinate <coord> --reason "..." [--dry-run\|--apply]` | 强制 `--reason`；动盘前先运行 `integrity.verify_integrity(advance=False)`（已有篡改即 fail-closed 拒绝）；`hard` 模式下强制校验 root/Admin；原地改写为带时间戳墓碑（`extract-out` 先导出至 `curated-exports`）；调用 `integrity.reseal_paths(...)`；`finally:` 保证重新上锁。 |
 
 ---
@@ -47,7 +47,7 @@ python3 -m lever_secondbrain.runtime.planes classify vault/02-spaces/cognition/f
 
 OS 封存（`lever_secondbrain.runtime.seal`）为 `immutable` 平面提供系统文件标志级的防误删、防 LLM 误覆写与防勒索保护，同时保持开箱零阻塞：
 
-- **未配置默认态（`off`）**：当 `.runtime/hardening.toml` 不存在时，`load_seal_config()` 返回 `SealConfig(mode="off", configured=False)`。空白新库、临时测试沙盒与首次安装保持未上锁状态，体检 `health` 零封存告警。
+- **未配置默认态（`off`，首次启用须显式指定 `--mode`）**：当 `.runtime/hardening.toml` 不存在时，`load_seal_config()` 返回 `SealConfig(mode="off", configured=False)`，且 `seal seal` 强制要求显式传入 `--mode soft|hard|off`，绝不隐式开启 `soft` 只读标志。空白新库、临时测试沙盒与首次安装保持未上锁状态，体检 `health` 零封存告警。
 - **消费级 `soft` 模式（免 root 默认推荐）**：
   - 将 `templates/hardening/hardening.example.toml` 复制为 `.runtime/hardening.toml`，或执行 `python3 -m lever_secondbrain.runtime.seal seal --mode soft --apply`。
   <!-- quota-ok: offline multi-device backfill grace window (days) -->

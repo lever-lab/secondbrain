@@ -879,6 +879,105 @@ def suppress_entry(
     }
 
 
+def _remove_suppressed_target_lines(lines: list[str], target_clean: str) -> tuple[list[str], int]:
+    kept: list[str] = []
+    removed = 0
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not line.lstrip().startswith("#"):
+            m = _INLINE_COMMENT_RE.search(line)
+            token = (line[: m.start()] if m else line).strip()
+            if token == target_clean:
+                removed += 1
+                if m:
+                    kept.append(m.group(0).lstrip())
+                continue
+        kept.append(line)
+    return kept, removed
+
+
+def unsuppress_entry(
+    target: str,
+    *,
+    repo_root: Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Two-way-door restore: remove ``target`` (entry_id or coordinate) from the suppression registry."""
+    from lever_secondbrain.capture.writer import load_paths
+    from lever_secondbrain.runtime.paths import repo_root_of
+
+    target_clean = _validate_suppress_target(target)
+    root = repo_root_of(repo_root)
+    paths = load_paths(root)
+    supp_path = paths["runtime"] / SUPPRESSED_IDS_FILENAME
+    try:
+        pre_st = os.lstat(supp_path)
+    except FileNotFoundError:
+        return {
+            "status": "not_found",
+            "target": target_clean,
+            "removed_count": 0,
+            "path": str(supp_path),
+            "dry_run": bool(dry_run),
+        }
+    except OSError as exc:
+        raise PlaneError(f"cannot stat suppression registry {supp_path}: {exc}") from exc
+    if stat.S_ISLNK(pre_st.st_mode):
+        raise PlaneViolationError(f"refusing symlink suppression registry: {supp_path}")
+    if not stat.S_ISREG(pre_st.st_mode):
+        raise PlaneError(f"suppression registry is not a regular file: {supp_path}")
+
+    if dry_run:
+        raw_text = _read_suppressed_registry_text(supp_path, symlink_error=PlaneViolationError)
+        if raw_text is None:
+            return {
+                "status": "not_found",
+                "target": target_clean,
+                "removed_count": 0,
+                "path": str(supp_path),
+                "dry_run": True,
+            }
+        _, removed = _remove_suppressed_target_lines(raw_text.splitlines(), target_clean)
+        return {
+            "status": "dry_run" if removed > 0 else "not_found",
+            "target": target_clean,
+            "removed_count": removed,
+            "path": str(supp_path),
+            "dry_run": True,
+        }
+
+    lock_path = supp_path.with_name(f".{supp_path.name}.lock")
+    with file_lock(lock_path):
+        raw_text = _read_suppressed_registry_text(supp_path, symlink_error=PlaneViolationError)
+        if raw_text is None:
+            return {
+                "status": "not_found",
+                "target": target_clean,
+                "removed_count": 0,
+                "path": str(supp_path),
+                "dry_run": False,
+            }
+        kept, removed = _remove_suppressed_target_lines(raw_text.splitlines(), target_clean)
+        if removed == 0:
+            return {
+                "status": "not_found",
+                "target": target_clean,
+                "removed_count": 0,
+                "path": str(supp_path),
+                "dry_run": False,
+            }
+        new_text = ("\n".join(kept) + "\n") if kept else ""
+        _atomic_write_text(supp_path, new_text)
+
+    return {
+        "status": "unsuppressed",
+        "target": target_clean,
+        "removed_count": removed,
+        "path": str(supp_path),
+        "dry_run": False,
+    }
+
+
 def _policy_summary(policy: PlanePolicy) -> dict[str, Any]:
     grouped: dict[str, list[dict[str, Any]]] = {name: [] for name in PLANE_NAMES}
     for b in policy.bindings:
@@ -922,6 +1021,11 @@ def main(argv: list[str] | None = None) -> int:
     p_sup.add_argument("--reason", required=True, help="Human-readable withdrawal reason")
     p_sup.add_argument("--dry-run", action="store_true", help="Preview without modifying disk")
 
+    p_unsup = sub.add_parser("unsuppress", help="Restore a logically withdrawn entry_id or coordinate")
+    common(p_unsup)
+    p_unsup.add_argument("target", help="entry_id or <rel_path>#<entry_id> coordinate")
+    p_unsup.add_argument("--dry-run", action="store_true", help="Preview without modifying disk")
+
     args = parser.parse_args(argv)
     try:
         if args.cmd == "status":
@@ -953,6 +1057,14 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.cmd == "suppress":
             rep = suppress_entry(args.target, args.reason, repo_root=args.root, dry_run=args.dry_run)
+            if args.json:
+                print(json.dumps(rep, ensure_ascii=False, indent=2))
+            else:
+                print(f"{rep['status']}: {rep['target']} ({rep['path']})")
+            return 0
+
+        if args.cmd == "unsuppress":
+            rep = unsuppress_entry(args.target, repo_root=args.root, dry_run=args.dry_run)
             if args.json:
                 print(json.dumps(rep, ensure_ascii=False, indent=2))
             else:

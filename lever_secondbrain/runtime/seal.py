@@ -1521,7 +1521,10 @@ def apply_seal(
         elif cfg.configured:
             target_mode = cfg.mode
         else:
-            target_mode = "soft"
+            raise ValueError(
+                "OS sealing is not configured in .runtime/hardening.toml; "
+                "specify --mode soft|hard|off explicitly"
+            )
 
         target_grace_days = grace_days if grace_days is not None else cfg.grace_days
 
@@ -2477,7 +2480,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_seal = sub.add_parser("seal", help="Apply soft/hard/off OS sealing to immutable plane")
     common(p_seal)
-    p_seal.add_argument("--mode", choices=["off", "soft", "hard"], default=None, help="Seal mode (default: soft when unconfigured)")
+    p_seal.add_argument(
+        "--mode",
+        choices=["off", "soft", "hard"],
+        default=None,
+        help="Seal mode (required when .runtime/hardening.toml is unconfigured; defaults to configured mode otherwise)",
+    )
     p_seal.add_argument("--grace-days", type=int, default=None, help="Append-only grace period in days")
     p_seal.add_argument("--path", dest="paths", action="append", default=None, help="Specific immutable path (repeatable)")
     add_mode_switch(p_seal)

@@ -27,6 +27,8 @@ English | [简体中文](zh-CN/README.md)
 | --- | --- | --- |
 | [`../README.md`](../README.md) | [简体中文](../README.zh-CN.md) | Project purpose, design philosophy, retrieval architecture, benchmark table, and repository boundary |
 | [`README.md`](README.md) | [简体中文](zh-CN/README.md) | Full documentation hub, scenario unlock table, and engine module summary |
+| [`USE_CASES.md`](USE_CASES.md) | [简体中文](zh-CN/USE_CASES.md) | **Practical use cases & playbooks.** Shared memory across Claude Code/Cursor/Codex, zero-API-key local memory, verifiable chat archiving, and work-PC remote MCP isolation |
+| [`COMPARISONS.md`](COMPARISONS.md) | [简体中文](zh-CN/COMPARISONS.md) | **Objective architecture comparisons.** Side-by-side decision guide vs. `mem0`, `Zep`, `Basic Memory`, Obsidian MCP, official MCP memory server, and flat `MEMORY.md` |
 | [`USER_MANUAL.md`](USER_MANUAL.md) | [简体中文](zh-CN/USER_MANUAL.md) | **Living user & maintenance manual.** Four-layer agent auto-read, 5 MCP primitives, 3-tier write matrix, maintenance cadence, and **Part 4 Advanced Capabilities Playbook** |
 | [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) | [简体中文](zh-CN/AGENT_ONBOARDING.md) | **AI-assisted one-click onboarding guide.** Safe `capture discover`, vault init, FTS5 + upper-index verification, lossless MCP merge, and Day-2 add-ons |
 | [`ARCHITECTURE_REDESIGN_DRAFT.md`](ARCHITECTURE_REDESIGN_DRAFT.md) | [简体中文](zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md) | **Active architecture source of truth.** Two data layers + cross-layer control plane (`00-principles` / `01-memory` / `02-spaces`), 8-tier concept boundaries, 7 hard rules, and unified read/MCP plane |

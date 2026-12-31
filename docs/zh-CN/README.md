@@ -27,6 +27,8 @@
 | --- | --- | --- |
 | [`../../README.zh-CN.md`](../../README.zh-CN.md) | [English](../../README.md) | 项目主旨、设计哲学、检索架构、压测基准与目录边界 |
 | [`README.md`](README.md) | [English](../README.md) | 文档总中心、按场景解锁路由表与现行引擎模块总览 |
+| [`USE_CASES.md`](USE_CASES.md) | [English](../USE_CASES.md) | **高频使用场景与实战手册。** Claude Code/Cursor/Codex 共享本地记忆、零 API 费无向量库检索、聊天记录防篡改归档与办公电脑远程隔离 |
+| [`COMPARISONS.md`](COMPARISONS.md) | [English](../COMPARISONS.md) | **横向方案客观对比。** 与 `mem0`、`Zep`、`Basic Memory`、Obsidian MCP、官方记忆 MCP 与静态 `MEMORY.md` 的选型边界 |
 | [`USER_MANUAL.md`](USER_MANUAL.md) | [English](../USER_MANUAL.md) | **随开发同步维护的用户使用与维护手册。** 四层自动读取、5 大原语、三档写权矩阵、维护节奏与**第 4 部分进阶能力速览** |
 | [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) | [English](../AGENT_ONBOARDING.md) | **AI 一键引导搭建指南。** 安全完成 `capture discover`、目录初始化、FTS5 + 上层索引体检、无损 MCP 合并与 Day-2 扩展 |
 | [`ARCHITECTURE_REDESIGN_DRAFT.md`](ARCHITECTURE_REDESIGN_DRAFT.md) | [English](../ARCHITECTURE_REDESIGN_DRAFT.md) | **现行架构真源。** 两层数据架构 + 跨层控制面（`00-原则层/`、`01-记忆层/`、`02-上层空间/`）、8 阶概念边界、7 条硬规则与统一读/MCP 层 |

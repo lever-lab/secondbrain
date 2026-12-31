@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lever-secondbrain"
 version = "0.2.0"
-description = "Local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty kernel with 3-channel MCP server (Python 3.9+ stdlib only)"
+description = "Local-first plain-Markdown shared AI memory & digital asset MCP server for Claude Code, Cursor & Codex (Python 3.9+ stdlib, 0 deps, 0 API keys)"
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 dependencies = []
-keywords = ["second-brain", "mcp", "mcp-server", "personal-knowledge-management", "markdown", "local-first", "ai-memory", "privacy", "self-hosted", "zero-dependencies"]
+keywords = ["second-brain", "mcp", "mcp-server", "ai-memory", "agent-memory", "shared-memory", "claude-code", "cursor", "codex", "obsidian", "personal-knowledge-management", "markdown", "local-first", "sqlite-fts5", "privacy", "self-hosted", "zero-dependencies"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
@@ -25,6 +25,8 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Topic :: Database",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
   "Topic :: Utilities",
 ]
 

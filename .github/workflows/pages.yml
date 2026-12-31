@@ -59,6 +59,11 @@ jobs:
           test -f _site_build/site/mcp-server-card.json
           python -c "import json; d=json.load(open('_site_build/site/ai-catalog.json')); assert d['specVersion']=='0.9' and d['entries']"
           test -f _site_build/site/assets/social-preview.jpg
+          test -f _site_build/site/assets/workflow-overview.svg
+          test -f _site_build/site/docs/USE_CASES/index.html
+          test -f _site_build/site/docs/zh-CN/USE_CASES/index.html
+          test -f _site_build/site/docs/COMPARISONS/index.html
+          test -f _site_build/site/docs/zh-CN/COMPARISONS/index.html
           grep -q "og:image" _site_build/site/index.html
           grep -q "SoftwareApplication" _site_build/site/index.html
           grep -q 'hreflang="zh-Hans"' _site_build/site/index.html

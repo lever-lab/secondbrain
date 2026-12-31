@@ -14,7 +14,9 @@ English | [简体中文](README.zh-CN.md)
 
 > **Offload memory, free up thinking.**
 >
-> **Your sovereign, plain-Markdown personal memory, knowledge & digital asset kernel** — local-first, pure Python 3.9+ standard library, zero third-party packages, zero required API keys. Owned by you forever; open to any AI agent via MCP. · **[Documentation Site](https://lever-lab.github.io/secondbrain/)** · **[GitHub Repository](https://github.com/lever-lab/secondbrain)**
+> **Your sovereign, plain-Markdown shared AI memory, knowledge & digital asset kernel** for **Claude Code, Cursor, Codex, Antigravity (AGY), DSH, WorkBuddy & Qwen Code** — local-first, pure Python 3.9+ standard library, zero third-party packages, zero required API keys. Owned by you forever; open to any AI agent via MCP. · **[Use Cases](https://lever-lab.github.io/secondbrain/docs/USE_CASES/)** · **[Comparisons](https://lever-lab.github.io/secondbrain/docs/COMPARISONS/)** · **[Documentation Site](https://lever-lab.github.io/secondbrain/)** · **[GitHub Repository](https://github.com/lever-lab/secondbrain)**
+
+![SecondBrain 10-second architecture: multi-AI hosts and notes to sovereign Markdown vault to 5 MCP primitives](https://raw.githubusercontent.com/lever-lab/secondbrain/main/docs/assets/workflow-overview.svg)
 
 ---
 
@@ -311,6 +313,8 @@ python3 scripts/bench.py --entries 100000
 
 Full hosted documentation: **[https://lever-lab.github.io/secondbrain/](https://lever-lab.github.io/secondbrain/)**. All documentation is maintained 1:1 bilingually (**English primary by default**, Simplified Chinese companion under `docs/zh-CN/`):
 
+- [`docs/USE_CASES.md`](https://lever-lab.github.io/secondbrain/docs/USE_CASES/) — Practical playbooks (shared memory across Claude Code/Cursor/Codex, zero-API-key local memory, verifiable chat archiving, work-PC remote isolation)
+- [`docs/COMPARISONS.md`](https://lever-lab.github.io/secondbrain/docs/COMPARISONS/) — Objective comparison vs. `mem0`, `Zep`, `Basic Memory`, Obsidian MCP, official MCP memory server, and flat `MEMORY.md`
 - [`docs/AGENT_ONBOARDING.md`](https://lever-lab.github.io/secondbrain/docs/AGENT_ONBOARDING/) — Deterministic AI-assisted onboarding & lossless MCP setup guide
 - [`docs/USER_MANUAL.md`](https://lever-lab.github.io/secondbrain/docs/USER_MANUAL/) — Living user manual & Advanced Capabilities Playbook (auto-read layers, 5 MCP primitives, 3-tier write matrix)
 - [`docs/ADAPTER_AND_DIY_GUIDE.md`](https://lever-lab.github.io/secondbrain/docs/ADAPTER_AND_DIY_GUIDE/) — `sb-mem-v2` format specification, 3-tier DIY interfaces, and `check-adapter`

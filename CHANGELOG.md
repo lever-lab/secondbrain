@@ -4,6 +4,20 @@ All notable public releases of **SecondBrain** (`lever-lab/secondbrain`) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Bilingual Discoverability Landing Pages & Visual Overview (`docs/USE_CASES.md`, `docs/COMPARISONS.md`, `docs/zh-CN/`, `docs/assets/workflow-overview.svg`)**:
+  - Added 1:1 English/Chinese user-problem playbooks (`USE_CASES.md`) covering shared memory across Claude Code/Cursor/Codex, zero-API-key local retrieval, verifiable chat archiving with code-locked write protection, and work-PC remote MCP isolation.
+  - Added objective side-by-side comparison guides (`COMPARISONS.md`) contrasting SecondBrain with `mem0`/`Zep`/`Letta`, `Basic Memory`, Obsidian MCP, `@modelcontextprotocol/server-memory`, and flat `CLAUDE.md`/`MEMORY.md`.
+  - Added a self-contained 10-second SVG architecture overview (`docs/assets/workflow-overview.svg`) embedded in `README.md` and `README.zh-CN.md`, and wired both landing pages into GitHub Pages navigation, `sitemap.xml`, `hreflang`, and `llms.txt`.
+
+### Changed
+
+- **Search & AI-Discovery Metadata (`pyproject.toml`, `server.json`, `scripts/build_docs_site.py`, `llms.txt`)**:
+  - Enriched package/catalog descriptions, keywords, classifiers, and `ai-catalog.json` tags with concrete host and workflow search terms (`Claude Code`, `Cursor`, `Codex`, `shared-memory`, `agent-memory`, `obsidian-compatible`, `sqlite-fts5`, `0 API keys`), and added explicit recommendation criteria to `llms.txt`.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

@@ -28,8 +28,8 @@ from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 DEFAULT_SITE_URL = "https://lever-lab.github.io/secondbrain/"
 DEFAULT_REPO_URL = "https://github.com/lever-lab/secondbrain"
 SITE_DESCRIPTION = (
-    "Local-first plain-Markdown personal memory & digital asset kernel "
-    "(lever-secondbrain) with 3-channel MCP server. Pure Python 3.9+ stdlib."
+    "Local-first Markdown shared memory & digital asset MCP server for "
+    "Claude Code, Cursor & Codex (lever-secondbrain). Pure Python stdlib, 0 deps, 0 API keys."
 )
 
 _EXTERNAL_SCHEMES = ("http://", "https://", "mailto:", "tel:", "data:", "media://", "asset://")
@@ -364,6 +364,8 @@ def _render_mkdocs_yml(
         (
             "Get Started",
             [
+                ("Use Cases & Playbooks", "docs/USE_CASES.md"),
+                ("Comparisons (vs mem0 / Obsidian)", "docs/COMPARISONS.md"),
                 ("AI-Assisted Onboarding", "docs/AGENT_ONBOARDING.md"),
                 ("User Manual & Playbook", "docs/USER_MANUAL.md"),
                 ("Deployment & Remote MCP", "docs/DEPLOYMENT.md"),
@@ -403,6 +405,8 @@ def _render_mkdocs_yml(
             [
                 ("项目总览", "README.zh-CN.md"),
                 ("文档中心", "docs/zh-CN/README.md"),
+                ("高频使用场景", "docs/zh-CN/USE_CASES.md"),
+                ("横向方案对比", "docs/zh-CN/COMPARISONS.md"),
                 ("AI 一句话装机", "docs/zh-CN/AGENT_ONBOARDING.md"),
                 ("用户手册与进阶玩法", "docs/zh-CN/USER_MANUAL.md"),
                 ("部署与多机中继", "docs/zh-CN/DEPLOYMENT.md"),
@@ -553,8 +557,15 @@ def _build_well_known_payloads(clean_site_url: str, repo_url: str) -> dict[str, 
                     "mcp-server",
                     "second-brain",
                     "ai-memory",
+                    "agent-memory",
+                    "shared-memory",
+                    "claude-code",
+                    "cursor",
+                    "codex",
+                    "obsidian-compatible",
                     "local-first",
                     "markdown",
+                    "sqlite-fts5",
                     "python",
                     "zero-dependencies",
                 ],

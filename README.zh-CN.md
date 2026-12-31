@@ -13,7 +13,9 @@
 
 > **卸载记忆，解放思考。**
 >
-> **一套纯文本 Markdown、本地优先、纯 Python 3.9+ 标准库的个人终身记忆、知识与数字资产主权微内核**——零第三方包、零必填 API Key；数据永久握在自己手里，任何 AI Agent 均可按需通过 MCP 接入协作。 · **[在线文档站](https://lever-lab.github.io/secondbrain/README.zh-CN/)** · **[GitHub 仓库](https://github.com/lever-lab/secondbrain)**
+> **面向 Claude Code、Cursor、Codex、Antigravity（AGY）、DSH、WorkBuddy 与 Qwen Code 的纯文本 Markdown 共享记忆、知识与个人数字资产主权微内核**——本地优先、纯 Python 3.9+ 标准库、零第三方包、零必填 API Key；数据永久握在自己手里，任何 AI Agent 均可按需通过 MCP 接入协作。 · **[高频使用场景](docs/zh-CN/USE_CASES.md)** · **[横向方案对比](docs/zh-CN/COMPARISONS.md)** · **[在线文档站](https://lever-lab.github.io/secondbrain/README.zh-CN/)** · **[GitHub 仓库](https://github.com/lever-lab/secondbrain)**
+
+![SecondBrain 10 秒看懂架构图：多 AI 宿主与笔记流入纯文本主权库，再经 5 个 MCP 原语跨宿主召回](https://raw.githubusercontent.com/lever-lab/secondbrain/main/docs/assets/workflow-overview.svg)
 
 ---
 
@@ -308,6 +310,8 @@ python3 scripts/bench.py --entries 100000
 
 托管在线文档站：**[https://lever-lab.github.io/secondbrain/README.zh-CN/](https://lever-lab.github.io/secondbrain/README.zh-CN/)**（英文主站：[https://lever-lab.github.io/secondbrain/](https://lever-lab.github.io/secondbrain/)）。全仓文档保持 1:1 中英双语对称（**默认英文主版**，简体中文伴侣版位于 `docs/zh-CN/`）：
 
+- [`docs/zh-CN/USE_CASES.md`](docs/zh-CN/USE_CASES.md) — 高频使用场景与快速实战（Claude Code/Cursor/Codex 共享本地记忆、零 API 费检索、聊天记录防篡改归档、办公电脑远程隔离）
+- [`docs/zh-CN/COMPARISONS.md`](docs/zh-CN/COMPARISONS.md) — 横向方案客观对比（vs `mem0`、`Zep`、`Basic Memory`、Obsidian MCP、官方记忆 MCP、静态 `MEMORY.md`）
 - [`docs/zh-CN/AGENT_ONBOARDING.md`](docs/zh-CN/AGENT_ONBOARDING.md) — AI 一句话确定性自举装机与无损 MCP 合并指南
 - [`docs/zh-CN/USER_MANUAL.md`](docs/zh-CN/USER_MANUAL.md) — 随开发同步演进的用户使用与维护手册（含第 4 部分进阶能力速览）
 - [`docs/zh-CN/ADAPTER_AND_DIY_GUIDE.md`](docs/zh-CN/ADAPTER_AND_DIY_GUIDE.md) — `sb-mem-v2` 格式规范、3 档 DIY 接口与 `check-adapter` 自检

@@ -13,12 +13,12 @@
 - `sb_brief` (read-only): compact startup orientation (live preferences, pinned brief, dynamic capability manifest, optional domain/topic slice).
 - `sb_recall` (read-only): partitioned multi-layer retrieval across `00-principles/`, `02-spaces/`, and `01-memory/` with multi-query merge (`queries=[...]`), role/date/stream filters, and adjacent context windows.
 - `sb_preflight` (read-only): pre-action guardrail check across safeguards checklist, review ledger, and personal principles.
-- `sb_trace` (read-only): verbatim traceback by `session`, `range`, `date`, `get` (`rel_path#entry_id`), or `timeline`.
+- `sb_trace` (read-only): verbatim traceback by `session`, `range`, `date`, `daily`, `get` (`rel_path#entry_id`), or `timeline`.
 - `sb_capture` (controlled fast-channel write only): records two-way-door `thought` or `pref` entries; rejects one-way-door mutations.
 
 ## One-Sentence AI Onboarding & Deterministic CLI
 
-- Docs Site: `https://lever-lab.github.io/secondbrain/`
+- Docs Site: `https://lever-lab.github.io/secondbrain/` (AI Catalog: `https://lever-lab.github.io/secondbrain/.well-known/ai-catalog.json`)
 - Repo: `https://github.com/lever-lab/secondbrain.git` (no-git zip: `https://github.com/lever-lab/secondbrain/archive/refs/heads/main.zip`)
 - PyPI / unified CLI (`pip install lever-secondbrain` or `pipx install lever-secondbrain`): `secondbrain <subcommand>` (`secondbrain init --json`, `secondbrain health --recent-reads 10`, `secondbrain capture tick --with-index --json`, `secondbrain recall index --json`) plus 5 direct shortcuts (`secondbrain-init`, `secondbrain-mcp`, `secondbrain-health`, `secondbrain-capture`, `secondbrain-recall`)
 - Bootstrap skeleton & diagnostics: `secondbrain init --json` (or `python3 -m lever_secondbrain.runtime.init --json`)
@@ -38,6 +38,7 @@
 - [Deployment & Relay Guide](https://github.com/lever-lab/secondbrain/blob/main/docs/DEPLOYMENT.md): Single-machine, SSH, TLS 443 `POST /mcp` relay, work-PC isolation, and host migration
 - [Public Engineering Roadmap](https://github.com/lever-lab/secondbrain/blob/main/docs/ROADMAP.md): Three golden loops, `v0.1.0` baseline, explicit non-goals, and `v0.2+` directions
 - [Documentation Hub](https://github.com/lever-lab/secondbrain/blob/main/docs/README.md): Scenario routing table and full index of all module specs & ADRs
+- [Hardening & Lifecycle GC](https://github.com/lever-lab/secondbrain/blob/main/docs/HARDENING.md): Progressive OS-level immutable sealing, controlled cross-plane transfers, and `.runtime/` GC
 - [Security & Privacy Model](https://github.com/lever-lab/secondbrain/blob/main/SECURITY.md): Threat model, local loopback guardrails, custom PII rules, and vulnerability reporting
 - [Contributing & Governance](https://github.com/lever-lab/secondbrain/blob/main/CONTRIBUTING.md): Microkernel x open satellite ecosystem policy and PR acceptance gates
 - [Changelog](https://github.com/lever-lab/secondbrain/blob/main/CHANGELOG.md): Release history

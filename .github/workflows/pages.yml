@@ -47,7 +47,10 @@ jobs:
         run: python scripts/build_docs_site.py --out-dir _site_build --json
 
       - name: Build static site
-        run: mkdocs build -f _site_build/mkdocs.yml --clean
+        run: |
+          mkdocs build -f _site_build/mkdocs.yml --clean
+          mkdir -p _site_build/site/.well-known
+          cp -r _site_build/well_known/. _site_build/site/.well-known/
 
       - name: Verify SEO, privacy & discovery outputs
         run: |
@@ -55,6 +58,9 @@ jobs:
           test -f _site_build/site/sitemap.xml
           test -f _site_build/site/robots.txt
           test -f _site_build/site/llms.txt
+          test -f _site_build/site/.well-known/ai-catalog.json
+          test -f _site_build/site/.well-known/mcp-server-card.json
+          python -c "import json; d=json.load(open('_site_build/site/.well-known/ai-catalog.json')); assert d['specVersion']=='0.9' and d['entries']"
           test -f _site_build/site/assets/social-preview.jpg
           grep -q "og:image" _site_build/site/index.html
           grep -q "SoftwareApplication" _site_build/site/index.html

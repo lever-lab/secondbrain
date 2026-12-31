@@ -27,6 +27,10 @@ from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 DEFAULT_SITE_URL = "https://lever-lab.github.io/secondbrain/"
 DEFAULT_REPO_URL = "https://github.com/lever-lab/secondbrain"
+SITE_DESCRIPTION = (
+    "Local-first plain-Markdown personal memory & digital asset kernel "
+    "(lever-secondbrain) with 3-channel MCP server. Pure Python 3.9+ stdlib."
+)
 
 _EXTERNAL_SCHEMES = ("http://", "https://", "mailto:", "tel:", "data:", "media://", "asset://")
 _REF_LINK_RE = re.compile(r"^([ \t]{0,3}\[[^\]]+\]:[ \t]*)(\S+)(.*)$")
@@ -279,11 +283,7 @@ def _render_main_override(
             "license": "https://www.gnu.org/licenses/agpl-3.0.en.html",
             "url": clean_site_url,
             "codeRepository": repo_url.rstrip("/"),
-            "description": (
-                "Local-first, plain-Markdown personal memory, knowledge & digital asset "
-                "sovereignty microkernel built on pure Python 3.9+ standard library with "
-                "a 3-channel MCP server."
-            ),
+            "description": SITE_DESCRIPTION,
             "author": {
                 "@type": "Organization",
                 "name": "Lever Lab",
@@ -321,14 +321,14 @@ def _render_main_override(
         '  <meta property="og:type" content="website">\n'
         '  <meta property="og:site_name" content="SecondBrain">\n'
         '  <meta property="og:title" content="{% if page and page.title %}{{ page.title }} · SecondBrain{% else %}SecondBrain — Personal Memory & Digital Asset Kernel{% endif %}">\n'
-        '  <meta property="og:description" content="Local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty microkernel · Pure Python 3.9+ stdlib · 3-channel MCP · Zero lock-in">\n'
+        f'  <meta property="og:description" content="{html.escape(SITE_DESCRIPTION, quote=True)}">\n'
         '  <meta property="og:url" content="{{ page.canonical_url or config.site_url }}">\n'
         f'  <meta property="og:image" content="{og_image}">\n'
         '  <meta property="og:image:width" content="1280">\n'
         '  <meta property="og:image:height" content="640">\n'
         '  <meta name="twitter:card" content="summary_large_image">\n'
         '  <meta name="twitter:title" content="{% if page and page.title %}{{ page.title }} · SecondBrain{% else %}SecondBrain — Personal Memory & Digital Asset Kernel{% endif %}">\n'
-        '  <meta name="twitter:description" content="Local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty microkernel · Pure Python 3.9+ stdlib · 3-channel MCP">\n'
+        f'  <meta name="twitter:description" content="{html.escape(SITE_DESCRIPTION, quote=True)}">\n'
         f'  <meta name="twitter:image" content="{og_image}">\n'
         '  <script type="application/ld+json">\n'
         f"{json_ld}\n"
@@ -441,9 +441,7 @@ def _render_mkdocs_yml(
 
     return f"""site_name: SecondBrain
 site_url: {clean_site_url}
-site_description: >-
-  Local-first, plain-Markdown personal memory, knowledge & digital asset sovereignty microkernel
-  built exclusively on the Python 3.9+ standard library with a 3-channel MCP server.
+site_description: {json.dumps(SITE_DESCRIPTION, ensure_ascii=False)}
 site_author: Lever Lab
 repo_url: {clean_repo_url}
 repo_name: lever-lab/secondbrain
@@ -506,6 +504,77 @@ extra:
 """
 
 
+def _build_well_known_payloads(clean_site_url: str, repo_url: str) -> dict[str, dict[str, object]]:
+    """Build standard .well-known AI Catalog v0.9 and MCP Server Card JSON documents."""
+    clean_repo_url = repo_url.rstrip("/")
+    card_url = f"{clean_site_url}.well-known/mcp-server-card.json"
+    server_card: dict[str, object] = {
+        "name": "io.github.lever-lab/secondbrain",
+        "displayName": "SecondBrain",
+        "version": __version__,
+        "description": SITE_DESCRIPTION,
+        "documentationUrl": clean_site_url,
+        "repository": {
+            "url": clean_repo_url,
+            "source": "github",
+        },
+        "packages": [
+            {
+                "registryType": "pypi",
+                "identifier": "lever-secondbrain",
+                "version": __version__,
+                "transport": {"type": "stdio"},
+            }
+        ],
+        "tools": [
+            {"name": "sb_brief", "description": "Read-only compact orientation brief (preferences, pinned context, capabilities)."},
+            {"name": "sb_recall", "description": "Read-only partitioned multi-layer retrieval across principles, spaces, and memory."},
+            {"name": "sb_preflight", "description": "Read-only pre-action guardrail check against safeguards, reviews, and principles."},
+            {"name": "sb_trace", "description": "Read-only verbatim traceback by session, range, date, daily, coordinate, or timeline."},
+            {"name": "sb_capture", "description": "Controlled fast-channel capture for explicit user thoughts or live preferences."},
+        ],
+    }
+    ai_catalog: dict[str, object] = {
+        "specVersion": "0.9",
+        "host": {
+            "displayName": "Lever Lab — SecondBrain",
+            "identifier": "did:web:lever-lab.github.io:secondbrain",
+            "documentationUrl": clean_site_url,
+        },
+        "entries": [
+            {
+                "identifier": "urn:air:lever-lab.github.io:secondbrain:mcp",
+                "displayName": "SecondBrain (lever-secondbrain)",
+                "version": __version__,
+                "type": "application/mcp-server-card+json",
+                "description": SITE_DESCRIPTION,
+                "tags": [
+                    "mcp",
+                    "mcp-server",
+                    "second-brain",
+                    "ai-memory",
+                    "local-first",
+                    "markdown",
+                    "python",
+                    "zero-dependencies",
+                ],
+                "url": card_url,
+                "extensions": {
+                    "io.modelcontextprotocol.registry": {
+                        "name": "io.github.lever-lab/secondbrain",
+                        "pypi": "lever-secondbrain",
+                        "repository": clean_repo_url,
+                    }
+                },
+            }
+        ],
+    }
+    return {
+        "ai-catalog.json": ai_catalog,
+        "mcp-server-card.json": server_card,
+    }
+
+
 def build_docs_site(
     repo_root: Path,
     out_dir: Path,
@@ -555,6 +624,18 @@ def build_docs_site(
         encoding="utf-8",
     )
 
+    # Write standard .well-known AI Catalog & MCP Server Card payloads to out_dir/well_known/
+    # (pages.yml copies this directory to site/.well-known/ after mkdocs build so dotdir filters never drop it).
+    well_known_dir = out_dir / "well_known"
+    well_known_dir.mkdir(parents=True, exist_ok=True)
+    well_known_files: list[str] = []
+    for fname, payload in _build_well_known_payloads(clean_site_url, repo_url).items():
+        (well_known_dir / fname).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        well_known_files.append(fname)
+
     # Copy static assets (e.g., social-preview.jpg) if present.
     assets_src = repo_root / "docs" / "assets"
     assets_copied: list[str] = []
@@ -591,6 +672,7 @@ def build_docs_site(
         "pages_staged": len(staged_map),
         "llms_txt": llms_copied,
         "assets": assets_copied,
+        "well_known": well_known_files,
         "site_url": clean_site_url,
     }
 

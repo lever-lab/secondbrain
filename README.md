@@ -4,6 +4,7 @@ English | [简体中文](README.zh-CN.md)
 # SecondBrain
 
 [![PyPI](https://img.shields.io/pypi/v/lever-secondbrain.svg)](https://pypi.org/project/lever-secondbrain/)
+[![Glama MCP Server](https://glama.ai/mcp/servers/lever-lab/secondbrain/badges/score.svg)](https://glama.ai/mcp/servers/lever-lab/secondbrain)
 [![CI](https://github.com/lever-lab/secondbrain/actions/workflows/ci.yml/badge.svg)](https://github.com/lever-lab/secondbrain/actions/workflows/ci.yml)
 [![Docs Site](https://img.shields.io/badge/Docs-GitHub%20Pages-0ea5e9.svg)](https://lever-lab.github.io/secondbrain/)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://github.com/lever-lab/secondbrain/blob/main/LICENSE)

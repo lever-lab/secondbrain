@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from lever_secondbrain import __version__
-from scripts.build_docs_site import build_docs_site
+from scripts.build_docs_site import SITE_DESCRIPTION, build_docs_site
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -73,6 +74,26 @@ class DocsSiteBuilderTests(unittest.TestCase):
             self.assertIn('"Hardening & Lifecycle GC": docs/HARDENING.md', mkdocs_yml)
             self.assertIn('"安全封存与清理治理": docs/zh-CN/HARDENING.md', mkdocs_yml)
             self.assertIn('"Archive: Stage 2 Views": docs/archive/VIEWS_DESIGN.md', mkdocs_yml)
+
+            # Meta description stays within search-engine snippet budget and includes package name.
+            self.assertGreaterEqual(len(SITE_DESCRIPTION), 110)
+            self.assertLessEqual(len(SITE_DESCRIPTION), 158)
+            self.assertIn("lever-secondbrain", SITE_DESCRIPTION)
+
+            # Standard .well-known AI Catalog v0.9 & MCP Server Card files are staged cleanly.
+            self.assertIn("ai-catalog.json", summary["well_known"])
+            self.assertIn("mcp-server-card.json", summary["well_known"])
+            catalog = json.loads((out_dir / "well_known" / "ai-catalog.json").read_text(encoding="utf-8"))
+            self.assertEqual(catalog["specVersion"], "0.9")
+            self.assertEqual(catalog["entries"][0]["type"], "application/mcp-server-card+json")
+            self.assertEqual(
+                catalog["entries"][0]["url"],
+                "https://lever-lab.github.io/secondbrain/.well-known/mcp-server-card.json",
+            )
+            card = json.loads((out_dir / "well_known" / "mcp-server-card.json").read_text(encoding="utf-8"))
+            self.assertEqual(card["name"], "io.github.lever-lab/secondbrain")
+            self.assertEqual(card["version"], __version__)
+            self.assertEqual(len(card["tools"]), 5)
 
 
 if __name__ == "__main__":

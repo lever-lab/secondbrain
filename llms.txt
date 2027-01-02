@@ -44,7 +44,7 @@
 - [Core Interface Map](https://github.com/lever-lab/secondbrain/blob/main/docs/INTERFACES.md): Machine-readable CLI, MCP, HTTP, and periodic job contracts
 - [Adapter & DIY Guide](https://github.com/lever-lab/secondbrain/blob/main/docs/ADAPTER_AND_DIY_GUIDE.md): `sb-mem-v2` format, `streams.toml`, 3-tier zero-core-edit DIY interfaces, and `check-adapter`
 - [Deployment & Relay Guide](https://github.com/lever-lab/secondbrain/blob/main/docs/DEPLOYMENT.md): Single-machine, SSH, TLS 443 `POST /mcp` relay, work-PC isolation, and host migration
-- [Public Engineering Roadmap](https://github.com/lever-lab/secondbrain/blob/main/docs/ROADMAP.md): Three golden loops, `v0.1.0` baseline, explicit non-goals, and `v0.2+` directions
+- [Public Engineering Roadmap](https://github.com/lever-lab/secondbrain/blob/main/docs/ROADMAP.md): Three golden loops, `v0.2.x` baseline, explicit non-goals, and `v0.2.x+` / `v0.3+` directions
 - [Documentation Hub](https://github.com/lever-lab/secondbrain/blob/main/docs/README.md): Scenario routing table and full index of all module specs & ADRs
 - [Hardening & Lifecycle GC](https://github.com/lever-lab/secondbrain/blob/main/docs/HARDENING.md): Progressive OS-level immutable sealing, controlled cross-plane transfers, and `.runtime/` GC
 - [Security & Privacy Model](https://github.com/lever-lab/secondbrain/blob/main/SECURITY.md): Threat model, local loopback guardrails, custom PII rules, and vulnerability reporting

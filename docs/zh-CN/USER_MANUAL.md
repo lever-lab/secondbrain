@@ -21,7 +21,7 @@
 1. **第一层 · 1 句永不改的宿主路标规则（常驻必读）**：在各宿主客户端的全局规则文件粘贴 [`templates/plugins/signpost-rule.zh-CN.md`](../../templates/plugins/signpost-rule.zh-CN.md) 中的 1 句抽象指针；绝不硬编码具体私人采集流，也不要求在常驻规则输出前台 4 态角标。
 2. **第二层 · 零依赖完整插件包与无损 MCP 安装器（`templates/plugins/`、`lever_secondbrain.runtime.init`）**：将 `skills/` + MCP Server 配置 + `SessionStart` 钩子打包成一个一键开关单元（`templates/plugins/agy-secondbrain/` 供插件宿主使用，`templates/plugins/host-mcp-examples.json` 覆盖 DSH / Codex / Claude Code / Cursor / WorkBuddy / Qwen Code），也可直接运行 `python3 -m lever_secondbrain.runtime.init --install-mcp <host> --dry-run|--apply` 先落 `.bak` 备份再无损合并进任意宿主配置。
 3. **第三层 · 纯标准库 stdio MCP Server（`lever_secondbrain.mcp.server`）**：零外部 Python 依赖，支持 `2025-03-26` / `2024-11-05` 双协议版本协商，经 JSON-RPC 2.0 stdio 一跳直出 5 个统一语义原语（`sb_brief`、`sb_recall`、`sb_preflight`、`sb_trace`、`sb_capture`）；不支持 MCP 的宿主无缝回退 `python3 -m lever_secondbrain.recall.cli`（或 `pip install lever-secondbrain` / `pipx install lever-secondbrain` 后的 `secondbrain recall` / `secondbrain-recall`）与受控快通道 CLI。
-4. **第四层 · 极轻只读 `SessionStart` 钩子（`scripts/hook_session_start.py` / `secondbrain hook`）**：新对话启动时仅注入严格 3 项白名单（动态能力一行目录 + `live-brief` + `pinned-brief`），严格零写盘；若 `--require-mount`、仓库根或 `vault/` 缺失/不可读（含 `0555` 只读目录），静默返回空输出与退出码 `0`，绝不阻断任何新对话。
+4. **第四层 · 极轻只读 `SessionStart` 钩子（`lever_secondbrain.runtime.hook` / `secondbrain hook` / `scripts/hook_session_start.py`）**：新对话启动时仅注入严格 3 项白名单（动态能力一行目录 + `live-brief` + `pinned-brief`，支持 `--format plain|json|agy`），严格零写盘；若 `--require-mount`、仓库根或 `vault/` 缺失/不可读（含 `0555` 只读目录），静默返回空输出与退出码 `0`，绝不阻断任何新对话。
 
 > **统一 `secondbrain` 命令与工作区根目录解析（`CWD` / `--root` / `SECONDBRAIN_ROOT`）**：
 > 通过 `pip install lever-secondbrain` 或 `pipx install lever-secondbrain` 安装后，下文所有 `python3 -m lever_secondbrain.<模块>` 均可用简洁的统一总命令 `secondbrain <子命令>` 替代（`secondbrain init`、`secondbrain health`、`secondbrain capture`、`secondbrain recall`、`secondbrain mcp`、`secondbrain state`、`secondbrain views`、`secondbrain knowledge`、`secondbrain safeguards`、`secondbrain backup`、`secondbrain hook` 等），并保留 5 个直接快捷命令（`secondbrain-init`、`secondbrain-mcp`、`secondbrain-health`、`secondbrain-capture`、`secondbrain-recall`）。在 wheel/`pipx` 安装态下，默认操作**当前工作目录（`CWD`）**（绝不写入 `site-packages/`）；也可随时用 `--root PATH`（子命令前后均可）、`SECONDBRAIN_ROOT` 或 `SB_REPO_ROOT` 指定个人库根目录。
@@ -45,7 +45,8 @@ python3 -m lever_secondbrain.runtime.init --install-mcp codex --apply
 # 2. 或查看零依赖插件与多宿主 MCP 模板手动接入
 ls templates/plugins/agy-secondbrain/ templates/plugins/host-mcp-examples.json
 
-# 3. 直接验证只读 SessionStart 钩子输出（plain / json）
+# 3. 直接验证只读 SessionStart 钩子输出（原生 AGY 插件用 --format agy；Claude Code/通用宿主用 --format json）
+python3 -m lever_secondbrain.runtime.hook --root "<SECONDBRAIN_REPO>" --format agy
 python3 scripts/hook_session_start.py --root "<SECONDBRAIN_REPO>" --format json
 
 # 4. 核验挂载技能零漂移（推荐软链接，或每次发版用 diff -rq 校验）
@@ -242,7 +243,7 @@ python3 -m lever_secondbrain.recall.cli manifest [--text|--json]
   1. **`age` 公钥单向冷备 + 防篡改根哈希锚定**：`lever_secondbrain.backup.cli` 仅凭公钥即可在主节点无人值守加密打包（无需在运行机留私钥），清单自动锚定 `01-记忆层` 前缀 SHA-256 根哈希（`integrity checkpoint` 先行），原生兼容受限 `rrsync` NAS 镜像；十年后单命令自包含还原（`age -d ... | zstd -d | tar -xf -`），并用 `backup verify` 在隔离沙盒完成解密与双 SHA-256 验真。
   2. **三平面策略、渐进式 OS 封存与全局 GC（`HARDENING.md`）**：`lever_secondbrain.runtime.planes` 守卫 `immutable`/`curated`/`ephemeral` 边界；可选消费级 `soft` 或专业级 `hard` OS 封存（`lever_secondbrain.runtime.seal`，提权模板见 `templates/hardening/`）在保留回灌宽限期的前提下锁定 `00-原则层/` 与 `01-记忆层/`；`planes suppress` / `planes unsuppress` 支持可逆双向门逻辑撤回与恢复；`lever_secondbrain.runtime.gc` 免疫不可变与策展平面，执行多代日志轮转、游标 `last_user_sha256` 无损压缩与只读瘦身待办单。
   3. **沙盒预演与自动回滚发版**：用 `scripts/smoke_sandbox.sh` 在隔离真实样本副本上冒烟验真，用 `scripts/deploy_pull.sh --plan` → `--apply --auto-rollback` 无痛同步生产库。
-  4. **稳态运维与四关自证门禁**：内置分源断流探针（`stale_after_hours`）、跨平台原子文件锁（`lever_secondbrain/runtime/filelock.py`）、死信与游标恢复、自定义 `.runtime/privacy_patterns.local.toml` 行业脱敏规则，以及 `release_audit.py` / `cleanroom_e2e.py` / `check_boundaries.py` / 零模型 `bench.py` 四套自证门禁。
+  4. **稳态运维与四关自证门禁**：内置分源断流探针（`stale_after_hours`）、跨平台原子文件锁（`lever_secondbrain/runtime/filelock.py`）、静默调度模式（`scripts/capture_tick.sh` 支持 `SB_CAPTURE_QUIET=1`）、死信与游标恢复、自定义 `.runtime/privacy_patterns.local.toml` 行业脱敏规则，以及 `release_audit.py` / `cleanroom_e2e.py` / `check_boundaries.py` / 零模型 `bench.py` 四套自证门禁。
 - **最小命令入口**：
   ```bash
   python3 -m lever_secondbrain.safeguards.cli integrity checkpoint --json

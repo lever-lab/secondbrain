@@ -13,7 +13,7 @@ Hard guarantees:
   - Strictly read-only (zero disk writes, even when ``.runtime/`` is writable).
   - Non-blocking fault tolerance: if ``--require-mount``, ``--root``, or vault is
     missing, unreadable, or raises any OSError/exception, emits empty output
-    (``""`` in plain mode, ``"{}"`` in json mode) and exits with code ``0``.
+    (``""`` in plain mode, ``"{}"`` in json/agy mode) and exits with code ``0``.
 """
 
 from __future__ import annotations
@@ -34,6 +34,9 @@ SESSION_START_MAX_CHARS = 2000
 def _emit(text: str, fmt: str) -> None:
     if fmt == "json":
         payload = {"additionalContext": text} if text else {}
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    elif fmt == "agy":
+        payload = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]} if text else {}
         sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     elif text:
         sys.stdout.write(text + "\n")
@@ -98,9 +101,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=("plain", "json"),
+        choices=("plain", "json", "agy"),
         default="plain",
-        help="Output format: 'plain' text or 'json' ({'additionalContext': ...})",
+        help="Output format: 'plain' text, 'json' ({'additionalContext': ...}), or 'agy' ({'injectSteps': [...]})",
     )
     return parser
 

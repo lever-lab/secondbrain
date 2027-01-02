@@ -25,6 +25,19 @@ from . import hindsight as H
 MODES = ("auto", "fts", "hindsight", "hybrid")
 DEFAULT_HEALTH_TIMEOUT = 1.0
 DEFAULT_QUERY_TIMEOUT = 300
+_TRUTHY_FLAGS = frozenset({"1", "true", "yes", "on"})
+_FALSY_FLAGS = frozenset({"0", "false", "no", "off"})
+
+
+def _hindsight_auto_enabled(explicit_base: str | None) -> bool:
+    """Return True when Hindsight probing is explicitly opted in for mode='auto'."""
+    raw_flag = os.environ.get("SB_HINDSIGHT_ENABLED", "").strip().lower()
+    if raw_flag in _FALSY_FLAGS:
+        return False
+    if raw_flag in _TRUTHY_FLAGS:
+        return True
+    env_base = os.environ.get("SB_HINDSIGHT_BASE", "").strip()
+    return bool((explicit_base and explicit_base.strip()) or env_base)
 
 _QUOTE_RE = re.compile(r"[\"'\u201c\u201d\u300c\u300d\u300e\u300f`]")
 _FILENAME_RE = re.compile(r"\.md(?:\b|#)|[A-Za-z0-9_\-\u4e00-\u9fff]+/[A-Za-z0-9_\-\u4e00-\u9fff.#]+|\w+#\w+")
@@ -170,6 +183,7 @@ def query(
     if mode not in MODES:
         raise F.StateError("mode must be one of: " + ", ".join(MODES))
     root = repo_root_of(repo_root)
+    explicit_base = base
     base = base or os.environ.get("SB_HINDSIGHT_BASE", H.DEFAULT_BASE)
     bank = bank or os.environ.get("SB_HINDSIGHT_BANK", H.DEFAULT_BANK)
     n = max(1, int(limit))
@@ -195,7 +209,7 @@ def query(
             context=int(context or 0),
         )
 
-    hs_disabled = os.environ.get("SB_HINDSIGHT_ENABLED", "").strip().lower() in ("0", "false", "no", "off")
+    hs_enabled = _hindsight_auto_enabled(explicit_base)
 
     if mode == "fts":
         engine_used = "fts"
@@ -232,7 +246,7 @@ def query(
             engine_used = "fts"
             routing_reason = auto_reason
             results = use_fts()
-        elif hs_disabled:
+        elif not hs_enabled:
             engine_used = "fts"
             routing_reason = "hindsight_disabled"
             results = use_fts()

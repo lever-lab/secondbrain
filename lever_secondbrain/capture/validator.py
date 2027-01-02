@@ -21,8 +21,14 @@ class ValidationReport:
 
 def validate_file(path: Path) -> tuple[int, list[str]]:
     errors: list[str] = []
-    text = path.read_text(encoding="utf-8")
-    lines = text.splitlines()
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    if text.endswith("\n"):
+        text = text[:-1]
+    lines = [
+        (ln[:-1] if ln.endswith("\r") else ln)
+        for ln in (text.split("\n") if text else [])
+    ]
 
     if len(lines) < 5 or lines[0] != "---":
         return 0, [f"{path.name}: missing YAML frontmatter"]

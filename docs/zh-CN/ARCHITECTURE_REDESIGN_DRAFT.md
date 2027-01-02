@@ -100,19 +100,20 @@ evolution-log.md      (演进日志.md)    只追加结构演进与规则退役�
   2. **二问物理属性**：不可变历史事件/原话 → `01-记忆层/`；可变当前现状/配置 → `02-上层空间/state/`（或单一外部台账指针，绝不双写）；逐笔精确账目 → 留在专业账本/CSV，通过只读指针或脱敏汇总快照（`record`）接通 `01`。
   3. **三问是否跨周期行为红线** → 经本人慢通道进 `00-原则层/`。
 
-### 4.3 不可变账本 vs 动态活指针（准入判定表）
+### 4.3 三平面策略 `PlanePolicy`（`immutable` / `curated` / `ephemeral`）与准入判定表（`ADR-13`）
 
-> **开源微内核分权原则（机制归内核，归属由用户 DIY）**：稳定内核只固化物理分离的两块底座——**不可变记忆层（`01-记忆层/`）** 与 **可变活动层（`02-上层空间/`，含 `live-notes/` 与 `asset://`）**；**具体哪款笔记软件或哪类目录永久锁定、哪类归活动可变，完全交由用户按自身习惯 DIY 决定**（例如同一款备忘录，有人当活动草稿箱走 `sink="live_notes"`，有人当定稿日记走 `sink="local"`）。接入任何新数据源前，Agent 必须主动提醒用户先明确归属，避免把活动草稿与永久档案混装。
+> **开源微内核分权原则（机制归内核，归属由用户 DIY）**：依据 `ADR-13`，稳定内核通过 `lever_secondbrain.runtime.planes`（`PlanePolicy`）动态强约束三个显式物理平面——**不可变平面 `immutable`**（`00-原则层/`、`01-记忆层/`、受保护区）、**策展平面 `curated`**（`02-上层空间/` 下慢演进的人类策展资产，如 `正式认知/`、`待验假设池.md`、`活备忘录/`、`资产与资料/`、`防呆与复盘/`、`实时偏好与当前配置.md`）与**派生临时平面 `ephemeral`**（可重算派生视图、`fts5.sqlite`/`upper_fts.sqlite`、日志与临时缓存）。**具体哪款笔记软件或哪类目录归属哪个平面完全交由用户 DIY 决定**（可通过 `.runtime/paths.local.toml` 或 `.runtime/hardening.toml` 的 `[planes]` 覆写），绝不由内核硬编码。受控跨平面流转（`views.cli promote`、`planes suppress|unsuppress`、`seal extract-out|redact`）、渐进式可选 `soft`/`hard` OS 封存（`lever_secondbrain.runtime.seal`）、可选 1.5 层策展 Git（`views.cli init-curated-git`）及仅作用派生平面的生命周期清理 GC（`lever_secondbrain.runtime.gc`）详见 [`HARDENING.md`](HARDENING.md)。
 
 判断新资料该进 `01-记忆层` 还是挂 `02-上层空间`，唯一准绳是 **「这份内容写完后还会不会原地修改」**，而非文件格式：
 
-| 数据形态 | 是否会原地修改 / 淘汰 | 唯一归宿 | 机制与巡检 |
+| 数据形态 | 是否会原地修改 / 淘汰 | 所属平面与唯一归宿 | 机制与巡检 |
 | --- | --- | --- | --- |
-| **一次性历史表达与事实**（AI 对话、历史日记、定稿文章、精选历史剪藏） | 否（写完即定格） | `01-记忆层/`（纯文本） | `writer.py` 严格只追加、不可删改、`entry_id` 幂等去重；`lever_secondbrain/safeguards/integrity.py` 纯文本前缀 SHA-256 防篡改链校验并随加密冷备清单锚定根哈希 |
-| **静态历史二进制证据**（历史录音 mp3、定格图片/扫描件） | 否（原件不该再改） | 外置媒体仓 + `01-记忆层/` 中写 `media://` 指针 | `lever_secondbrain/media/` 只读解引用，`health` 与 `monthly.sh`（`media-audit`）自动巡检断链（不纳入 `01-记忆层` 纯文本指纹链） |
-| **可变活备忘录与工作清单**（苹果备忘录草稿、待办清单、持续编辑的便签） | **是**（原地更新或软归档；完成后可单向封存） | `02-上层空间/事实与状态/活备忘录/`（`live-notes/`） | `sink="live_notes"` 一对一原子原地镜像；上游删除时软归档至 `_archived/`（绝不物理删）；命中 `freeze_folders` 或执行 `state.cli live-notes freeze` 单向幂等封存入 `01-记忆层/`；活跃区自动纳入 `upper_fts.sqlite` 的 `live_notes` 层 |
-| **持续演进的活文档与外部台账**（硬件/财务台账、项目文档、SOP、长期知识库） | **是**（会更新、替换、退役） | 留在对应外部目录 + `02-上层空间/资产与资料/` 登记 `asset://` 动态指针 | `lever_secondbrain/assets/` 管 `working`→`evergreen`→`superseded`/`retired` 生命周期，`monthly.sh`（`assets-audit`）巡检 |
-| **个人活状态与可证伪认知**（实时偏好、正式认知页、事件最新态） | **是**（随新证据演进） | `02-上层空间/{事实与状态,个人认知}` | `pref set` 快通道、`cognition revise/supersede` 保留演进轨迹 |
+| **一次性历史表达与事实**（AI 对话、历史日记、定稿文章、精选历史剪藏） | 否（写完即定格） | **`immutable`** · `01-记忆层/`（纯文本） | `writer.py` 严格只追加、不可删改、`entry_id` 幂等去重；`lever_secondbrain/safeguards/integrity.py` 前缀 SHA-256 防篡改链；可选 `lever_secondbrain.runtime.seal`（`soft`/`hard` 系统级封存）；双向门逻辑撤回/恢复经 `planes suppress`/`unsuppress` |
+| **静态历史二进制证据**（历史录音 mp3、定格图片/扫描件） | 否（原件不该再改） | **`immutable`** 指针 · 外置媒体仓 + `01-记忆层/` 中写 `media://` 指针 | `lever_secondbrain/media/` 只读解引用，`health` 与 `monthly.sh`（`media-audit`）自动巡检断链（不纳入 `01-记忆层` 纯文本指纹链） |
+| **可变活备忘录与工作清单**（苹果备忘录草稿、待办清单、持续编辑的便签） | **是**（原地更新或软归档；完成后可单向封存） | **`curated`** · `02-上层空间/事实与状态/活备忘录/`（`live-notes/`） | `sink="live_notes"` 一对一原子原地镜像；上游删除时软归档至 `_archived/`（绝不物理删）；命中 `freeze_folders`、执行 `state.cli live-notes freeze` 或 `views.cli promote` 单向幂等封存入 `01-记忆层/`；活跃区自动纳入 `upper_fts.sqlite` 的 `live_notes` 层 |
+| **持续演进的活文档与外部台账**（硬件/财务台账、项目文档、SOP、长期知识库） | **是**（会更新、替换、退役） | **`curated`** · 留在对应外部目录 + `02-上层空间/资产与资料/` 登记 `asset://` 动态指针 | `lever_secondbrain/assets/` 管 `working`→`evergreen`→`superseded`/`retired` 生命周期，`monthly.sh`（`assets-audit`）巡检；可选 1.5 层策展 Git（`views.cli init-curated-git`） |
+| **个人活状态与可证伪认知**（实时偏好、正式认知页、事件最新态） | **是**（随新证据演进） | **`curated`** · `02-上层空间/{事实与状态,个人认知}` | `pref set` 快通道、`cognition revise/supersede` 保留演进轨迹；`views/builder.py` 覆盖 `curated` 文件前强制校验派生标记头 |
+| **派生视图、FTS5 索引、日志与缓存**（每日事记、时间轴、`fts5.sqlite`、`upper_fts.sqlite`、日志） | **是**（可销毁重算） | **`ephemeral`** · `02-上层空间/事实与状态/{每日事记,时间轴}` 与 `.runtime/` | 随时可从原始底座重算；由安全默认 `lever_secondbrain.runtime.gc`（`status`/`run`/`checklist`/`rotate-logs`）治理，绝不触碰 `immutable` 与 `curated` 平面 |
 
 ## 5. 第二层：`02-上层空间/`（3 核心 + N 扩展与升级后的 7 条硬规则）
 
@@ -198,7 +199,7 @@ evolution-log.md      (演进日志.md)    只追加结构演进与规则退役�
 
 - **统一读/调用层与纯标准库 stdio MCP（`lever_secondbrain/recall/`、`lever_secondbrain/mcp/`）**：
   - 独立轻量上层空间 FTS5 索引（`.runtime/state/upper_fts.sqlite`，由 `nightly.sh` 的 `upper-index` 刷新，只读沙箱自动降级 `:memory:` 内存建库）与 `01-记忆层` FTS5 互补解耦、互不破坏。
-  - 各端 Agent 统一收敛至 **5 个语义原语**，由纯标准库 stdio MCP Server（`lever_secondbrain.mcp.server`）与 CLI 回退（`lever_secondbrain.recall.cli`）暴露：`sb_brief`（开场定位）、`sb_recall`（严格分栏与权威排序全层召回）、`sb_preflight`（行动前防呆/原则检查）、`sb_trace`（精确原文/时间轴回溯）与 `sb_capture`（仅限双向门快通道随手记/实时偏好写入）。
-  - 配套严格只读 `SessionStart` 钩子（`scripts/hook_session_start.py`）、零依赖插件模板（`templates/plugins/`）与无隐私元数据审计日志（`.runtime/logs/recall_audit.jsonl`，经 `lever_secondbrain.runtime.health --recent-reads 10` 查看）。
+  - 各端 Agent 统一收敛至 **5 个语义原语**，由纯标准库 stdio MCP Server（`lever_secondbrain.mcp.server`）与 CLI 回退（`lever_secondbrain.recall.cli`）暴露：`sb_brief`（开场定位）、`sb_recall`（严格分栏与权威排序全层召回）、`sb_preflight`（行动前防呆/原则检查）、`sb_trace`（精确原文/时间轴回溯，含 `sb_trace(mode="daily")` 摘要 + 增量 + `live_fallback`）与 `sb_capture`（仅限双向门快通道随手记/实时偏好写入）。
+  - 配套严格只读 `SessionStart` 钩子（`secondbrain hook` / `lever_secondbrain.runtime.hook`，支持 `plain|json|agy` 输出格式，并保留 `scripts/hook_session_start.py`）、三平面加固与清理 CLI（`planes`、`seal`、`gc`、`views.cli init-curated-git`）、零依赖插件模板（`templates/plugins/`）与无隐私元数据审计日志（`.runtime/logs/recall_audit.jsonl`，经 `lever_secondbrain.runtime.health --recent-reads 10` 查看）。
 - **协议优先、客户端无关**：通过四个通用插座适配大众聊天 App、桌面 Agent、命令行编程工具与纯 Markdown 笔记生态：① 统一 `CaptureEntry` 与 `writer.py` 写入插座；② 纯标准库 stdio MCP / 本地 CLI / `SKILL.md`；③ 可便携导出的上下文包；④ 纯 Markdown 原生兼容。
 - **开放核心与价值观中立**：`SecondBrain` 保持 100% 开源，代码、文件名与 `templates/vault/` 空白骨架均为纯英文且零预填个人价值观（由 `check_boundaries.py` 自动守门），个人原则、私有库与可选外部扩展物理隔离。详见 [GOVERNANCE_AND_CHANNELS.md](GOVERNANCE_AND_CHANNELS.md) 与 [ROADMAP.md](ROADMAP.md)。

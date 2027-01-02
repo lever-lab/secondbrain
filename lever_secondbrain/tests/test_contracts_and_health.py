@@ -31,12 +31,46 @@ def _declared_subcommands(module_name: str) -> set[str]:
     mod = importlib.import_module(module_name)
     src_path = Path(mod.__file__ or "")
     tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+
+    def _assigned_names(node: ast.AST) -> list[str]:
+        if isinstance(node, ast.Assign):
+            return [t.id for t in node.targets if isinstance(t, ast.Name)]
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            return [node.target.id]
+        return []
+
+    root_parsers: set[str] = set()
+    for node in ast.walk(tree):
+        val = getattr(node, "value", None)
+        if isinstance(val, ast.Call):
+            fn = val.func
+            if (
+                (isinstance(fn, ast.Attribute) and fn.attr == "ArgumentParser")
+                or (isinstance(fn, ast.Name) and fn.id == "ArgumentParser")
+            ):
+                root_parsers.update(_assigned_names(node))
+
+    top_subparser_vars: set[str] = set()
+    for node in ast.walk(tree):
+        val = getattr(node, "value", None)
+        if isinstance(val, ast.Call):
+            fn = val.func
+            if (
+                isinstance(fn, ast.Attribute)
+                and fn.attr == "add_subparsers"
+                and isinstance(fn.value, ast.Name)
+                and fn.value.id in root_parsers
+            ):
+                top_subparser_vars.update(_assigned_names(node))
+
     found: set[str] = set()
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "add_parser"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in top_subparser_vars
             and node.args
             and isinstance(node.args[0], ast.Constant)
             and isinstance(node.args[0].value, str)
@@ -58,7 +92,9 @@ class ContractRegistryDriftTests(unittest.TestCase):
                 self.assertTrue(callable(getattr(mod, "main", None)), f"{mod_name}.main missing")
                 actual_cmds = _declared_subcommands(mod_name)
                 missing = sorted(set(expected_cmds) - actual_cmds)
+                extra = sorted(actual_cmds - set(expected_cmds))
                 self.assertEqual(missing, [], f"{mod_name} missing declared subcommands: {missing}")
+                self.assertEqual(extra, [], f"{mod_name} has unregistered top-level subcommands: {extra}")
             for skill_rel in pipe.skills:
                 self.assertTrue((REPO / skill_rel).is_file(), f"missing skill: {skill_rel}")
             self.assertTrue(pipe.modes, f"{pipe.name} has empty modes")
@@ -113,6 +149,42 @@ class ContractRegistryDriftTests(unittest.TestCase):
         help_text = CLI._format_help()
         for cmd in ("planes", "seal", "gc"):
             self.assertIn(cmd, help_text)
+
+    def test_hook_format_agy_emits_inject_steps_and_empty_dict_on_missing_root(self) -> None:
+        import contextlib
+        import io
+        from lever_secondbrain.runtime import hook as runtime_hook
+
+        with tempfile.TemporaryDirectory() as td:
+            root = (Path(td) / "repo").resolve()
+            (root / "lever_secondbrain").mkdir(parents=True)
+            (root / "vault" / "01-memory").mkdir(parents=True)
+            (root / "vault" / "02-spaces" / "state").mkdir(parents=True)
+            (root / ".runtime" / "state").mkdir(parents=True)
+            shutil.copy2(REPO / "lever_secondbrain" / "paths.toml", root / "lever_secondbrain" / "paths.toml")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = runtime_hook.main(["--root", str(root), "--format", "agy"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertIn("injectSteps", payload)
+            self.assertEqual(len(payload["injectSteps"]), 1)
+            msg = payload["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("[Manifest]", msg)
+
+            missing = Path(td) / "does-not-exist"
+            buf_empty = io.StringIO()
+            with contextlib.redirect_stdout(buf_empty):
+                rc_empty = runtime_hook.main(["--root", str(root), "--require-mount", str(missing), "--format", "agy"])
+            self.assertEqual(rc_empty, 0)
+            self.assertEqual(json.loads(buf_empty.getvalue()), {})
+
+            buf_missing_root = io.StringIO()
+            with contextlib.redirect_stdout(buf_missing_root):
+                rc_missing = runtime_hook.main(["--root", str(missing), "--format", "agy"])
+            self.assertEqual(rc_missing, 0)
+            self.assertEqual(json.loads(buf_missing_root.getvalue()), {})
 
 
 class HealthContractMonitoringTests(unittest.TestCase):

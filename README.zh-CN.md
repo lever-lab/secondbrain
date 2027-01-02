@@ -331,6 +331,6 @@ python3 scripts/bench.py --entries 100000
 - [`docs/zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md`](docs/zh-CN/ARCHITECTURE_REDESIGN_DRAFT.md) — 两层数据 + 跨层控制面架构与红线
 - [`docs/zh-CN/HARDENING.md`](docs/zh-CN/HARDENING.md) — 三平面 `PlanePolicy`、跨平面流转、渐进式 `soft`/`hard` OS 封存与生命周期 GC
 - [`docs/zh-CN/DEPLOYMENT.md`](docs/zh-CN/DEPLOYMENT.md) — 单机/多机部署、自建中继模板（`templates/relay/`）与搬家指南
-- [`docs/zh-CN/ROADMAP.md`](docs/zh-CN/ROADMAP.md) — 三条黄金闭环、`v0.1.x` 已交付基线、非目标边界与 `v0.2+` 方向
+- [`docs/zh-CN/ROADMAP.md`](docs/zh-CN/ROADMAP.md) — 三条黄金闭环、`v0.2.x` 已交付基线、非目标边界与 `v0.2.x+` / `v0.3+` 方向
 - [`docs/zh-CN/README.md`](docs/zh-CN/README.md) — 文档总索引（含按场景解锁路由表、全部模块规范、ADR 与历史归档）
 - [`CHANGELOG.md`](CHANGELOG.md) — 版本发布记录

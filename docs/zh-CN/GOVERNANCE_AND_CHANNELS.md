@@ -24,7 +24,7 @@
 | 内容 | ① 实时偏好与当前运行配置；② 即时灵感与待验假设 | ① `00-个人总原则.md`；② `00-Agent总规则.md`；③ `00-原则层/细分原则/`；④ 正式认知与领域知识 |
 | 谁能写 | 任何一般 Agent，**只能通过受控 CLI 或技能**，不得手改整文件 | 一般 Agent 只读；引擎只产候选；最终落盘由单一治理入口执行 |
 | 生效速度 | 秒级；下一个查询第二大脑的 Agent 紧随原则层后读到 | 按日或更慢；宁干净勿求快 |
-| 安全护栏 | 独占 `flock`、带时区时间戳、来源 Agent、只追加变更记录、随时回滚 | 展示完整 diff → 本人明确拍板 → 落盘 → 记入 `vault/演进日志.md` |
+| 安全护栏 | 跨平台独占文件锁（`filelock.py`）、带时区时间戳、来源 Agent、只追加变更记录、随时回滚 | 展示完整 diff → 本人明确拍板 → 落盘 → 记入 `vault/演进日志.md` |
 
 ### 2.1 快通道：实时偏好与当前运行配置
 
@@ -118,7 +118,7 @@
 
 | 命令 | 行为 |
 | --- | --- |
-| `pref set <key> "<value>" --source <agent> [--note <text>] [--dry-run] [--vault PATH]` | 在独占 `flock` 下按 key 写入或覆盖，记录带时区时间戳、来源与旧值到只追加历史，并刷新 `.runtime/state/live-brief.md`；重复相同值返回 `unchanged`。 |
+| `pref set <key> "<value>" --source <agent> [--note <text>] [--dry-run] [--vault PATH]` | 在跨平台独占文件锁（`filelock.py`）下按 key 写入或覆盖，记录带时区时间戳、来源与旧值到只追加历史，并刷新 `.runtime/state/live-brief.md`；重复相同值返回 `unchanged`。 |
 | `pref get <key>` | 输出当前生效值、时间戳与来源；key 不存在或已归档时非零退出。 |
 | `pref list [--all]` | 输出当前生效偏好（`--all` 含已归档 key）。 |
 | `pref unset <key> --source <agent> [--dry-run]` | 标为归档并追加历史行，绝不删除历史。 |

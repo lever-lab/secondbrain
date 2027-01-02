@@ -16,12 +16,14 @@ fi
 
 TASK="$1"
 shift 2
-ROOT="${SB_REPO_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-cd "$ROOT"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="${SB_REPO_ROOT:-${SECONDBRAIN_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}}"
+export SB_REPO_ROOT="${REPO_ROOT}"
+cd "${REPO_ROOT}"
 
-PYTHON_BIN="${SB_PYTHON:-/usr/bin/python3}"
-if [ ! -x "$PYTHON_BIN" ]; then
+PYTHON_BIN="${SB_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}"
+if [ ! -x "${PYTHON_BIN}" ]; then
   PYTHON_BIN="python3"
 fi
 
-exec "$PYTHON_BIN" -m lever_secondbrain.runtime.jobs run "$TASK" -- "$@"
+exec "${PYTHON_BIN}" -m lever_secondbrain.runtime.jobs run "${TASK}" -- "$@"

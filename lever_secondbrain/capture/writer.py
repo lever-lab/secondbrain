@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import stat
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -134,12 +135,15 @@ SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff._-]+")
 def escape_entry_body(body: str) -> str:
     """Bijectively escape body lines that collide with the canonical entry heading.
 
+    Normalizes CRLF and bare CR to LF before line splitting so bare CR can never
+    smuggle a canonical entry heading; preserves U+2028/U+2029/U+0085 verbatim.
     Stateless per line so unclosed Markdown fences in one entry can never swallow
     subsequent entry headers in the same daily archive.
     """
+    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
     return "\n".join(
         ("\\" + line) if COLLIDING_BODY_LINE_RE.match(line) else line
-        for line in body.split("\n")
+        for line in normalized.split("\n")
     )
 
 
@@ -359,11 +363,13 @@ def _existing_ids(path: Path) -> set[str]:
     if not path.is_file():
         return set()
     ids: set[str] = set()
-    with path.open("r", encoding="utf-8") as f:
-        for line in f:
-            m = ID_LINE_RE.match(line)
-            if m:
-                ids.add(m.group(1))
+    with path.open("r", encoding="utf-8", newline="") as f:
+        text = f.read()
+    for raw_line in text.split("\n"):
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        m = ID_LINE_RE.match(line)
+        if m:
+            ids.add(m.group(1))
     return ids
 
 
@@ -407,25 +413,40 @@ def _update_cursors_batch(
         return
     cursors_dir.mkdir(parents=True, exist_ok=True)
     state_path = cursors_dir / "capture-state.json"
-    state: dict[str, dict[str, str]] = {}
-    if state_path.is_file():
+    lock_path = cursors_dir / "capture-state.lock"
+    with file_lock(lock_path):
+        state: dict[str, dict[str, str]] = {}
+        if state_path.is_file():
+            try:
+                loaded = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    state = loaded
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                state = {}
+        for cursor_key, (entry_id, rel_file, ts) in updates.items():
+            state[cursor_key] = {
+                "last_entry_id": entry_id,
+                "last_file": rel_file,
+                "last_timestamp": ts.isoformat(),
+            }
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(cursors_dir),
+            prefix=".capture-state.",
+            suffix=".tmp",
+        )
+        tmp_path = Path(tmp_name)
         try:
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            state = {}
-    for cursor_key, (entry_id, rel_file, ts) in updates.items():
-        state[cursor_key] = {
-            "last_entry_id": entry_id,
-            "last_file": rel_file,
-            "last_timestamp": ts.isoformat(),
-        }
-    tmp = state_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, state_path)
-
-
-def _update_cursor(cursors_dir: Path, cursor_key: str, entry_id: str, rel_file: str, ts: dt.datetime) -> None:
-    _update_cursors_batch(cursors_dir, {cursor_key: (entry_id, rel_file, ts)})
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, state_path)
+        except BaseException:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            raise
 
 
 SUPPRESSED_IDS_FILENAME = "capture_suppressed_ids.txt"
@@ -492,7 +513,7 @@ def append_entries(entries: list[CaptureEntry], repo_root: Path | None = None) -
     results: list[WriteResult | None] = [None] * len(entries)
     for dest, group in by_dest.items():
         dest.parent.mkdir(parents=True, exist_ok=True)
-        lock_key = hashlib.sha256(str(dest).encode("utf-8")).hexdigest()[:16]
+        lock_key = hashlib.sha256(str(dest.resolve(strict=False)).encode("utf-8")).hexdigest()[:16]
         lock_path = lock_dir / f"capture-{lock_key}.lock"
         with file_lock(lock_path):
             existing = _existing_ids(dest)

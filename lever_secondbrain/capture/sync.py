@@ -12,13 +12,16 @@ import datetime as dt
 import json
 import os
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
 
 from lever_secondbrain.capture.adapters.dialogue import load_records, parse_timestamp
+from lever_secondbrain.capture.adapters.platforms.common import read_jsonl_text
 from lever_secondbrain.capture.validator import validate_file
 from lever_secondbrain.capture.writer import VALID_ROLES, CaptureEntry, append_entry, load_paths, sanitize_slug
+from lever_secondbrain.runtime.filelock import file_lock
 from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
 PACKET_SCHEMA = "sb-packet-v1"
@@ -124,40 +127,58 @@ def _unique_dest(folder: Path, name: str) -> Path:
     return dest
 
 
-def ingest_incoming(
-    incoming_dir: Path | None = None,
-    repo_root: Path | None = None,
-    dry_run: bool = False,
+def write_packet_atomic(dest_dir: Path, filename: str, content: str) -> Path:
+    """Atomically write a packet file into ``dest_dir`` via mkstemp + os.replace."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / filename
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(dest_dir),
+        prefix=f".{filename}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, dest)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return dest
+
+
+def _ingest_incoming_body(
+    incoming: Path,
+    repo_root: Path | None,
+    dry_run: bool,
+    report: dict[str, Any],
 ) -> dict[str, Any]:
-    """Hub: ingest every incoming/<machine_id>/*.jsonl through writer.py, idempotently."""
-    incoming = incoming_dir or default_incoming_dir(repo_root)
-    report: dict[str, Any] = {
-        "dry_run": dry_run,
-        "files_scanned": 0,
-        "records": 0,
-        "written": 0,
-        "duplicates": 0,
-        "would_write": 0,
-        "files_processed": 0,
-        "files_failed": 0,
-        "validation_passed": 0,
-        "validation_failed": 0,
-        "errors": [],
-    }
-    if not incoming.is_dir():
-        return report | {"ok": True}
     touched: set[Path] = set()
     for packet_file in sorted(incoming.glob("*/*.jsonl")):
         machine = packet_file.parent.name
         if machine.startswith("_"):
             continue
-        report["files_scanned"] += 1
-        file_errors: list[str] = []
         try:
-            records = load_records(packet_file.read_text(encoding="utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
+            raw_text = read_jsonl_text(packet_file)
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError) as exc:
+            report["files_scanned"] += 1
             records = []
-            file_errors.append(f"{machine}/{packet_file.name}: unreadable packet file ({exc})")
+            file_errors = [f"{machine}/{packet_file.name}: unreadable packet file ({exc})"]
+        else:
+            report["files_scanned"] += 1
+            file_errors = []
+            try:
+                records = load_records(raw_text)
+            except ValueError as exc:
+                records = []
+                file_errors.append(f"{machine}/{packet_file.name}: unreadable packet file ({exc})")
         for index, record in enumerate(records, start=1):
             report["records"] += 1
             try:
@@ -186,7 +207,10 @@ def ingest_incoming(
             report["files_processed"] += 1
             dest_dir = incoming / "_processed" / machine
         dest_dir.mkdir(parents=True, exist_ok=True)
-        os.replace(packet_file, _unique_dest(dest_dir, packet_file.name))
+        try:
+            os.replace(packet_file, _unique_dest(dest_dir, packet_file.name))
+        except FileNotFoundError:
+            pass
     for path in sorted(touched):
         _, errs = validate_file(path)
         if errs:
@@ -196,6 +220,35 @@ def ingest_incoming(
             report["validation_passed"] += 1
     report["ok"] = not report["errors"]
     return report
+
+
+def ingest_incoming(
+    incoming_dir: Path | None = None,
+    repo_root: Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Hub: ingest every incoming/<machine_id>/*.jsonl through writer.py, idempotently."""
+    incoming = incoming_dir or default_incoming_dir(repo_root)
+    report: dict[str, Any] = {
+        "dry_run": dry_run,
+        "files_scanned": 0,
+        "records": 0,
+        "written": 0,
+        "duplicates": 0,
+        "would_write": 0,
+        "files_processed": 0,
+        "files_failed": 0,
+        "validation_passed": 0,
+        "validation_failed": 0,
+        "errors": [],
+    }
+    if not incoming.is_dir():
+        return report | {"ok": True}
+    if dry_run:
+        return _ingest_incoming_body(incoming, repo_root, dry_run, report)
+    lock_path = load_paths(repo_root)["runtime"] / "locks" / "ingest.lock"
+    with file_lock(lock_path):
+        return _ingest_incoming_body(incoming, repo_root, dry_run, report)
 
 
 class HubUnreachable(Exception):
@@ -302,8 +355,6 @@ def flush_outbox(
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Push queued outbox/<machine_id>/*.jsonl to the hub; move flushed files to outbox/_flushed/."""
-    from lever_secondbrain.capture.adapters.dialogue import load_records
-
     outbox = outbox_dir or default_outbox_dir(repo_root)
     report: dict[str, Any] = {
         "dry_run": dry_run, "files": 0, "records": 0, "flushed_files": 0,
@@ -317,7 +368,7 @@ def flush_outbox(
             continue
         report["files"] += 1
         try:
-            records = load_records(packet_file.read_text(encoding="utf-8"))
+            records = load_records(read_jsonl_text(packet_file))
         except (ValueError, UnicodeDecodeError, OSError) as exc:
             report["failed_files"] += 1
             report["errors"].append(f"{machine}/{packet_file.name}: unreadable ({exc})")

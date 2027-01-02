@@ -630,7 +630,8 @@ class UnifiedQueryTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_auto_fallback_when_hindsight_unreachable(self) -> None:
-        with mock.patch.object(H, "health", return_value={"reachable": False, "error": "refused"}):
+        with mock.patch.dict(os.environ, {"SB_HINDSIGHT_ENABLED": "1"}), \
+                mock.patch.object(H, "health", return_value={"reachable": False, "error": "refused"}):
             rep = UQ.query("alpha", mode="auto", repo_root=self.root)
         self.assertEqual(rep["mode_requested"], "auto")
         self.assertEqual(rep["engine_used"], "fts")
@@ -665,7 +666,8 @@ class UnifiedQueryTests(unittest.TestCase):
                 return 200, '{"status":"ok"}'
             return 200, json.dumps(payload)
 
-        with mock.patch.object(H, "_http", side_effect=fake_http):
+        with mock.patch.dict(os.environ, {"SB_HINDSIGHT_ENABLED": "1"}), \
+                mock.patch.object(H, "_http", side_effect=fake_http):
             hs_rep = UQ.query("tell me about the project timeline", mode="auto", repo_root=self.root)
         self.assertEqual(hs_rep["engine_used"], "hindsight")
         self.assertEqual(hs_rep["routing_reason"], "semantic_or_timeline")

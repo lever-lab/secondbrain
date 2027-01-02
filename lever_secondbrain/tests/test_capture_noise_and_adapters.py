@@ -761,5 +761,359 @@ class AdapterAndPipelineNoiseTests(unittest.TestCase):
         self.assertEqual(len(cr_stdin_rep["errors"]), 1)
 
 
+class CaptureScriptsAndIntegrityHardeningTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.root = make_repo(self.base)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_writer_validator_and_existing_ids_line_separator_and_bare_cr_safety(self) -> None:
+        from lever_secondbrain.capture import validator as V
+        from lever_secondbrain.capture import writer as W
+
+        ls = "\u2028"
+        ps = "\u2029"
+        nel = "\u0085"
+        smuggled_header = "## [10:00] user · id:smuggled-001"
+
+        # 1. Bare CR before a colliding header is normalized to LF and escaped; U+2028/U+2029/U+0085 preserved.
+        raw_body = f"alpha\r{smuggled_header}\r\nbeta{ls}{smuggled_header}{ps}gamma{nel}delta"
+        escaped = W.escape_entry_body(raw_body)
+        self.assertNotIn("\r", escaped)
+        self.assertIn(f"\n\\{smuggled_header}\n", escaped)
+        self.assertIn(f"beta{ls}{smuggled_header}{ps}gamma{nel}delta", escaped)
+        # Roundtrip via unescape_entry_body preserves the normalized content losslessly.
+        restored = W.unescape_entry_body(escaped)
+        self.assertEqual(
+            restored,
+            f"alpha\n{smuggled_header}\nbeta{ls}{smuggled_header}{ps}gamma{nel}delta",
+        )
+
+        # 2. End-to-end append_entry -> _existing_ids -> validate_file sees ONLY the real entry id.
+        res = W.append_entry(
+            CaptureEntry(
+                timestamp=dt.datetime(2026, 12, 28, 10, 0, 0),
+                source="hardening",
+                role="user",
+                content=raw_body,
+                kind="dialogue",
+                entry_id="real-001",
+            ),
+            repo_root=self.root,
+        )
+        self.assertEqual(res.status, "written")
+        self.assertEqual(W._existing_ids(res.path), {"real-001"})
+        count, errs = V.validate_file(res.path)
+        self.assertEqual(count, 1)
+        self.assertEqual(errs, [])
+
+        # 3. Raw pre-existing file containing bare CR + smuggled header (without LF) must NOT
+        #    be misparsed as an entry heading by _existing_ids or validate_file.
+        raw_md = self.root / "vault" / "01-memory" / "dialogue" / "2026-12-28__rawcr.md"
+        raw_md.parent.mkdir(parents=True, exist_ok=True)
+        raw_md.write_bytes(
+            (
+                "---\nschema: sb-mem-v2\ndate: 2026-12-28\nsource: rawcr\nstream: dialogue\n---\n\n"
+                "## [10:00] user · id:real-raw-1\n"
+                f"prefix\r{smuggled_header}\n"
+                f"u2028prefix{ls}{smuggled_header}\n"
+            ).encode("utf-8")
+        )
+        self.assertEqual(W._existing_ids(raw_md), {"real-raw-1"})
+        raw_count, raw_errs = V.validate_file(raw_md)
+        self.assertEqual(raw_count, 1)
+        self.assertEqual(raw_errs, [])
+
+        # 4. _update_cursors_batch creates capture-state.lock and preserves sibling keys.
+        cursors_dir = self.root / ".runtime" / "cursors"
+        W._update_cursors_batch(
+            cursors_dir,
+            {"src-a": ("e1", "dialogue/a.md", dt.datetime(2026, 12, 28, 10, 0, 0))},
+        )
+        W._update_cursors_batch(
+            cursors_dir,
+            {"src-b": ("e2", "dialogue/b.md", dt.datetime(2026, 12, 28, 10, 5, 0))},
+        )
+        self.assertTrue((cursors_dir / "capture-state.lock").exists())
+        state = json.loads((cursors_dir / "capture-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(state.keys()), {"hardening", "src-a", "src-b"})
+
+    def test_dsh_headerless_row0_preserved_and_generic_rejects_bare_cr(self) -> None:
+        from lever_secondbrain.capture.adapters.platforms.generic import GenericDialogueAdapter
+
+        dsh_dir = self.base / "dsh_headerless" / "sess-no-header"
+        dsh_dir.mkdir(parents=True)
+        (dsh_dir / "session.jsonl").write_text(
+            jsonl([
+                {
+                    "type": "user/message",
+                    "seq": 1,
+                    "time": 1798300001000,
+                    "data": {
+                        "id": "u0",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "first row without session header"}],
+                        "source": {"kind": "user"},
+                    },
+                },
+                {
+                    "type": "assistant/message",
+                    "seq": 2,
+                    "time": 1798300002000,
+                    "data": {
+                        "message": {
+                            "id": "a0",
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "reply to headerless row 0"}],
+                        }
+                    },
+                },
+            ]),
+            encoding="utf-8",
+        )
+        parsed = DshAdapter().parse_path(dsh_dir)
+        self.assertEqual(parsed.errors, [])
+        self.assertEqual(
+            [(e.role, e.session, e.content) for e in parsed.entries],
+            [
+                ("user", "sess-no-header", "first row without session header"),
+                ("assistant", "sess-no-header", "reply to headerless row 0"),
+            ],
+        )
+
+        # GenericDialogueAdapter must read with read_jsonl_text so bare CR is never split into 2 records.
+        gen_cr = self.base / "generic_bare_cr.jsonl"
+        gen_cr.write_bytes(
+            (
+                json.dumps({"timestamp": "2026-12-28T10:00:00", "role": "user", "content": "one"})
+                + "\r"
+                + json.dumps({"timestamp": "2026-12-28T10:00:01", "role": "user", "content": "two"})
+                + "\n"
+            ).encode("utf-8")
+        )
+        gen_res = GenericDialogueAdapter().parse_path(gen_cr)
+        self.assertEqual(gen_res.entries, [])
+        self.assertEqual(len(gen_res.errors), 1)
+
+    def test_cli_to_utc_datetime_naive_local_and_concurrent_cursor_preservation(self) -> None:
+        from unittest import mock
+        from lever_secondbrain.capture import cursor as C
+
+        naive = dt.datetime(2026, 12, 28, 12, 0, 0)
+        expected_utc = naive.astimezone().astimezone(dt.timezone.utc)
+        self.assertEqual(capture_cli._to_utc_datetime(naive), expected_utc)
+
+        aware_plus8 = dt.datetime(2026, 12, 28, 12, 0, 0, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+        self.assertEqual(
+            capture_cli._to_utc_datetime(aware_plus8),
+            dt.datetime(2026, 12, 28, 4, 0, 0, tzinfo=dt.timezone.utc),
+        )
+
+        # Simulate another adapter updating capture_cursor.json while run_adapter is mid-flight.
+        src_a = self.base / "src_a.jsonl"
+        src_b = self.base / "src_b.jsonl"
+        src_a.write_text(
+            jsonl([{"id": "ca-1", "timestamp": "2026-12-28T10:00:00", "role": "user", "content": "alpha"}]),
+            encoding="utf-8",
+        )
+        src_b.write_text(
+            jsonl([{"id": "cb-1", "timestamp": "2026-12-28T10:01:00", "role": "user", "content": "beta"}]),
+            encoding="utf-8",
+        )
+        orig_append_entries = capture_cli.append_entries
+        injected = {"done": False}
+
+        def concurrent_writer_side_effect(*args, **kwargs):
+            res = orig_append_entries(*args, **kwargs)
+            if not injected["done"]:
+                injected["done"] = True
+                sig_b = C.file_signature(src_b)
+                C.update_cursor(
+                    self.root,
+                    lambda st: C.mark_done(st, "codex", src_b, sig_b),
+                    fail_on_corrupt=False,
+                )
+            return res
+
+        with mock.patch.object(capture_cli, "append_entries", side_effect=concurrent_writer_side_effect):
+            rep = capture_cli.run_adapter("dialogue", src_a, repo_root=self.root, use_cursor=True)
+        self.assertTrue(rep["ok"], rep)
+        self.assertEqual(rep["written"], 1)
+
+        final_cursor = C.load_cursor(self.root)
+        self.assertIn(C.cursor_key("dialogue", src_a), final_cursor["files"])
+        self.assertIn(C.cursor_key("codex", src_b), final_cursor["files"])
+
+    def test_sync_bare_cr_handling_write_packet_atomic_and_locked_ingest(self) -> None:
+        from unittest import mock
+        from lever_secondbrain.capture import sync as S
+
+        incoming = self.root / ".runtime" / "incoming"
+        edge_dir = incoming / "edge-1"
+
+        # 1. write_packet_atomic writes cleanly without leaving temp files.
+        ok_pkt = S.make_packet(
+            machine_id="edge-1",
+            content="lineA\u2028lineB",
+            timestamp="2026-12-28T10:10:00",
+            entry_id="sync-u2028-1",
+        )
+        ok_path = S.write_packet_atomic(
+            edge_dir, "ok.jsonl", json.dumps(ok_pkt, ensure_ascii=False) + "\r\n"
+        )
+        self.assertTrue(ok_path.is_file())
+        self.assertEqual([p.name for p in edge_dir.iterdir()], ["ok.jsonl"])
+
+        # 2. Bare-CR packet must fail parsing and move to _failed/ rather than splitting into 2 records.
+        cr_pkt_1 = S.make_packet(
+            machine_id="edge-1", content="cr-one", timestamp="2026-12-28T10:11:00", entry_id="sync-cr-1"
+        )
+        cr_pkt_2 = S.make_packet(
+            machine_id="edge-1", content="cr-two", timestamp="2026-12-28T10:12:00", entry_id="sync-cr-2"
+        )
+        cr_path = edge_dir / "bare_cr.jsonl"
+        cr_path.write_bytes(
+            (
+                json.dumps(cr_pkt_1, ensure_ascii=False)
+                + "\r"
+                + json.dumps(cr_pkt_2, ensure_ascii=False)
+                + "\n"
+            ).encode("utf-8")
+        )
+
+        # 3. Vanished file before read must be skipped gracefully without aborting ingest.
+        vanished_path = edge_dir / "vanished.jsonl"
+        vanished_path.write_text("{}\n", encoding="utf-8")
+        real_read_jsonl = S.read_jsonl_text
+
+        def vanishing_read(path: Path) -> str:
+            if path == vanished_path:
+                vanished_path.unlink(missing_ok=True)
+                raise FileNotFoundError(str(path))
+            return real_read_jsonl(path)
+
+        with mock.patch.object(S, "read_jsonl_text", side_effect=vanishing_read):
+            rep = S.ingest_incoming(incoming, repo_root=self.root)
+
+        self.assertTrue((self.root / ".runtime" / "locks" / "ingest.lock").exists())
+        self.assertEqual(rep["written"], 1)
+        self.assertEqual(rep["files_processed"], 1)
+        self.assertEqual(rep["files_failed"], 1)
+        self.assertTrue((incoming / "_processed" / "edge-1" / "ok.jsonl").is_file())
+        self.assertTrue((incoming / "_failed" / "edge-1" / "bare_cr.jsonl").is_file())
+
+        # 4. flush_outbox must also reject bare-CR packets instead of splitting them.
+        outbox = self.root / ".runtime" / "outbox"
+        out_edge = outbox / "edge-1"
+        out_edge.mkdir(parents=True, exist_ok=True)
+        (out_edge / "bad_cr.jsonl").write_bytes(
+            (
+                json.dumps(cr_pkt_1, ensure_ascii=False)
+                + "\r"
+                + json.dumps(cr_pkt_2, ensure_ascii=False)
+                + "\n"
+            ).encode("utf-8")
+        )
+        flush_rep = S.flush_outbox("http://127.0.0.1:9", None, outbox_dir=outbox, repo_root=self.root)
+        self.assertFalse(flush_rep["ok"])
+        self.assertEqual(flush_rep["failed_files"], 1)
+        self.assertEqual(flush_rep["flushed_files"], 0)
+
+    def test_integrity_reseal_reason_with_u2028_survives_verify_chain(self) -> None:
+        from lever_secondbrain.capture import writer as W
+        from lever_secondbrain.safeguards import integrity as IG
+
+        res = W.append_entry(
+            CaptureEntry(
+                timestamp=dt.datetime(2026, 12, 28, 11, 0, 0),
+                source="int-test",
+                role="user",
+                content="initial content",
+                kind="dialogue",
+                entry_id="int-1",
+            ),
+            repo_root=self.root,
+        )
+        init_rep = IG.init_integrity(self.root)
+        self.assertTrue(init_rep["ok"])
+
+        # Legitimate surgery edit followed by explicit RESEAL whose reason includes U+2028/U+2029.
+        res.path.write_text(res.path.read_text(encoding="utf-8") + "\nsurgery note\n", encoding="utf-8")
+        rel = res.path.relative_to(self.root / "vault" / "01-memory").as_posix()
+        reason = "redaction line1\u2028line2\u2029done"
+        reseal_rep = IG.reseal_paths(self.root, [rel], reason=reason)
+        self.assertTrue(reseal_rep["ok"], reseal_rep)
+
+        verify_rep = IG.verify_integrity(self.root)
+        self.assertTrue(verify_rep["ok"], verify_rep)
+        self.assertTrue(verify_rep["chain_ok"])
+        self.assertEqual(verify_rep["chain_records"], 2)
+
+    def test_capture_tick_sh_partial_error_fts_refresh_and_quiet_mode(self) -> None:
+        import os
+        import subprocess
+        import sys
+
+        if sys.platform == "win32":
+            self.skipTest("capture_tick.sh is a POSIX bash script")
+
+        good_file = self.base / "good_tick.jsonl"
+        good_file.write_text(
+            jsonl([{"id": "tick-1", "timestamp": "2026-12-28T10:00:00", "role": "user", "content": "tick partial fts"}]),
+            encoding="utf-8",
+        )
+        cfg = self.root / ".runtime" / "capture_sources.toml"
+        cfg.write_text(
+            f'[[source]]\nadapter = "dialogue"\nsrc = {json.dumps(str(good_file))}\nsource = "good-src"\n\n'
+            f'[[source]]\nadapter = "unknown_adapter_xyz"\nsrc = {json.dumps(str(good_file))}\n',
+            encoding="utf-8",
+        )
+
+        env = os.environ.copy()
+        env["SB_REPO_ROOT"] = str(self.root)
+        env["SB_PYTHON"] = sys.executable
+        env["PYTHONPATH"] = str(REPO)
+        env["SB_CAPTURE_QUIET"] = "1"
+        env.pop("SB_SKIP_FTS_INDEX", None)
+
+        proc = subprocess.run(
+            ["/bin/bash", str(REPO / "scripts" / "capture_tick.sh")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            check=False,
+        )
+        # Capture partial error exit code must be preserved, FTS5 index must still be created,
+        # and SB_CAPTURE_QUIET=1 must suppress stdout while logging to capture_tick.log.
+        self.assertNotEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertTrue((self.root / ".runtime" / "state" / "fts5.sqlite").is_file())
+        log_text = (self.root / ".runtime" / "logs" / "capture_tick.log").read_text(encoding="utf-8")
+        self.assertIn("fts_exit=0", log_text)
+
+        # Default mode (SB_CAPTURE_QUIET unset / 0) prints JSON output to stdout.
+        env_noisy = dict(env)
+        env_noisy["SB_CAPTURE_QUIET"] = "0"
+        cfg.write_text(
+            f'[[source]]\nadapter = "dialogue"\nsrc = {json.dumps(str(good_file))}\nsource = "good-src"\n',
+            encoding="utf-8",
+        )
+        proc2 = subprocess.run(
+            ["/bin/bash", str(REPO / "scripts" / "capture_tick.sh")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env_noisy,
+            check=False,
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        parsed_out = json.loads(proc2.stdout)
+        self.assertTrue(parsed_out["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -44,19 +44,23 @@ Always inspect `01-memory/` through deterministic CLIs; never scan `vault/` or `
   - Outbox sync: `python3 -m lever_secondbrain.capture.sync emit|ingest|flush`
   - Remote read-only query: pass `--remote <base_url>` (with `SECONDBRAIN_READ_TOKEN` or `.runtime/hub.toml`) to `query.cli`. See `docs/DEPLOYMENT.md`.
 
-## 3. Live-Notes Mirror, Three-Plane Policy & OS Sealing (`live-notes`, `planes`, `seal`)
+## 3. Live-Notes Mirror, Three-Plane Policy, OS Sealing & Lifecycle GC (`live-notes`, `planes`, `seal`, `gc`)
 
-- **Mutable live-notes mirror (`02-spaces/state/live-notes/`)**:
+- **Mutable live-notes mirror (`02-spaces/state/live-notes/`) & curated Git**:
   - `python3 -m lever_secondbrain.state.cli live-notes list|status`
   - One-way freeze to `01-memory/`: `python3 -m lever_secondbrain.state.cli live-notes freeze <note_ref> [--stream writing|note] [--dry-run]`
   - General curated promotion: `python3 -m lever_secondbrain.views.cli promote <path> [--stream writing] [--post-action keep|link|archive] [--dry-run]`
-- **Three-plane inspection & two-way-door logical withdrawal**:
+  - Opt-in 1.5-layer curated Git tracking: `python3 -m lever_secondbrain.views.cli init-curated-git [--dry-run] [--json]`
+- **Three-plane inspection & two-way-door logical withdrawal / restore**:
   - `python3 -m lever_secondbrain.runtime.planes status|classify`
   - `python3 -m lever_secondbrain.runtime.planes suppress "<rel_path>#<entry_id>" --reason "<reason>" [--dry-run]` (hides entry from recall/views/FTS without modifying `01-memory/` or breaking the SHA-256 chain)
+  - `python3 -m lever_secondbrain.runtime.planes unsuppress "<rel_path>#<entry_id>" [--dry-run]` (reversibly restores a logically withdrawn entry)
 - **Progressive OS sealing & audited surgery (`seal`)**:
   - `python3 -m lever_secondbrain.runtime.seal status`
   - `python3 -m lever_secondbrain.runtime.seal seal --mode soft|hard|off [--dry-run|--apply]`
   - Hard one-way-door audited surgery (requires `--reason`, integrity pre-check, and root/Admin under `hard` seal): `unseal`, `extract-out`, `redact`
+- **Safe-by-default ephemeral lifecycle GC (`gc`)**:
+  - `python3 -m lever_secondbrain.runtime.gc status|run|checklist|rotate-logs [--dry-run|--apply] [--json]` (rotates oversized logs, compacts `capture_cursor.json` with lossless `last_user_sha256`, and generates read-only slimming checklists without ever touching `immutable` or `curated` planes)
 
 ## 4. Boundaries & New-Source Intake Reminder
 

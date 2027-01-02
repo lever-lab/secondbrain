@@ -254,14 +254,6 @@ def _compact_meta_with_flag(
     return out, changed
 
 
-def _compact_meta(
-    meta: dict[str, Any],
-    max_field_bytes: int = DEFAULT_META_MAX_BYTES,
-) -> dict[str, Any]:
-    compacted, _ = _compact_meta_with_flag(meta, max_field_bytes, already_encoded=False)
-    return compacted
-
-
 def _restore_meta_for_load(
     meta: dict[str, Any],
     max_field_bytes: int = DEFAULT_META_MAX_BYTES,

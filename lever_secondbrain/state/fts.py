@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import json
+import logging
 import os
 import re
 import sqlite3
@@ -24,9 +24,11 @@ from lever_secondbrain.runtime.paths import memory_dir, repo_root_of
 from lever_secondbrain.runtime.planes import is_entry_suppressed, load_suppressed_entries
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 
+_LOGGER = logging.getLogger(__name__)
+
 STATE_REL = Path(".runtime") / "state" / "fts5.sqlite"
 SCHEMA_VERSION = "2"
-FILTER_VERSION = "2"
+FILTER_VERSION = "3"
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 TOKEN_RUN_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+")
@@ -43,16 +45,16 @@ _HUMAN_VOICE_ROLES: tuple[str, ...] = ("user", "note")
 SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS entries USING fts5(
     coordinate UNINDEXED,
-    path,
-    date,
-    time,
+    path UNINDEXED,
+    date UNINDEXED,
+    time UNINDEXED,
     ts UNINDEXED,
-    role,
-    source,
-    stream,
-    session,
-    entry_id,
-    content,
+    role UNINDEXED,
+    source UNINDEXED,
+    stream UNINDEXED,
+    session UNINDEXED,
+    entry_id UNINDEXED,
+    content UNINDEXED,
     search_text,
     tokenize='unicode61 remove_diacritics 0'
 );
@@ -97,10 +99,16 @@ def _needs_schema_upgrade(db: Path) -> bool:
         if "session" not in cols or "ts" not in cols:
             return True
         try:
-            row = conn.execute("SELECT value FROM meta WHERE key = 'filter_version'").fetchone()
+            rows = conn.execute(
+                "SELECT key, value FROM meta WHERE key IN ('schema_version', 'filter_version')"
+            ).fetchall()
         except sqlite3.Error:
             return True
-        return row is None or str(row[0]) != FILTER_VERSION
+        meta = {str(r[0]): str(r[1]) for r in rows}
+        return (
+            meta.get("schema_version") != SCHEMA_VERSION
+            or meta.get("filter_version") != FILTER_VERSION
+        )
     finally:
         conn.close()
 
@@ -315,12 +323,19 @@ def _populate_index(
     seen: set[str] = set()
     files_indexed = 0
     files_skipped = 0
+    files_errored = 0
     entries_indexed = 0
     removed_files = 0
     for md in reader.iter_memory_files(mdir):
         rel = md.relative_to(mdir).as_posix()
         seen.add(rel)
-        st = md.stat()
+        try:
+            st = md.stat()
+        except OSError as exc:
+            _LOGGER.warning("skipping unreadable memory file %s during stat: %s", rel, exc)
+            files_skipped += 1
+            files_errored += 1
+            continue
         prev = known.get(rel)
         if not reset and prev is not None and abs(float(prev["mtime"]) - st.st_mtime) < 1e-6 \
                 and int(prev["size"]) == st.st_size:
@@ -328,8 +343,11 @@ def _populate_index(
             continue
         try:
             hits = reader._parse_file(md, mdir)
-        except OSError:
-            hits = []
+        except OSError as exc:
+            _LOGGER.warning("skipping unreadable memory file %s during parse: %s", rel, exc)
+            files_skipped += 1
+            files_errored += 1
+            continue
         conn.execute("DELETE FROM entries WHERE path = ?", (rel,))
         rows = []
         for hit in hits:
@@ -340,7 +358,7 @@ def _populate_index(
                 continue
             if hit.role == "user" and is_injected_user_noise(body):
                 continue
-            search_text = tokenize_zh(" ".join([rel, hit.source, hit.role, body]))
+            search_text = tokenize_zh(" ".join(p for p in (hit.date, body) if p))
             rows.append((hit.coordinate, rel, hit.date, hit.time, hit.ts or "", hit.role, hit.source,
                          hit.stream, hit.session or "", hit.entry_id, body, search_text))
         if rows:
@@ -361,6 +379,7 @@ def _populate_index(
     return {
         "files_indexed": files_indexed,
         "files_skipped": files_skipped,
+        "files_errored": files_errored,
         "files_removed": removed_files,
         "entries_indexed": entries_indexed,
         "total_files": total_files,
@@ -525,6 +544,30 @@ def _parse_role_list(role: str | None) -> list[str] | None:
     return parts
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _read_schema_version(conn: sqlite3.Connection, cols: set[str]) -> str:
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        if row and row[0]:
+            return str(row[0])
+    except sqlite3.Error:
+        pass
+    return "2" if ("session" in cols and "ts" in cols) else "1"
+
+
+def _read_filter_version(conn: sqlite3.Connection) -> str | None:
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'filter_version'").fetchone()
+        if row and row[0]:
+            return str(row[0])
+    except sqlite3.Error:
+        pass
+    return None
+
+
 def search(
     query: str,
     *,
@@ -563,6 +606,7 @@ def search(
         try:
             cols = _entry_columns(conn)
             has_v2 = "session" in cols and "ts" in cols
+            db_filter_version = _read_filter_version(conn)
 
             def build_where(
                 match_expr: str,
@@ -581,8 +625,8 @@ def search(
                     where.append(f"role IN ({placeholders})")
                     params.extend(effective_roles)
                 if source:
-                    where.append("source LIKE ?")
-                    params.append("%" + source + "%")
+                    where.append("source LIKE ? ESCAPE '\\'")
+                    params.append("%" + _escape_like(source) + "%")
                 if stream:
                     where.append("stream = ?")
                     params.append(stream)
@@ -591,7 +635,12 @@ def search(
                     params.append(session)
                 return " AND ".join(where), params
 
-            if has_v2:
+            if has_v2 and db_filter_version == FILTER_VERSION:
+                select_cols = (
+                    "coordinate, path, date, time, ts, role, source, stream, session, entry_id, content, "
+                    "bm25(entries, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.0) AS rank "
+                )
+            elif has_v2:
                 select_cols = (
                     "coordinate, path, date, time, ts, role, source, stream, session, entry_id, content, "
                     "bm25(entries, 0, 2.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 1.0, 1.0) AS rank "
@@ -681,7 +730,7 @@ def search(
             coord = str(row["coordinate"])
             if coord in scored:
                 continue
-            body_low = (str(row["content"] or "") + " " + str(row["path"] or "")).lower()
+            body_low = (str(row["content"] or "") + " " + str(row["date"] or "")).lower()
             matched_terms = sum(1 for t in raw_terms if t.lower() in body_low)
             if matched_terms < min_cov:
                 continue
@@ -763,7 +812,7 @@ def status(repo_root: Path | None = None, vault: Path | None = None) -> dict:
         conn = _connect_readonly(db)
         try:
             cols = _entry_columns(conn)
-            out["schema_version"] = SCHEMA_VERSION if ("session" in cols and "ts" in cols) else "1"
+            out["schema_version"] = _read_schema_version(conn, cols)
             out["files"] = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
             out["entries"] = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
             row = conn.execute("SELECT MIN(date) AS min_date, MAX(date) AS max_date FROM entries").fetchone()

@@ -23,7 +23,6 @@ import os
 import re
 from pathlib import Path
 
-from lever_secondbrain.capture.writer import load_paths_config
 from lever_secondbrain.views.builder import repo_root_of
 
 LEDGER_NAMES = ("review-ledger.md", "\u539f\u5219\u6267\u884c\u590d\u76d8\u53f0\u8d26.md")

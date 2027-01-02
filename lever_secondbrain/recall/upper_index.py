@@ -50,7 +50,7 @@ from lever_secondbrain.state import live_notes as LN
 UPPER_DB_REL = Path(".runtime") / "state" / "upper_fts.sqlite"
 # Kept distinct from `.runtime/locks/upper-index.lock` held by `scripts/run_locked_job.sh upper-index`.
 UPPER_LOCK_REL = Path(".runtime") / "locks" / "upper_fts.lock"
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 VALID_LAYERS: tuple[str, ...] = (
     "principles",
@@ -93,16 +93,19 @@ _MILESTONE_NAMES = ("milestones.md", "\u5927\u4e8b\u8bb0.md")
 SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS upper_entries USING fts5(
     doc_id UNINDEXED,
-    layer,
-    space,
-    authority,
-    pinned,
-    domain,
-    title,
-    path,
+    layer UNINDEXED,
+    space UNINDEXED,
+    authority UNINDEXED,
+    pinned UNINDEXED,
+    domain UNINDEXED,
+    title UNINDEXED,
+    path UNINDEXED,
     updated_at UNINDEXED,
     snippet UNINDEXED,
-    content,
+    content UNINDEXED,
+    domain_search,
+    title_search,
+    path_search,
     search_text,
     tokenize='unicode61 remove_diacritics 0'
 );
@@ -933,7 +936,6 @@ def _populate_conn(
     conn.executescript(SCHEMA)
     rows = []
     for d in docs:
-        search_text = F.tokenize_zh(" ".join([d.title, d.domain, d.path, d.content]))
         rows.append(
             (
                 d.doc_id,
@@ -947,15 +949,18 @@ def _populate_conn(
                 d.updated_at,
                 d.snippet,
                 d.content,
-                search_text,
+                F.tokenize_zh(d.domain),
+                F.tokenize_zh(d.title),
+                F.tokenize_zh(d.path),
+                F.tokenize_zh(d.content),
             )
         )
     if rows:
         conn.executemany(
             "INSERT INTO upper_entries("
             "doc_id, layer, space, authority, pinned, domain, title, path, "
-            "updated_at, snippet, content, search_text"
-            ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "updated_at, snippet, content, domain_search, title_search, path_search, search_text"
+            ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             rows,
         )
     indexed_at = _now_iso()
@@ -1395,7 +1400,7 @@ def search_upper(
                 sql = (
                     "SELECT doc_id, layer, space, authority, pinned, domain, title, path, "
                     "updated_at, snippet, content, "
-                    "bm25(upper_entries, 0, 0, 0, 0, 0, 2.0, 3.0, 1.5, 0, 0, 1.0, 1.0) AS rank "
+                    "bm25(upper_entries, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2.0, 3.0, 1.5, 1.0) AS rank "
                     "FROM upper_entries "
                     "WHERE upper_entries MATCH ? AND layer = ? AND authority != 'superseded' "
                     "ORDER BY rank"
@@ -1427,7 +1432,7 @@ def search_upper(
                         ):
                             continue
                         doc_id = str(row["doc_id"])
-                        base = max(0.001, -float(row["rank"]))
+                        base = max(1e-9, -float(row["rank"]))
                         scored[doc_id] = (base * 1.5, "exact", row)
 
                     if relaxed_rows and raw_terms:
@@ -1451,7 +1456,7 @@ def search_upper(
                             if matched_terms < min_cov:
                                 continue
                             cov_ratio = matched_terms / float(len(raw_terms))
-                            base = max(0.001, -float(row["rank"]))
+                            base = max(1e-9, -float(row["rank"]))
                             scored[doc_id] = (base * (0.5 + 0.5 * cov_ratio), "relaxed_2gram", row)
 
                     for score, stage, row in scored.values():

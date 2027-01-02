@@ -17,6 +17,7 @@ jobs:
   test:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -366,6 +367,7 @@ jobs:
   cleanroom-docker:
     name: Linux / Offline Cleanroom Docker (Python 3.12)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

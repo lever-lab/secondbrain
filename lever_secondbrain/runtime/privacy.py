@@ -275,9 +275,39 @@ def personal_markers(repo_root: Path) -> list[str]:
     return [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
 
 
+def is_luhn_valid(digits: str) -> bool:
+    """Return True when an all-ASCII-digit string passes the Luhn checksum."""
+    if not digits or not digits.isascii() or not digits.isdigit():
+        return False
+    if set(digits) == {"0"}:
+        return False
+    total = 0
+    for idx, ch in enumerate(reversed(digits)):
+        digit = ord(ch) - 48
+        if idx % 2 == 1:
+            digit *= 2
+            if digit > 9:
+                digit -= 9
+        total += digit
+    return (total % 10) == 0
+
+
+def _bank_card_match_valid(match: re.Match[str]) -> bool:
+    token = match.group(0)
+    if token.isascii() and token.isdigit():
+        return is_luhn_valid(token)
+    return True
+
+
 def sensitive_kinds(text: str, repo_root: Path) -> list[str]:
     value = text or ""
-    kinds = [kind for kind, pat in all_pii_patterns(repo_root) if pat.search(value)]
+    kinds: list[str] = []
+    for kind, pat in all_pii_patterns(repo_root):
+        if kind == "bank_card":
+            if any(_bank_card_match_valid(m) for m in pat.finditer(value)):
+                kinds.append(kind)
+        elif pat.search(value):
+            kinds.append(kind)
     if any(marker in value for marker in personal_markers(repo_root)):
         kinds.append("personal_marker")
     return sorted(set(kinds))
@@ -285,8 +315,14 @@ def sensitive_kinds(text: str, repo_root: Path) -> list[str]:
 
 def redact(text: str, repo_root: Path) -> str:
     out = text or ""
-    for _kind, pat in all_pii_patterns(repo_root):
-        out = pat.sub("[redacted]", out)
+    for kind, pat in all_pii_patterns(repo_root):
+        if kind == "bank_card":
+            out = pat.sub(
+                lambda m: "[redacted]" if _bank_card_match_valid(m) else m.group(0),
+                out,
+            )
+        else:
+            out = pat.sub("[redacted]", out)
     for marker in personal_markers(repo_root):
         out = out.replace(marker, "[redacted]")
     return out

@@ -531,11 +531,6 @@ def _reduce_context_lines(
     return final_lines, stats
 
 
-def _context_lines(kdir: Path, lang: str) -> list[str]:
-    lines, _stats = _reduce_context_lines(kdir, lang)
-    return lines
-
-
 def _single_system() -> str:
     return (
         "You maintain the Personal Cognition space of a two-plane SecondBrain. "
@@ -1077,6 +1072,13 @@ def apply_extraction(
         promoted_ids: set = set()
 
         # formal pages directly from memory (all four elements + primary user/note source required)
+        def _page_judgment(page: dict) -> str:
+            body = str(page.get("body") or "")
+            extracted = S.extract_page_summary(body).get("judgment", "").strip()
+            if extracted:
+                return " ".join(extracted.split())
+            return " ".join(body.split())
+
         existing_pages = S.list_pages(kdir, use_lang)
         for item in data["formal_add"]:
             if not isinstance(item, dict):
@@ -1104,8 +1106,12 @@ def apply_extraction(
             if kinds:
                 skipped.append({"action": "formal_add", "reason": "sensitive: " + ", ".join(kinds)})
                 continue
-            duplicate = any(p["body"].strip().endswith(judgment)
-                            and set(srcs) <= set(p["meta"].get("sources") or []) for p in existing_pages)
+            norm_judgment = " ".join(judgment.split())
+            duplicate = any(
+                _page_judgment(p) == norm_judgment
+                and set(srcs) <= set(p["meta"].get("sources") or [])
+                for p in existing_pages
+            )
             if duplicate:
                 skipped.append({"action": "formal_add", "reason": "duplicate"})
                 continue
@@ -1122,9 +1128,10 @@ def apply_extraction(
                 meta["topics"] = topics
             if related:
                 meta["related"] = related
-            S.atomic_write(path, S.render_page(meta, S.page_body(title, judgment, premises, boundary, srcs, use_lang)))
+            rendered_body = S.page_body(title, judgment, premises, boundary, srcs, use_lang)
+            S.atomic_write(path, S.render_page(meta, rendered_body))
             page_rel = S.formal_dir(kdir, use_lang).name + "/" + path.name
-            existing_pages.append({"path": page_rel, "meta": meta, "body": judgment})
+            existing_pages.append({"path": page_rel, "meta": meta, "body": rendered_body})
             detail: dict = {"page": page_rel}
             if gate.get("revived"):
                 detail["revived_from_exclusion"] = gate.get("exclusion_ids", [])

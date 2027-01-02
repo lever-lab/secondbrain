@@ -861,9 +861,15 @@ class PluginTemplatesTests(unittest.TestCase):
         self.assertIn("lever_secondbrain.mcp.server", sb["args"])
         self.assertIn("<SECONDBRAIN_REPO>", sb["args"])
 
+        plugin_cfg = json.loads((PLUGINS_DIR / "agy-secondbrain" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(plugin_cfg["name"], "secondbrain")
+        self.assertIn("displayName", plugin_cfg)
+        self.assertIsInstance(plugin_cfg.get("keywords"), list)
+
         hooks_cfg = json.loads((PLUGINS_DIR / "agy-secondbrain" / "hooks.json").read_text(encoding="utf-8"))
-        cmd = hooks_cfg["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        self.assertIn("hook_session_start.py", cmd)
+        cmd = hooks_cfg["secondbrain-session-brief"]["SessionStart"][0]["command"]
+        self.assertIn("lever_secondbrain.runtime.hook", cmd)
+        self.assertIn("--format agy", cmd)
         self.assertIn("<SECONDBRAIN_REPO>", cmd)
 
         examples = json.loads((PLUGINS_DIR / "host-mcp-examples.json").read_text(encoding="utf-8"))

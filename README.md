@@ -334,6 +334,6 @@ Full hosted documentation: **[https://lever-lab.github.io/secondbrain/](https://
 - [`docs/ARCHITECTURE_REDESIGN_DRAFT.md`](https://lever-lab.github.io/secondbrain/docs/ARCHITECTURE_REDESIGN_DRAFT/) — Two-layer + control-plane architecture & invariants
 - [`docs/HARDENING.md`](https://lever-lab.github.io/secondbrain/docs/HARDENING/) — Three-plane `PlanePolicy`, cross-plane transfers, progressive `soft`/`hard` OS sealing & lifecycle GC
 - [`docs/DEPLOYMENT.md`](https://lever-lab.github.io/secondbrain/docs/DEPLOYMENT/) — Single-machine, multi-machine, relay ([`templates/relay/`](https://github.com/lever-lab/secondbrain/tree/main/templates/relay)), and migration guide
-- [`docs/ROADMAP.md`](https://lever-lab.github.io/secondbrain/docs/ROADMAP/) — Operational loops, `v0.1.x` baseline, explicit non-goals, and `v0.2+` directions
+- [`docs/ROADMAP.md`](https://lever-lab.github.io/secondbrain/docs/ROADMAP/) — Operational loops, `v0.2.x` baseline, explicit non-goals, and `v0.2.x+` / `v0.3+` directions
 - [`docs/README.md`](https://lever-lab.github.io/secondbrain/docs/) — Full documentation hub (scenario routing table, all module specs, ADRs, and archives)
 - [`CHANGELOG.md`](https://lever-lab.github.io/secondbrain/CHANGELOG/) — Release history

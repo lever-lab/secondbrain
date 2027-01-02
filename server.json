@@ -1,17 +1,19 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.lever-lab/secondbrain",
+  "title": "SecondBrain",
   "description": "Local-first Markdown shared AI memory MCP for Claude Code/Cursor/Codex (Python stdlib, 0 deps)",
+  "websiteUrl": "https://lever-lab.github.io/secondbrain/",
   "repository": {
     "url": "https://github.com/lever-lab/secondbrain",
     "source": "github"
   },
-  "version": "0.2.1",
+  "version": "0.2.2",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "lever-secondbrain",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "transport": {
         "type": "stdio"
       }

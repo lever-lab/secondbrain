@@ -17,6 +17,7 @@ jobs:
   build-and-verify:
     name: Build wheel/sdist & cleanroom install verification
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,12 +30,18 @@ jobs:
       - name: Install build & twine (build-time only, pinned range)
         run: python -m pip install --no-cache-dir "build>=1.2.2,<2" "twine>=6.1.0,<7"
 
-      - name: Verify version parity across pyproject.toml, server.json, and release tag
+      - name: Verify version parity across pyproject.toml, __init__.py, plugin.json, server.json, and release tag
         run: |
           python - << 'PY'
           import json, os, tomllib
+          import lever_secondbrain
           with open("pyproject.toml", "rb") as fh:
               py_ver = tomllib.load(fh)["project"]["version"]
+          init_ver = lever_secondbrain.__version__
+          assert init_ver == py_ver, f"lever_secondbrain.__version__ {init_ver!r} != pyproject.toml {py_ver!r}"
+          with open("templates/plugins/agy-secondbrain/plugin.json", encoding="utf-8") as fh:
+              plugin_ver = json.load(fh)["version"]
+          assert plugin_ver == py_ver, f"plugin.json version {plugin_ver!r} != pyproject.toml {py_ver!r}"
           with open("server.json", encoding="utf-8") as fh:
               srv = json.load(fh)
           srv_ver = srv["version"]
@@ -145,6 +152,7 @@ jobs:
       github.event.repository.private == false &&
       (github.event_name == 'release' || inputs.publish == true)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: pypi
       url: https://pypi.org/p/lever-secondbrain
@@ -168,6 +176,7 @@ jobs:
       github.event.repository.private == false &&
       (github.event_name == 'release' || inputs.publish == true)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       id-token: write
       contents: read

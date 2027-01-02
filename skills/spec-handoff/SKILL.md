@@ -12,7 +12,7 @@ description: >-
 
 Chinese documentation: see `docs/zh-CN/`.
 
-Applies to any software, AI, or operations project where design discussions happen in a separate window from engineering execution. Complements (never duplicates) `secondbrain-memory` for retrieval and your repository's Git/testing conventions.
+Applies to any software, AI, or operations project where design discussions happen in a separate window from engineering execution. Complements (never duplicates) `secondbrain` / `secondbrain-memory` for retrieval and your repository's Git/testing conventions.
 
 ## Mode A: Discussion Window Closeout (Exit Gate)
 
@@ -31,7 +31,7 @@ Use when starting implementation from an earlier discussion archived in SecondBr
 
 1. **Context Firewall (do not pollute the main execution window)**:
    - Never dump a long raw multi-turn transcript into the main coding window.
-   - Dispatch one disposable read-only subagent (e.g. a research subagent) using `secondbrain-memory` (`query.cli range` when platform and time window are known, or `state.cli query` -> `query.cli session`) to read the closing summary and verify only essential verbatim turns.
+   - Dispatch one disposable read-only subagent (e.g. a research subagent) preferring `secondbrain` (`sb_trace(mode="range")` / `sb_trace(mode="session")` when platform, session, or time window are known, or `sb_recall` -> `sb_trace(mode="get")` for verbatim verification), with `secondbrain-memory` CLI fallback (`query.cli range` / `state.cli query` -> `query.cli session`) when MCP is unavailable, to read the closing summary and verify only essential verbatim turns.
    - Return **only** a distilled **6-Part Execution Spec** and discard the raw transcript:
      1. **Goal & Background (Why)**: concrete problem being solved.
      2. **Locked Decisions (What + Rationale)**: final chosen design and reasoning.

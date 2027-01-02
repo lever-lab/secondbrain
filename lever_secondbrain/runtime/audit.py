@@ -234,8 +234,8 @@ def summarize_access(
     scanned = 0
     zero_hit_recalls = 0
 
-    for line in raw_bytes.decode("utf-8", errors="replace").splitlines():
-        text = line.strip()
+    for raw_line in raw_bytes.decode("utf-8", errors="replace").split("\n"):
+        text = raw_line.rstrip("\r").strip()
         if not text:
             continue
         scanned += 1

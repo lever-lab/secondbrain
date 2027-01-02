@@ -10,6 +10,22 @@ on:
       - "CONTRIBUTING.md"
       - "SECURITY.md"
       - "llms.txt"
+      - "pyproject.toml"
+      - "lever_secondbrain/__init__.py"
+      - "docs/**"
+      - "scripts/build_docs_site.py"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "README.zh-CN.md"
+      - "CHANGELOG.md"
+      - "CONTRIBUTING.md"
+      - "SECURITY.md"
+      - "llms.txt"
+      - "pyproject.toml"
+      - "lever_secondbrain/__init__.py"
       - "docs/**"
       - "scripts/build_docs_site.py"
       - ".github/workflows/pages.yml"
@@ -21,13 +37,14 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: pages-${{ github.event_name == 'pull_request' && github.head_ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: Build bilingual docs site
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,16 +88,17 @@ jobs:
           ! grep -q "fonts.googleapis.com" _site_build/site/index.html
 
       - name: Upload Pages artifact
-        if: github.event.repository.private == false
+        if: github.event.repository.private == false && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: _site_build/site
 
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch')
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

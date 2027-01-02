@@ -52,7 +52,7 @@ from lever_secondbrain.capture.cursor import (
     load_cursor,
     mark_done,
     safe_incremental_state,
-    save_cursor,
+    update_cursor,
 )
 from lever_secondbrain.capture.noise import is_injected_user_noise
 from lever_secondbrain.capture.registry import (
@@ -359,7 +359,6 @@ def run_adapter(
     remote_packets: list[dict[str, Any]] = []
     sessions: set[str] = set()
     cursor_state = load_cursor(repo_root) if (use_cursor and not is_batch_import) else None
-    cursor_dirty = False
     pending_local: list[tuple[Path, tuple[int, int], tuple[Path, ...], dict[str, Any]]] = []
     pending_remote: list[tuple[Path, tuple[int, int], dict[str, Any]]] = []
 
@@ -672,20 +671,22 @@ def run_adapter(
             ):
                 adapter.save_snapshot_updates(repo_root, pending_snapshot_updates)
         else:
-            assert cursor_state is not None
+            to_mark: list[tuple[Path, tuple[int, int], dict[str, Any]]] = []
             if sink == "remote":
                 if remote_ok_for_cursor:
-                    for file, signature, extra in pending_remote:
-                        mark_done(cursor_state, adapter.name, file, signature, **extra)
-                        cursor_dirty = True
+                    to_mark.extend(pending_remote)
             else:
                 for file, signature, file_touched, extra in pending_local:
                     if any(path in invalid_touched for path in file_touched):
                         continue
-                    mark_done(cursor_state, adapter.name, file, signature, **extra)
-                    cursor_dirty = True
-            if cursor_dirty:
-                save_cursor(cursor_state, repo_root)
+                    to_mark.append((file, signature, extra))
+            if to_mark:
+                def _apply_marks(fresh_state: dict[str, Any]) -> dict[str, Any]:
+                    for file, signature, extra in to_mark:
+                        mark_done(fresh_state, adapter.name, file, signature, **extra)
+                    return fresh_state
+
+                update_cursor(repo_root, _apply_marks, fail_on_corrupt=False)
 
     report["sessions"] = sorted(sessions)
     report["ok"] = not report["errors"]
@@ -698,6 +699,13 @@ def run_adapter(
 
 
 def _to_utc_datetime(value: dt.datetime) -> dt.datetime:
+    """Convert aware or naive-local datetime (from to_local/parse_timestamp) to UTC."""
+    if value.tzinfo is None:
+        return value.astimezone().astimezone(dt.timezone.utc)
+    return value.astimezone(dt.timezone.utc)
+
+
+def _utc_or_naive_utc(value: dt.datetime) -> dt.datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=dt.timezone.utc)
     return value.astimezone(dt.timezone.utc)
@@ -729,7 +737,7 @@ def _should_skip_interval(
         last_ok_dt = dt.datetime.fromisoformat(last_ok_raw.strip().replace("Z", "+00:00"))
     except ValueError:
         return False
-    elapsed = (_to_utc_datetime(now_dt) - _to_utc_datetime(last_ok_dt)).total_seconds()
+    elapsed = (_utc_or_naive_utc(now_dt) - _utc_or_naive_utc(last_ok_dt)).total_seconds()
     return 0.0 <= elapsed < float(interval_seconds)
 
 

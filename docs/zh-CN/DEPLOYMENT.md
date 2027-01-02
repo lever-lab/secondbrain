@@ -252,5 +252,5 @@ python3 -m lever_secondbrain.query.cli --local session <session_id>
 ### 把唯一主库从旧机迁到新机
 
 1. 旧主库停止写入与 API 服务，完整复制旧主库的 `vault/` 到新主库同一位置（建议同时复制 `.runtime/` 中尚未处理的 `incoming/`、`outbox/`）。
-2. 在新主库按 B1 启动 API（只读或 `--enable-ingest`），并接好加密转发。
+2. 在新主库按 B2 启动 API（只读或 `--enable-ingest`），并接好加密转发。
 3. 各边缘机只改 `.runtime/hub.toml` 里的 `hub_url`（以及转发地址），无需改代码。然后用 `python3 -m lever_secondbrain.query.cli sessions` 抽查数据一致。

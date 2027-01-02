@@ -7,7 +7,7 @@ from pathlib import Path
 
 from lever_secondbrain.capture.adapters.dialogue import load_records, record_to_entry
 
-from .common import ParseResult, iter_files
+from .common import ParseResult, iter_files, read_jsonl_text
 
 
 class GenericDialogueAdapter:
@@ -21,7 +21,7 @@ class GenericDialogueAdapter:
         for file in iter_files(path, self.suffixes):
             result.files_scanned += 1
             try:
-                records = load_records(file.read_text(encoding="utf-8"))
+                records = load_records(read_jsonl_text(file))
             except (OSError, UnicodeDecodeError, ValueError) as exc:
                 result.errors.append(f"{file.name}: {exc}")
                 continue

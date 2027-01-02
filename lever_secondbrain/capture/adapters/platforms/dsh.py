@@ -197,7 +197,7 @@ class DshAdapter:
         if start_offset == 0:
             head = rows[0][1]
             session = str(head.get("id")) if head.get("type") == "session" and head.get("id") else file.parent.name
-            events = rows[1:]
+            events = rows[1:] if head.get("type") == "session" else rows
         else:
             session = str(meta.get("session") or file.parent.name)
             events = rows

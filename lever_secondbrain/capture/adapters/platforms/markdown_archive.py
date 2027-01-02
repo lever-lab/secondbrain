@@ -21,7 +21,6 @@ import datetime as dt
 import fnmatch
 import hashlib
 import json
-import os
 import re
 import unicodedata
 from pathlib import Path, PurePosixPath

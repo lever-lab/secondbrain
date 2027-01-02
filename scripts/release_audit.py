@@ -34,8 +34,10 @@ import shlex
 import subprocess
 import sys
 import sysconfig
+import unicodedata
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -464,28 +466,134 @@ def _strip_fences_and_html_comments(md_text: str) -> str:
     return re.sub(r"<!--.*?-->", "", text, flags=re.S)
 
 
-def _check_md_target(root: Path, md_path: Path, rel: str, raw_target: str, errors: list[str]) -> bool:
+_MD_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_MD_HTML_ANCHOR_RE = re.compile(r"""<a\b[^>]*\b(?:id|name)=["']([^"']+)["']""", re.I)
+_MD_CUSTOM_ID_RE = re.compile(r"\s*\{#([A-Za-z0-9_.-]+)\}\s*$")
+
+
+def _extract_markdown_anchors(md_text: str) -> set[str]:
+    """Compute GitHub- and MkDocs-compatible heading/HTML anchor slugs (EN & CJK)."""
+    cleaned = _strip_fences_and_html_comments(md_text)
+    slugs: set[str] = set()
+    counts: dict[str, int] = {}
+
+    for m in _MD_HTML_ANCHOR_RE.finditer(cleaned):
+        anchor_id = m.group(1).strip().lower()
+        if anchor_id:
+            slugs.add(anchor_id)
+
+    for line in cleaned.splitlines():
+        m = _MD_HEADING_RE.match(line)
+        if not m:
+            continue
+        raw = m.group(1).strip()
+        custom = _MD_CUSTOM_ID_RE.search(raw)
+        if custom:
+            slugs.add(custom.group(1).strip().lower())
+            raw = raw[: custom.start()].strip()
+
+        # Unwrap inline Markdown formatting: links/images, backticks, emphasis, HTML tags
+        s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", raw)
+        s = s.replace("`", "")
+        s = re.sub(r"[*_~]", "", s)
+        s = re.sub(r"<[^>]+>", "", s)
+        s = s.strip().lower()
+
+        out: list[str] = []
+        for ch in s:
+            if ch in (" ", "-"):
+                out.append("-")
+            elif ch == "_":
+                out.append("_")
+            else:
+                cat = unicodedata.category(ch)
+                if cat and cat[0] in ("L", "N", "M"):
+                    out.append(ch)
+        gh_slug = "".join(out)
+        if not gh_slug:
+            continue
+        if gh_slug in counts:
+            counts[gh_slug] += 1
+            slugs.add(f"{gh_slug}-{counts[gh_slug]}")
+        else:
+            counts[gh_slug] = 0
+            slugs.add(gh_slug)
+
+        # Also accept collapsed-hyphen MkDocs toc variant
+        mkdocs_slug = re.sub(r"-{2,}", "-", gh_slug).strip("-")
+        if mkdocs_slug:
+            slugs.add(mkdocs_slug)
+
+    return slugs
+
+
+def _get_anchors_cached(md_file: Path, anchor_cache: dict[Path, set[str]]) -> set[str]:
+    key = md_file.resolve()
+    cached = anchor_cache.get(key)
+    if cached is None:
+        cached = _extract_markdown_anchors(key.read_text(encoding="utf-8", errors="ignore"))
+        anchor_cache[key] = cached
+    return cached
+
+
+def _check_md_target(
+    root: Path,
+    md_path: Path,
+    rel: str,
+    raw_target: str,
+    errors: list[str],
+    anchor_cache: dict[Path, set[str]] | None = None,
+) -> tuple[bool, bool]:
+    """Validate relative link target and optional Markdown #anchor fragment.
+
+    Returns ``(link_checked, anchor_checked)``.
+    """
     target = raw_target.strip()
     if not target:
-        return False
+        return False, False
     if target.startswith("<") and ">" in target:
         target_token = target[1 : target.index(">")].strip()
     else:
         target_token = target.split()[0]
     if not target_token or target_token.startswith(
-        ("#", "http://", "https://", "mailto:", "file://", "tel:", "data:", "media://", "asset://")
+        ("http://", "https://", "mailto:", "file://", "tel:", "data:", "media://", "asset://")
     ):
-        return False
-    path_part = target_token.split("#", 1)[0].split("?", 1)[0]
+        return False, False
+
+    if target_token.startswith("#"):
+        frag = unquote(target_token[1:]).strip().lower()
+        if not frag:
+            return False, False
+        cache = anchor_cache if anchor_cache is not None else {}
+        anchors = _get_anchors_cached(md_path, cache)
+        if frag not in anchors:
+            errors.append(f"broken heading anchor in {rel}: ({raw_target}) -> #{frag}")
+        return True, True
+
+    before_frag, has_frag, raw_frag = target_token.partition("#")
+    path_part = before_frag.split("?", 1)[0]
     if not path_part:
-        return False
+        return False, False
     if path_part.startswith("/"):
         resolved = (root / path_part.lstrip("/")).resolve()
     else:
         resolved = (md_path.parent / path_part).resolve()
     if not resolved.exists():
         errors.append(f"broken relative link in {rel}: ({raw_target}) -> {path_part}")
-    return True
+        return True, False
+
+    anchor_checked = False
+    if has_frag and resolved.is_file() and resolved.suffix.lower() == ".md":
+        frag = unquote(raw_frag).strip().lower()
+        if frag:
+            anchor_checked = True
+            cache = anchor_cache if anchor_cache is not None else {}
+            anchors = _get_anchors_cached(resolved, cache)
+            if frag not in anchors:
+                errors.append(
+                    f"broken heading anchor in {rel}: ({raw_target}) -> {path_part}#{frag}"
+                )
+    return True, anchor_checked
 
 
 def _docs_site_urls(root: Path) -> set[str]:
@@ -939,6 +1047,8 @@ def _gate_cli_flag_parity(root: Path) -> dict[str, Any]:
 def _gate_markdown_links(root: Path, files: list[str]) -> dict[str, Any]:
     errors: list[str] = []
     links_checked = 0
+    anchors_checked = 0
+    anchor_cache: dict[Path, set[str]] = {}
     md_files = [f for f in files if f.lower().endswith(".md") and (root / f).is_file()]
     for rel in md_files:
         md_path = root / rel
@@ -947,16 +1057,23 @@ def _gate_markdown_links(root: Path, files: list[str]) -> dict[str, Any]:
             raw_target = m.group(2)
             if raw_target is None:
                 continue
-            if _check_md_target(root, md_path, rel, raw_target, errors):
+            link_ok, anchor_ok = _check_md_target(root, md_path, rel, raw_target, errors, anchor_cache)
+            if link_ok:
                 links_checked += 1
+            if anchor_ok:
+                anchors_checked += 1
         for m in _MD_REF_DEF_RE.finditer(cleaned):
             raw_target = m.group(1)
-            if _check_md_target(root, md_path, rel, raw_target, errors):
+            link_ok, anchor_ok = _check_md_target(root, md_path, rel, raw_target, errors, anchor_cache)
+            if link_ok:
                 links_checked += 1
+            if anchor_ok:
+                anchors_checked += 1
     return {
         "ok": len(errors) == 0,
         "md_files_checked": len(md_files),
         "links_checked": links_checked,
+        "anchors_checked": anchors_checked,
         "errors": errors,
     }
 

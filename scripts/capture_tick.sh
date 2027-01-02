@@ -12,6 +12,7 @@
 #   SB_LOG_MAX_BYTES=5242880                 rotate capture_tick.log above this size (default: 5 MiB)
 #   SB_LOG_ROTATIONS=3                       rotated log generations to keep (default: 3)
 #   SB_SKIP_FTS_INDEX=1                      optional: skip automatic post-capture FTS5 indexing
+#   SB_CAPTURE_QUIET=1                       optional: suppress stdout dump (already written to capture_tick.log)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${SB_REPO_ROOT:-${SECONDBRAIN_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}}"
@@ -88,13 +89,16 @@ OUTPUT="$("${PYTHON_BIN}" -m lever_secondbrain.capture.cli --root "${REPO_ROOT}"
 STATUS=$?
 
 FTS_NOTE=""
-if [ "${STATUS}" -eq 0 ] && [ "${SB_SKIP_FTS_INDEX:-0}" != "1" ]; then
+if [ "${SB_SKIP_FTS_INDEX:-0}" != "1" ]; then
   SHOULD_INDEX="$("${PYTHON_BIN}" -c '
 import json, os, sys
 raw = sys.stdin.read()
 try:
     data = json.loads(raw)
 except Exception:
+    print("0")
+    raise SystemExit(0)
+if not isinstance(data, dict):
     print("0")
     raise SystemExit(0)
 written = int(data.get("written") or 0)
@@ -106,7 +110,7 @@ print("1" if (written > 0 or db_missing) else "0")
     FTS_STATUS=$?
     FTS_COMPACT="${FTS_OUT//$'\n'/ }"
     FTS_NOTE=" fts_exit=${FTS_STATUS} fts=${FTS_COMPACT}"
-    if [ "${FTS_STATUS}" -ne 0 ]; then
+    if [ "${FTS_STATUS}" -ne 0 ] && [ "${STATUS}" -eq 0 ]; then
       STATUS="${FTS_STATUS}"
     fi
   fi
@@ -116,5 +120,7 @@ TIMESTAMP="$(date '+%Y-%m-%d %H:%M:%S')"
 COMPACT_OUTPUT="${OUTPUT//$'\n'/ }"
 printf '[%s] exit=%s %s%s\n' "${TIMESTAMP}" "${STATUS}" "${COMPACT_OUTPUT}" "${FTS_NOTE}" >> "${LOG_FILE}"
 
-printf '%s\n' "${OUTPUT}"
+if [ "${SB_CAPTURE_QUIET:-0}" != "1" ]; then
+  printf '%s\n' "${OUTPUT}"
+fi
 exit "${STATUS}"

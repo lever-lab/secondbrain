@@ -252,5 +252,5 @@ Only if you have no local machine running 24/7 and still need multi-device acces
 ### Move the single primary vault to a new machine
 
 1. Stop writes and the API on the old hub, then copy its `vault/` completely to the same location on the new hub (also copy unprocessed `.runtime/incoming/` and `.runtime/outbox/` if any). If the vault uses a localized layout, copy `.runtime/paths.local.toml` too.
-2. Start the API on the new hub as in B1 (read-only or `--enable-ingest`) and set up the encrypted relay.
+2. Start the API on the new hub as in B2 (read-only or `--enable-ingest`) and set up the encrypted relay.
 3. On each edge machine, only change `hub_url` (and the relay address) in `.runtime/hub.toml`; no code changes. Spot-check consistency with `python3 -m lever_secondbrain.query.cli sessions`.

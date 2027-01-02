@@ -25,7 +25,7 @@
 - **双池防饿死候选初筛与信噪比加权排序**：当未显式指定 `role` 过滤时，`lever_secondbrain/state/fts.py` 在 `exact` 与 `relaxed_2gram` 两阶段各并行拉取两路索引候选池——**人类原声保护池**（`role IN ('user', 'note')`）与**全局混合池**（全角色）——按 `coordinate` 合并去重后再统一走 `ROLE_WEIGHTS`（`user` > `note` > `assistant` > `import` > `record`）与温和时间新鲜度微加权，彻底杜绝几十条 AI 长回复在加权前把短 `user` 原话挤出候选池（零 Schema 变更，显式传 `role` 时仍走单路查询）。
 - **相邻上下文窗**：传入 `--context N` 时，为每条命中附带同文件（优先同 `session`）前后相邻的脱敏短预览（`context.before` / `context.after`），一步看懂上下文指代。
 - **并发写锁、原子重建、过滤版本与全读链隐私护栏**：
-  - `lever_secondbrain/state/fts.py` 所有写操作经 `.runtime/state/.fts5.lock` 独占 `fcntl.flock` 串行化；`reset=True` 先在同目录临时库建完再经 `os.replace()` 原子替换并清理旧 WAL/SHM 旁文件；`meta` 表同步维护 `schema_version` 与 `filter_version`，过滤规则升级时自动触发重建。
+  - `lever_secondbrain/state/fts.py` 所有写操作经 `.runtime/state/.fts5.lock` 跨平台独占文件锁（`lever_secondbrain/runtime/filelock.py`：POSIX `fcntl.flock` / Windows `LockFileEx`）串行化；`reset=True` 先在同目录临时库建完再经 `os.replace()` 原子替换并清理旧 WAL/SHM 旁文件；`meta` 表同步维护 `schema_version` 与 `filter_version`，过滤规则升级时自动触发重建。
   - `reader.py`（`Path.relative_to()`）、`privacy.py`（`is_protected_path` + 结构化 `has_stop_marker`）与 `planes.load_suppressed_entries()` 覆盖全读链（`reader`、`fts`、`recall/service`、`views/builder`），在不破坏 `01-记忆层/` SHA-256 指纹链的前提下对受保护目录、显式 `ai-stop`/`禁止读取` 文件及 `capture_suppressed_ids.txt` 逻辑撤回条目执行代码层硬拦截。
   - `lever_secondbrain.state.cli query` 命中活跃外部资产时自动附带伴随 `assets` 字段返回，绝不污染 `fts5.sqlite` 索引。
 
@@ -52,7 +52,7 @@
 }
 ```
 
-- **零废探与全链路过滤透传**：`lever_secondbrain.state.cli query`、`lever_secondbrain.recall.service.recall()`、`lever_secondbrain.recall.cli recall`、MCP `sb_recall`（stdio / `--remote` / Streamable HTTP `POST /mcp`）与 HTTP `GET /v1/recall` 统一透传 `role`、`source`、`date_from`、`date_to`、`stream` 与 `context`（`0..3`，返回脱敏 `{before, after}`）。带过滤条件的查询、精确/日期/坐标/ID 查询，以及配置 `SB_HINDSIGHT_ENABLED=0` 的环境均直走本地 FTS5，不触发多余网络探活。
+- **零废探与全链路过滤透传**：`lever_secondbrain.state.cli query`、`lever_secondbrain.recall.service.recall()`、`lever_secondbrain.recall.cli recall`、MCP `sb_recall`（stdio / `--remote` / Streamable HTTP `POST /mcp`）与 HTTP `GET /v1/recall` 统一透传 `role`、`source`、`date_from`、`date_to`、`stream` 与 `context`（`0..3`，返回脱敏 `{before, after}`）。Hindsight 默认关闭，仅在显式配置 `SB_HINDSIGHT_ENABLED=1` 时启用；带过滤条件的查询、精确/日期/坐标/ID 查询，以及默认未开启 `SB_HINDSIGHT_ENABLED=1` 的环境均直走本地 FTS5，不触发多余网络探活。
 - **本地轻量向量启用门槛与零冗余观测信号**：不按固定条数门槛强行上向量；复用既有审计与复盘台账采集客观信号：
   - 被动信号：`lever_secondbrain.runtime.audit.summarize_access()` 统计 `zero_hit_recalls`（覆盖全部模块中 `ok=True`、`hits == 0` 的 `recall`/`sb_recall`/`query`/`search` 调用）并在 `lever_secondbrain.runtime.health --recent-reads` 展示（零查询词持久化、不影响健康状态）；
   - 主动信号：`lever_secondbrain/safeguards/store.py` 在 `FAILURE_CLASSES` 中纳入 `"recall_miss"`，确认为真实漏召回（连多组 `queries` 同义扩展也捞不到已知历史原话）时直接经 `lever_secondbrain.safeguards.cli record --failure-class recall_miss` 记入既有复盘台账。
@@ -66,14 +66,14 @@
 为在不触碰、不迁移 `.runtime/state/fts5.sqlite` 的前提下补齐「写侧已覆盖全上层空间、读侧仍偏重 `01-记忆层`」的结构断层，`lever_secondbrain/recall/` 提供面向 Agent 真实场景的只读统一门面与独立轻量上层空间索引：
 
 - **独立轻量上层空间索引（`.runtime/state/upper_fts.sqlite`）**：
-  - 纯 Python 标准库 SQLite FTS5（`unicode61 remove_diacritics 0`），覆盖 8 类上层来源：`principles`（原则层与细分原则）、`cognition`（正式认知页）、`hypothesis`（待验假设池）、`safeguards`（防呆清单 + 复盘台账）、`knowledge`（领域知识笔记，跳过 `_categories.md` / `INDEX.md`）、`assets`（仅索引 `working`/`evergreen` 活跃登记元数据，绝不越界读取外部资产正文）、`timeline`（事件总检索表、热记忆卡、大事记与年度时间轴）与 `leverage`（杠杆与产出）。
+  - 纯 Python 标准库 SQLite FTS5（`unicode61 remove_diacritics 0`），覆盖 9 类上层来源：`principles`（原则层与细分原则）、`cognition`（正式认知页）、`hypothesis`（待验假设池）、`safeguards`（防呆清单 + 复盘台账）、`knowledge`（领域知识笔记，跳过 `_categories.md` / `INDEX.md`）、`assets`（仅索引 `working`/`evergreen` 活跃登记元数据，绝不越界读取外部资产正文）、`timeline`（事件总检索表、热记忆卡、大事记与年度时间轴）、`leverage`（杠杆与产出）与 `live_notes`（`02-上层空间/事实与状态/活备忘录/` 活跃镜像区，严格排除 `_archived/`、受保护路径与 `ai-stop`）。
   - 在 `.runtime/locks/upper_fts.lock` 互斥保护下通过同目录临时库（`journal_mode=DELETE`、`chmod 0o600`）经 `os.replace()` 原子替换，并接入 `scripts/jobs/nightly.sh` 的 `upper-index` 步骤。
   - **隐私与权威硬红线**：所有文件先过 `privacy.is_protected_path`、目录 containment 与结构化 `has_stop_marker` 硬拦截；标题、摘要、正文与中文分词 `search_text` 全量过 `privacy.redact`；`cognition` 中 `authority == "superseded"` 页以及已退役/已替代资产严格排除，永不入库或召回。
   - **只读沙箱零失败兜底**：查询时优先以 `mode=ro` 只读 URI 连接 `upper_fts.sqlite`；当索引尚未建立或在 `0555`/`0444` 只读沙箱中不可读时，自动退回内存 SQLite `:memory:` FTS5 实时构建并检索，实现零磁盘写入。
 - **严格分栏与权威加权的统一读原语（`lever_secondbrain.recall.cli`）**：
   - `brief`：返回紧凑能力一行目录（`one_liner`）、活跃偏好（优先 `.runtime/state/live-brief.md`，否则实时读取）与置顶简报（优先 `.runtime/state/pinned-brief.md`，否则实时汇总），支持 `--domain` / `--topic` 附加相关原则、认知、防呆与热记忆卡摘要。
   <!-- quota-ok: physical per-request multi-query fan-out cap and adjacent turn context window bound -->
-  - `recall`：按固定顺序严格分栏返回 `sections`（`principles`、`cognition`、`hypotheses`、`safeguards`、`knowledge_and_assets`、`timeline`、`leverage`、`memory_evidence`），空栏直接省略，严禁将 `01-记忆层` 与 `02-上层空间` 混排成单一 Top-K。`cognition` 栏内强制按权威排序（`verified > confirmed > pinned 加权 > auto > needs_review`，同级按 BM25 与更新时间排）；若 `fts5.sqlite` 尚未建库，优雅标注 `memory_status = "memory_index_missing"` 而不阻断上层召回。Phase 9E 新增批量同义词扩展 `queries`（与 `query` 保序去重合并，硬上限 `MAX_RECALL_QUERIES = 6`）与 `01-记忆层` 全可选过滤参数（`role`/`source`/`date_from`/`date_to`/`stream`/`context` `0..3`）：上层空间在单次只读连接（含 `:memory:` 回退）上按 `(layer, path)` 去重并按 `_layer_sort_key` 严格保序，底层按 `coordinate` 保留最优 `(exact_priority, score)`，整次调用仅记 1 条无隐私元数据审计，并将同义词拆词与 `role="user"` 防稀释指引直接写入 MCP `sb_recall` 工具描述。
+  - `recall`：按固定顺序严格分栏返回 `sections`（`principles`、`cognition`、`hypotheses`、`safeguards`、`knowledge_and_assets`、`timeline`、`leverage`、`live_notes`、`memory_evidence`），空栏直接省略，严禁将 `01-记忆层` 与 `02-上层空间` 混排成单一 Top-K。`cognition` 栏内强制按权威排序（`verified > confirmed > pinned 加权 > auto > needs_review`，同级按 BM25 与更新时间排）；若 `fts5.sqlite` 尚未建库，优雅标注 `memory_status = "memory_index_missing"` 而不阻断上层召回。Phase 9E 新增批量同义词扩展 `queries`（与 `query` 保序去重合并，硬上限 `MAX_RECALL_QUERIES = 6`）与 `01-记忆层` 全可选过滤参数（`role`/`source`/`date_from`/`date_to`/`stream`/`context` `0..3`）：上层空间在单次只读连接（含 `:memory:` 回退）上按 `(layer, path)` 去重并按 `_layer_sort_key` 严格保序，底层按 `coordinate` 保留最优 `(exact_priority, score)`，整次调用仅记 1 条无隐私元数据审计，并将同义词拆词与 `role="user"` 防稀释指引直接写入 MCP `sb_recall` 工具描述。
   - `preflight`：行动前避坑检查，聚焦 `safeguards`（`checklist_hits`、`ledger_hits`）与 `principles`（`principle_hits`），无命中显式返回 `total_hits = 0`。
   - `trace`：统一精确回溯路由，支持 `session`、`range`、`date`、`daily`、`get`（完整保留原文 `coordinate`）与 `timeline`。`mode="daily"` 自动拼接每日事记与 `cutoff` 后增量（`include_delta=True`），并在摘要缺失时无报错切回 `live_fallback`；`mode="date"` 与 `mode="range"` 统一执行有界返回限制（默认 `50` / 上限 `500` 条，<!-- quota-ok: physical MCP/HTTP tool-response payload safety cap preventing context overflow -->支持 `group_by_session` 与超限 `session_summary` 导航）。
   - **写硬读韧 `views/builder.py`**：外发视图构建支持 `429`/`5xx`/网络瞬态重试、报错信息先脱敏后截断、写前按 `memory_dir` 逐条核验坐标并剥离幻觉占位符，同时受 `PlanePolicy` 守卫（拒绝写入 `immutable`、覆盖 `curated` 前强制校验派生标记头）。

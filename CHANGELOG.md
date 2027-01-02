@@ -4,6 +4,32 @@ All notable public releases of **SecondBrain** (`lever-lab/secondbrain`) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2027-01-02
+
+### Added
+
+- **Native AGY SessionStart Hook Format & Markdown Anchor Gate (`lever_secondbrain/runtime/hook.py`, `templates/plugins/agy-secondbrain/`, `scripts/release_audit.py`)**:
+  - Added `--format agy` to `lever_secondbrain.runtime.hook` emitting native AGY `injectSteps` payloads and aligned `templates/plugins/agy-secondbrain/{hooks.json,plugin.json,README.md}` to the real AGY plugin schema.
+  - Added automated internal Markdown `#anchor` fragment validation (`anchors_checked`) to `scripts/release_audit.py` and bidirectional CLI subcommand parity checks to `lever_secondbrain/tests/test_contracts_and_health.py`.
+  - Added `SB_CAPTURE_QUIET=1` support to `scripts/capture_tick.sh` and `templates/runtime/capture_tick.example.env` to suppress duplicate stdout JSON dumps under background schedulers while retaining rotated `.runtime/logs/capture_tick.log`.
+  - Enriched `server.json` with `title` and `websiteUrl` for the Official MCP Registry, and added `lever_secondbrain/runtime/__init__.py` and `lever_secondbrain/tests/__init__.py` regular package markers.
+
+### Fixed
+
+- **Strict LF/CRLF Line Splitting, Verbatim Roundtrip & Header-Smuggling Protection (`lever_secondbrain/capture/`, `lever_secondbrain/query/reader.py`, `lever_secondbrain/safeguards/integrity.py`, `lever_secondbrain/runtime/audit.py`)**:
+  - Split JSONL strictly on LF/CRLF across `dsh.py`, `dialogue.py`, `generic.py`, `sync.py`, `capture/cli.py`, `safeguards/integrity.py`, and `runtime/audit.py` so valid RFC 8259 JSON strings containing `U+2028`/`U+2029`/`U+0085` no longer cause parse errors or break hash-chain verification.
+  - Aligned `capture/writer.py` (`escape_entry_body`, `_existing_ids`), `capture/validator.py`, and `query/reader.py` (`_parse_file`) on strict LF/CRLF line boundaries and bare-CR normalization so `U+2028`/`U+2029`/`U+0085` roundtrip verbatim and cannot smuggle `## [...]` entry headers.
+- **Concurrency & File-Lock Hardening (`lever_secondbrain/capture/`, `lever_secondbrain/query/server.py`, `lever_secondbrain/knowledge/store.py`)**:
+  - Locked `capture-state.json` updates via `capture-state.lock` + unique `mkstemp` atomic replace, aligned `writer.py` destination lock keys with `seal.py` (`dest.resolve(strict=False)`), switched `capture/cli.py` `run_adapter` to locked per-file `cursor.update_cursor()`, added atomic packet writes + ingest locking for `POST /v1/ingest` and `sync.ingest_incoming()`, and locked `knowledge/store.py` `capture_thought()` under `cognition_lock` with O(1) direct `find_entry()` lookup.
+- **Retrieval Precision, Balanced CJK BM25 Ranking & Opt-In Hindsight (`lever_secondbrain/state/fts.py`, `lever_secondbrain/recall/upper_index.py`, `lever_secondbrain/state/unified_query.py`, `lever_secondbrain/recall/service.py`, `lever_secondbrain/query/reader.py`)**:
+  - Marked metadata/display columns `UNINDEXED` in both `fts5.sqlite` (bumping `FILTER_VERSION` to `3`) and `upper_fts.sqlite` (bumping `SCHEMA_VERSION` to `2`), removed `role` metadata from `search_text`, and added CJK-tokenized `title_search`/`domain_search`/`path_search` columns so both English and CJK queries receive balanced `3.0`/`2.0`/`1.5`/`1.0` BM25 weights without metadata pollution or EN double-weighting.
+  - Prevented transient `OSError` in `fts.py` from wiping indexed rows, escaped SQL `LIKE` wildcards on `source` filters, honored DIY `streams.toml` keys in `reader.iter_memory_files()`, and pruned out-of-range files in `reader.query_entries()`.
+  - Made optional Hindsight probes in `mode="auto"` opt-in by default (`SB_HINDSIGHT_ENABLED=1` or explicit `base`/`SB_HINDSIGHT_BASE`) and caught `HindsightError` in `recall/service.py` so `mode="hindsight"` degrades cleanly without discarding upper-space results.
+- **Capture, Views, Cognition, Privacy, Backup & Cross-Platform Bugfixes**:
+  - Decoupled `scripts/capture_tick.sh` FTS5 indexing from `STATUS -eq 0` so partial-source errors no longer freeze FTS5 freshness for healthy sources; collapsed `scripts/hook_session_start.py` to delegate to `lever_secondbrain.runtime.hook`; aligned `SECONDBRAIN_ROOT` and `PATH` Python lookup in `scripts/run_locked_job.sh` and `scripts/jobs/*.sh`.
+  - Fixed `views/builder.py` `daily_dir()` colliding with `活备忘录/` on fresh Chinese vaults, `knowledge/extract.py` cross-run `formal_add` deduplication (`extract_page_summary` instead of `.endswith(judgment)`), `capture/cli.py` `--since-days` local-to-UTC conversion, `dsh.py` headerless row-0 drop, `runtime/config.py` Windows `os.O_BINARY`, `backup/core.py` 3-stage subprocess `stderr` pipe deadlock, and `runtime/privacy.py` Luhn validation for `bank_card` (preventing false positives on 16–19 digit timestamps/IDs).
+  - Synced `runtime/contracts.py` (`planes unsuppress`), fixed broken §4.7 anchors in `docs/README.md` and `docs/zh-CN/README.md`, refreshed bilingual docs (`ROADMAP`, `ARCHITECTURE_REDESIGN_DRAFT`, `DEPLOYMENT`, `RETRIEVAL_DESIGN`, `CAPTURE_DESIGN`, `INTERFACES`, `USER_MANUAL`, `GOVERNANCE_AND_CHANNELS`, `SECURITY`, `llms.txt`) and `skills/`, added `timeout-minutes` & PR docs-build verification to `.github/workflows/`, and removed 4 dead private wrappers and 6 unused imports.
+
 ## [0.2.1] - 2026-12-31
 
 ### Upgrade Notes (`v0.1.x` -> `v0.2.x`)

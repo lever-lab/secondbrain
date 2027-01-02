@@ -10,8 +10,8 @@ from pathlib import Path
 
 from lever_secondbrain.capture.writer import (
     ID_LINE_RE,
-    load_builtin_streams,
     load_paths,
+    load_stream_registry,
     unescape_entry_body,
 )
 from lever_secondbrain.runtime.planes import is_entry_suppressed, load_suppressed_entries
@@ -48,6 +48,16 @@ def parse_meta_comment(line: str) -> dict[str, str]:
     return meta
 
 
+def _split_lf_lines(text: str) -> list[str]:
+    """Split strictly on LF (stripping trailing CR from CRLF), never on U+2028/U+2029/U+0085."""
+    if not text:
+        return []
+    parts = text.split("\n")
+    if parts and parts[-1] == "":
+        parts.pop()
+    return [part[:-1] if part.endswith("\r") else part for part in parts]
+
+
 def _parse_file(
     md_path: Path,
     memory_dir: Path,
@@ -62,8 +72,9 @@ def _parse_file(
         resolved_md.relative_to(resolved_dir)
     except (OSError, ValueError):
         return []
-    text = md_path.read_text(encoding="utf-8")
-    lines = text.splitlines()
+    with md_path.open("r", encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    lines = _split_lf_lines(text)
     if len(lines) < 5 or lines[0] != "---":
         return []
     try:
@@ -197,9 +208,8 @@ def iter_memory_files(
             files.append(md)
     files.sort()
     if stream:
-        # Accept either the built-in stream key (e.g. "health") or its folder name ("health").
-        # Stream keys resolve through the configured layout (English default or local override).
-        folder = load_builtin_streams(repo_root).get(stream, stream)
+        # Accept either a stream key (built-in or DIY streams.toml) or its folder name.
+        folder = load_stream_registry(memory_dir, repo_root).get(stream, stream)
         files = [f for f in files if folder in f.relative_to(memory_dir).parts]
     if date_from or date_to:
         pruned: list[Path] = []
@@ -418,8 +428,12 @@ def query_entries(
 ) -> list[MemoryHit]:
     """Combined filter used by the read-only HTTP API."""
     needle = (q or "").strip().lower()
+    eff_from = max(date, start) if (date and start) else (date or start)
+    eff_to = min(date, end) if (date and end) else (date or end)
+    file_from = eff_from[:10] if eff_from and len(eff_from) >= 10 else eff_from
+    file_to = eff_to[:10] if eff_to and len(eff_to) >= 10 else eff_to
     out: list[MemoryHit] = []
-    for hit in iter_all_entries(stream, repo_root):
+    for hit in iter_all_entries(stream, repo_root, date_from=file_from, date_to=file_to):
         if date and hit.date != date:
             continue
         if (start and hit.date < start) or (end and hit.date > end):

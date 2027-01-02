@@ -111,11 +111,12 @@ python3 -m lever_secondbrain.recall.cli index [--reset] [--dry-run] [--status] [
       - **HTTP 状态与请求体契约**：`GET` / `DELETE` / `PUT` / `PATCH /mcp`（经 `Origin` 与读鉴权后）返回 `405` + `Allow: POST`；空体/非正 `Content-Length` 返回 `400 {"error": "empty body"}`；超过 `MAX_MCP_BYTES = 256 * 1024` 返回 `413`；UTF-8/JSON 损坏返回 `400` 且响应体为 JSON-RPC `-32700`；非 JSON 对象返回 `400` 且响应体为 JSON-RPC `-32600`；JSON-RPC 通知（如 `notifications/initialized`）返回 `202 Accepted`（`Content-Length: 0`、`Cache-Control: no-store`）；其余请求返回 `200 OK`（`Content-Type: application/json; charset=utf-8`、`Cache-Control: no-store`）；本地 `sb_capture` 返回路径相对化，不泄露主库绝对路径。
       - **可观测性**：每次 `tools/call` 在 `.runtime/logs/recall_audit.jsonl` 仅记 1 条无隐私 `module="mcp_http"` 元数据记录，`stderr` 仅记 `POST /mcp <状态码>` 零正文与零令牌泄露。
   - 参数/校验错误返回脱敏 `400`，未预期异常返回 `500 {"error": "internal_server_error"}`（零堆栈与零凭据泄露）；服务端 `stderr` 访问日志仅记录 HTTP 方法、去参路径与状态码（自动剔除 `?query` 查询字符串、`#fragment`、令牌与 PII，不在本机日志留存检索词）；每次鉴权后的 `/v1/*` 语义调用记录 1 条无隐私 `module="http_api"` 审计记录（`X-SecondBrain-Caller` 经 `[A-Za-z0-9._-]{1,32}` 白名单净化）。
-- **只读 `SessionStart` 钩子（`scripts/hook_session_start.py`）**：
+- **只读 `SessionStart` 钩子（`lever_secondbrain.runtime.hook` / `secondbrain hook` / `scripts/hook_session_start.py`）**：
   ```bash
+  python3 -m lever_secondbrain.runtime.hook [--root PATH] [--vault PATH] [--require-mount PATH] [--format plain|json|agy]
   python3 scripts/hook_session_start.py [--root PATH] [--vault PATH] [--require-mount PATH] [--format plain|json]
   ```
-  - 严格只读（零磁盘写入，`record_audit=False`），仅输出严格 3 项开场白名单（动态能力一行目录 + 活跃偏好 + 置顶简报，受控于开场缓存预算），支持 `plain` 文本与 `{"additionalContext": "..."}` 结构化 `json`。
+  - 严格只读（零磁盘写入，`record_audit=False`），仅输出严格 3 项开场白名单（动态能力一行目录 + 活跃偏好 + 置顶简报，受控于开场缓存预算），支持 `plain` 文本、通用 `json`（`{"additionalContext": "..."}`）与原生 AGY `agy`（`{"injectSteps": [{"systemMessage": {"systemMessage": "..."}}]}`）三种格式。
   - 当 `--require-mount`、`--root` 或 `vault/` 缺失、未挂载或发生任何 `OSError`/异常时静默输出空值（`""` 或 `{}`）并返回退出码 `0`，在 `0555` 只读目录下正常通过。
 - **零依赖插件、中继与路标规则模板（`templates/plugins/`、`templates/relay/`、`templates/windows/`）**：包含自包含插件包模板 `agy-secondbrain/`（`plugin.json`、`mcp_config.json`、`hooks.json`、`README.md`）、多宿主配置样例 `host-mcp-examples.json`（含 `dsh`、`codex`、`claude_code`、`cursor`、`workbuddy`、`qwen` 及跨机 `mcp_over_ssh` / `mcp_remote_https` / `mcp_streamable_http_readonly` / `mcp_streamable_http_readwrite`）、最小化自建中继模板 `templates/relay/`（`frps.example.toml`、`frpc.example.toml`、`Caddyfile.example`、`nginx-secondbrain.example.conf`）、Windows 无黑框计划任务模板 `templates/windows/`（`register_capture_task.ps1`、`unregister_capture_task.ps1`）与 1 句路标规则模板 `signpost-rule.md` / `signpost-rule.zh-CN.md`（统一使用 `<SECONDBRAIN_REPO>` / `hub.example.invalid` 占位符）。
 
@@ -202,7 +203,7 @@ python3 -m lever_secondbrain.knowledge.cli brief [--out PATH] [--dry-run]
 - **只读权威分栏主题索引（`consolidate --write-moc`）**：生成或刷新 `主题索引.md`（英文库 `topic-index.md`），严格分为四区（置顶常用、已确认与复验、自动沉淀、底部折叠退役区）并附显式状态标牌（`[pin]`/`[verified]`/`[confirmed]`/`[needs_review]`/`[auto]`/`[superseded]`）；绝不修改任何正式认知页正文，`detect_candidates()` 默认跳过 `superseded` 页。
 - **原地相对态与代码层 AI 写权硬锁**：正式页在原路径内经 `auto`/`confirmed`/`verified`/`needs_review`/`superseded` 演进（历史无字段页零迁移归一化为 `auto`）。AI 的 `formal_add`/`promote` 强制写入 `authority="auto"`；AI `revise` 命中 `confirmed`/`verified` 页时硬拦截不改原页，脱敏并幂等去重追加至 `待复核建议.md`（`review-queue.md`），返回 `deferred_review` 与 `skipped`（`protected_confirmed_page_queued`）；命中 `superseded` 页跳过（`superseded_page`）。
 - **结构化反馈与防误杀排除**：`confirm` 对 `(date, coord)` 幂等去重并在跨日/跨坐标独立证据达标后自动升 `verified`；`helpful` 对 `auto` 页绝不越级（仅标记 `suggest_confirm: true`）；`reject_noise` 拒绝删 `confirmed`/`verified` 页，写入结构化 `<!-- sb-c exclusion: {...} -->` 块，仅拦旧证炒冷饭（`excluded_old_evidence`），新日期新证放行复活（`revived_from_exclusion`）；`defer` 将正式页原地标为 `needs_review` 而不删文件；`unexclude` 可逆撤回并保留审计历史。
-- **置顶只读投影（`brief`）**：编译 `.runtime/state/pinned-brief.md` 聚合置顶认知页、置顶外部资产、`needs_review` 与 `review-queue` 待审计数，零改写 `vault/`；所有治理写操作统一经 `fcntl.flock` 与 `mkstemp`/`fsync`/`os.replace` 原子落盘。
+- **置顶只读投影（`brief`）**：编译 `.runtime/state/pinned-brief.md` 聚合置顶认知页、置顶外部资产、`needs_review` 与 `review-queue` 待审计数，零改写 `vault/`；所有治理写操作统一经跨平台文件锁（`lever_secondbrain/runtime/filelock.py`）与 `mkstemp`/`fsync`/`os.replace` 原子落盘。
 
 ## 共享隐私脱敏、受保护区与 FTS5 并发契约
 
@@ -211,7 +212,7 @@ python3 -m lever_secondbrain.knowledge.cli brief [--out PATH] [--dry-run]
   - 结构化 `has_stop_marker()` 仅匹配显式 YAML/frontmatter 布尔键（如 `ai-stop: true`）、标签列表项与独立停读标记行（`ai-stop` / `禁止读取`），绝不对普通讨论正文、行内代码或子串误报。
   - 防符号链接与防穿越 `is_protected_path(path, base=None)` 同时校验未展开词法段与符号链接解析后的目标路径（排除 `base` 之上的祖先目录，且避免对已以相对 `base` 开头的相对路径二次拼接），与 `lever_secondbrain/query/reader.py` 的 `Path.relative_to()` 边界检查共同覆盖 `iter_memory_files`、`get_by_coordinate`、`fts.py`、`views/builder.py`、`knowledge/extract.py` 与 `safeguards/audit.py` 全读链。
 - **FTS5 写互斥锁、原子 `reset` 重建与 `filter_version`（`lever_secondbrain/state/fts.py`）**：
-  - 所有写索引操作通过 `.runtime/state/.fts5.lock` 的独占 `fcntl.flock` 互斥串行化（`--dry-run` 不创建锁文件）。
+  - 所有写索引操作通过 `.runtime/state/.fts5.lock` 上的跨平台独占文件锁（`lever_secondbrain/runtime/filelock.py`）互斥串行化（`--dry-run` 不创建锁文件）。
   - `reset=True` 先在同目录临时库完成重建，再经 `os.replace()` 原子替换并清理临时文件及旧 WAL/SHM 旁文件；中途异常绝不破坏或清空现有线上索引。
   - 在 `meta` 表同步维护 `filter_version` 与 `schema_version`，当隐私或噪音过滤规则升级时自动触发重建。
 
@@ -301,4 +302,4 @@ python3 -m lever_secondbrain.views.cli init-curated-git [--dry-run] [--json]
 python3 -m lever_secondbrain.runtime.gc status|run|checklist|rotate-logs [--dry-run|--apply] [--json]
 ```
 
-- `lever_secondbrain.runtime.health` 以严格只读方式输出 `planes`、`seal` 与 `gc` 摘要（仅当 `.runtime/hardening.toml` 启用 `mode != "off"` 时才发封存告警，保持空白未配置新库 `status == "ok"`）。
+- `lever_secondbrain.runtime.health` 以严格只读方式输出 `planes`、`seal` 与 `gc` 摘要（仅当 `.runtime/hardening.toml` 启用 `mode != "off"` 时才发封存告警，保持空白未配置新库 `status == "ok"`）。`scripts/capture_tick.sh` 支持设置 `SB_CAPTURE_QUIET=1` 在静默调度时省略标准输出回显，同时完整保留日志与 `written > 0` 时的增量 FTS5 刷新。

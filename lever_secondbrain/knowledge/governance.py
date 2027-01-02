@@ -25,7 +25,6 @@ from lever_secondbrain.runtime.paths import repo_root_of
 from . import store as S
 from .store import (
     KnowledgeError,
-    PROTECTED_AUTHORITIES,
     VALID_AUTHORITIES,
     VALID_EXCLUSION_KINDS,
     parse_exclusions,

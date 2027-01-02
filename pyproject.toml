@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lever-secondbrain"
-version = "0.2.1"
+version = "0.2.2"
 description = "Local-first plain-Markdown shared AI memory & digital asset MCP server for Claude Code, Cursor & Codex (Python 3.9+ stdlib, 0 deps, 0 API keys)"
 readme = "README.md"
 license = "AGPL-3.0-only"

@@ -17,7 +17,7 @@ if [ -n "${SB_REQUIRE_MOUNT:-}" ] && [ ! -d "${SB_REQUIRE_MOUNT}" ]; then
   exit 1
 fi
 
-PYTHON_BIN="${SB_PYTHON:-/usr/bin/python3}"
+PYTHON_BIN="${SB_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}"
 if [ ! -x "${PYTHON_BIN}" ]; then
   PYTHON_BIN="python3"
 fi

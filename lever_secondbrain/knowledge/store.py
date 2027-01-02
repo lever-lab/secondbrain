@@ -24,7 +24,6 @@ from pathlib import Path
 
 from lever_secondbrain.runtime.paths import cognition_dir, repo_root_of
 from lever_secondbrain.runtime.privacy import (
-    PII_PATTERNS as _PII_PATTERNS,
     personal_markers,
     redact,
     sensitive_kinds,
@@ -317,8 +316,41 @@ def strip_meta(content: str) -> str:
 
 
 def find_entry(coordinate: str, repo_root: Path, vault: Path | None):
-    for hit in all_memory(repo_root, vault):
-        if hit.coordinate == coordinate:
+    if not isinstance(coordinate, str) or "#" not in coordinate:
+        return None
+    rel_path, entry_id = coordinate.split("#", 1)
+    if not rel_path or not entry_id:
+        return None
+    from lever_secondbrain.query import reader
+
+    if vault is None:
+        return reader.get_by_coordinate(coordinate, repo_root=repo_root)
+
+    from lever_secondbrain.runtime.paths import memory_dir
+    from lever_secondbrain.runtime.planes import is_entry_suppressed, load_suppressed_entries
+    from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path
+
+    rel = Path(rel_path)
+    if rel.is_absolute():
+        return None
+    mdir = memory_dir(repo_root, vault).resolve()
+    raw_target = mdir / rel
+    if is_protected_path(rel, mdir) or is_protected_path(raw_target, mdir):
+        return None
+    try:
+        target = raw_target.resolve()
+        target.relative_to(mdir)
+    except (OSError, ValueError):
+        return None
+    if is_protected_path(target, mdir) or not target.is_file():
+        return None
+    suppressed = load_suppressed_entries(repo_root)
+    if is_entry_suppressed(entry_id, coordinate, suppressed):
+        return None
+    for hit in reader._parse_file(target, mdir, suppressed=suppressed):
+        if hit.entry_id == entry_id:
+            if has_stop_marker(hit.content):
+                return None
             return hit
     return None
 
@@ -371,21 +403,24 @@ def capture_thought(
             "dry_run": True,
         }
 
-    init_layout(root, vault, lang)
-    kdir = knowledge_dir(root, vault)
-    use_lang = detect_lang(kdir, lang)
-    ipath = incubator_path(kdir, use_lang)
-    header, items = parse_items(read(ipath))
-    for item in items:
-        if coordinate in (item.get("sources") or []):
-            return {"status": "duplicate", "id": item.get("id"), "note": note_status,
-                    "coordinate": coordinate, "incubator": str(ipath)}
-    item_id = new_item_id(body + str(coordinate), date)
-    items.append({"id": item_id, "captured": date, "via": "instant-capture",
-                  "sources": [coordinate], "body": body})
-    atomic_write(ipath, render_items(header, items))
-    return {"status": "captured", "id": item_id, "note": note_status, "coordinate": coordinate,
-            "incubator": str(ipath)}
+    from . import governance as G
+
+    with G.cognition_lock(root):
+        init_layout(root, vault, lang)
+        kdir = knowledge_dir(root, vault)
+        use_lang = detect_lang(kdir, lang)
+        ipath = incubator_path(kdir, use_lang)
+        header, items = parse_items(read(ipath))
+        for item in items:
+            if coordinate in (item.get("sources") or []):
+                return {"status": "duplicate", "id": item.get("id"), "note": note_status,
+                        "coordinate": coordinate, "incubator": str(ipath)}
+        item_id = new_item_id(body + str(coordinate), date)
+        items.append({"id": item_id, "captured": date, "via": "instant-capture",
+                      "sources": [coordinate], "body": body})
+        atomic_write(ipath, render_items(header, items))
+        return {"status": "captured", "id": item_id, "note": note_status, "coordinate": coordinate,
+                "incubator": str(ipath)}
 
 
 def parse_page(text: str) -> tuple[dict, str]:

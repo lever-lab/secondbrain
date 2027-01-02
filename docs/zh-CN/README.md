@@ -16,7 +16,7 @@
 | 零额外 API 费复用主力 IDE 订阅做每周认知提炼，并靠代码级写权锁防 AI 覆盖人类判断 | [速览 §4.4 · 双模式提炼与写权硬锁](USER_MANUAL.md#44-零额外-api-费认知提炼双模式与代码级人机写权硬锁) | [`MODEL_CONFIG.md`](MODEL_CONFIG.md) · [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) |
 | 高保真检索分流、挂载零写盘 `SessionStart` 钩子、审计漏召回信号与跨窗防污染交接 | [速览 §4.5 · 检索分流与跨窗交接](USER_MANUAL.md#45-高保真检索分流低污染-agent-接入与跨窗防污染交接) | [`RETRIEVAL_DESIGN.md`](RETRIEVAL_DESIGN.md) · [`AGENT_ACCESS.md`](AGENT_ACCESS.md) |
 | 划清 8 阶概念边界、快慢双通道治理、防止规则僵化并部署 POSIX/Windows 定时闭环 | [速览 §4.6 · 双通道与防僵化](USER_MANUAL.md#46-8-阶概念边界快慢双通道与防僵化自进化体系) | [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) · [`DEPLOYMENT.md`](DEPLOYMENT.md) |
-| 配置锚定 `01-记忆层` SHA-256 链的 `age` 加密冷备、沙盒还原验真与带回滚安全发版 | [速览 §4.7 · 加密冷备与运维工程](USER_MANUAL.md#47-生产级加密冷备防篡改锚定与无痛运维工程) | [`BACKUP_DESIGN.md`](BACKUP_DESIGN.md) · [`INTERFACES.md`](INTERFACES.md) |
+| 配置锚定 `01-记忆层` SHA-256 链的 `age` 加密冷备、沙盒还原验真与带回滚安全发版 | [速览 §4.7 · 加密冷备与运维工程](USER_MANUAL.md#47-生产级加密冷备防篡改锚定os-封存与无痛运维工程) | [`HARDENING.md`](HARDENING.md) · [`BACKUP_DESIGN.md`](BACKUP_DESIGN.md) · [`INTERFACES.md`](INTERFACES.md) |
 | 为未来本地专属模型微调/蒸馏沉淀纯人声脱敏语料底座，或基于真实历史轨迹执行决策沙盘红队推演 | [速览 §4.8 · 专属语料与决策沙盘](USER_MANUAL.md#48-面向未来个人专属模型微调蒸馏语料底座与个人决策沙盘推演) | [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) · [`../../SECURITY.md`](../../SECURITY.md) |
 
 ---
@@ -40,7 +40,7 @@
 
 | 简体中文 | 英文主版 | 内容 |
 | --- | --- | --- |
-| [`ROADMAP.md`](ROADMAP.md) | [English](../ROADMAP.md) | **公开工程路线图。** 三条黄金运行闭环、`v0.1.x` / `v0.2` 加固基线、明确边界与 `v0.2+` 开放演进方向 |
+| [`ROADMAP.md`](ROADMAP.md) | [English](../ROADMAP.md) | **公开工程路线图。** 三条黄金运行闭环、`v0.2.x` 加固基线、明确边界与 `v0.2.x+` / `v0.3+` 开放演进方向 |
 | [`EVOLUTION_AND_ADR.md`](EVOLUTION_AND_ADR.md) | [English](../EVOLUTION_AND_ADR.md) | **演进脉络与 13 项核心架构决策记录（ADR）。** 完整记录两层微内核、零依赖、双层检索、三平面加固与人机写权分离背后的第一性原理取舍 |
 | [`HARDENING.md`](HARDENING.md) | [English](../HARDENING.md) | **系统封存、三平面策略与生命周期 GC。** `PlanePolicy`（`immutable`/`curated`/`ephemeral`）、跨平面 `promote`/`suppress`/`extract-out`/`redact`、消费级 `soft` vs 专业级 `hard` OS 封存、可选 1.5 层策展 Git、NAS WORM 契约与全局清理治理 |
 | [`GOVERNANCE_AND_CHANNELS.md`](GOVERNANCE_AND_CHANNELS.md) | [English](../GOVERNANCE_AND_CHANNELS.md) | 快慢双通道治理、`00-原则层/` 三文件边界、防僵化体检与规则退役机制、认知相对权威态与 AI 写权硬锁 |

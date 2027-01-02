@@ -96,7 +96,7 @@ def _load_toml_dict(path: Path) -> dict[str, Any] | None:
         if not stat.S_ISREG(pre_st.st_mode):
             raise ValueError(f"invalid {path.name}: expected regular file")
 
-    flags = os.O_RDONLY | o_nofollow | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | o_nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:

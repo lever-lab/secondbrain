@@ -33,7 +33,7 @@ SecondBrain is a single-user, local-first personal memory engine. Security and d
 
 When using SecondBrain on an employer-managed workstation:
 1. Keep the primary hub and personal `vault/` on your own personal machine; connect from the work machine in **read-only remote mode** (`POST /mcp` or `lever_secondbrain.mcp.server --remote` with `read_token` only and no `ingest_token`).
-2. If you run local capture on a work machine, configure explicit workspace whitelists or `exclude_folders` / `.secondbrainignore` so proprietary employer repositories, customer records, and secrets never enter your personal vault.
+2. If you run local capture on a work machine, configure `include_folders` / `exclude_folders` for `apple_notes` and `.secondbrainignore` (plus `metadata/sensitive-skip-manifest.json`) for `markdown_archive` so employer records and secrets never enter your personal vault; per-project workspace allowlist/denylist filtering for coding-host dialogue adapters is tracked on [`docs/ROADMAP.md`](docs/ROADMAP.md).
 3. Never store `.runtime/models.env`, backup `age` private keys, or Bearer tokens in cloud-synced folders or shared repositories.
 
 ## 6. Local Loopback Threat Model & Vulnerability Response

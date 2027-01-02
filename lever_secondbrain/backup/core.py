@@ -12,6 +12,7 @@ Security properties:
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import fnmatch
 import hashlib
@@ -32,6 +33,15 @@ from lever_secondbrain.safeguards.integrity import integrity_status
 
 STATUS_REL = Path(".runtime") / "state" / "backup_status.json"
 CHUNK_SIZE = 64 * 1024
+# quota-ok: bounded stderr capture per pipeline stage to avoid unbounded memory use
+_STDERR_READ_LIMIT = 64 * 1024
+
+
+def _read_temp_stderr(fh: Any) -> str:
+    if fh is None:
+        return ""
+    fh.seek(0)
+    return fh.read(_STDERR_READ_LIMIT).decode("utf-8", errors="replace")
 
 
 def _gzip_cmd(*, decompress: bool = False) -> list[str]:
@@ -312,52 +322,72 @@ def create_snapshot(
     tar_hasher = hashlib.sha256()
     inner_tar_bytes = 0
     tar_proc = comp_proc = age_proc = None
+    stderr_dir: str | None = None
+    if cfg.tmp_parent is not None:
+        cfg.tmp_parent.mkdir(parents=True, exist_ok=True)
+        stderr_dir = str(cfg.tmp_parent)
     try:
-        tar_proc = subprocess.Popen(tar_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=tar_env)
-        if comp_cmd is not None:
-            comp_proc = subprocess.Popen(comp_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            age_proc = subprocess.Popen(age_cmd, stdin=comp_proc.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            assert comp_proc.stdout is not None
-            comp_proc.stdout.close()
-            downstream_stdin = comp_proc.stdin
-        else:
-            age_proc = subprocess.Popen(age_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            downstream_stdin = age_proc.stdin
+        with contextlib.ExitStack() as stack:
+            tar_err_fh = stack.enter_context(tempfile.TemporaryFile(dir=stderr_dir))
+            comp_err_fh = (
+                stack.enter_context(tempfile.TemporaryFile(dir=stderr_dir))
+                if comp_cmd is not None
+                else None
+            )
+            age_err_fh = stack.enter_context(tempfile.TemporaryFile(dir=stderr_dir))
 
-        assert tar_proc.stdout is not None and downstream_stdin is not None
-        try:
-            while True:
-                chunk = tar_proc.stdout.read(CHUNK_SIZE)
-                if not chunk:
-                    break
-                tar_hasher.update(chunk)
-                inner_tar_bytes += len(chunk)
-                downstream_stdin.write(chunk)
-        finally:
+            tar_proc = subprocess.Popen(tar_cmd, stdout=subprocess.PIPE, stderr=tar_err_fh, env=tar_env)
+            if comp_cmd is not None:
+                comp_proc = subprocess.Popen(
+                    comp_cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=comp_err_fh,
+                )
+                age_proc = subprocess.Popen(
+                    age_cmd,
+                    stdin=comp_proc.stdout,
+                    stdout=subprocess.DEVNULL,
+                    stderr=age_err_fh,
+                )
+                assert comp_proc.stdout is not None
+                comp_proc.stdout.close()
+                downstream_stdin = comp_proc.stdin
+            else:
+                age_proc = subprocess.Popen(
+                    age_cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=age_err_fh,
+                )
+                downstream_stdin = age_proc.stdin
+
+            assert tar_proc.stdout is not None and downstream_stdin is not None
             try:
-                downstream_stdin.close()
-            except OSError:
-                pass
-            tar_proc.stdout.close()
+                while True:
+                    chunk = tar_proc.stdout.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    tar_hasher.update(chunk)
+                    inner_tar_bytes += len(chunk)
+                    try:
+                        downstream_stdin.write(chunk)
+                    except BrokenPipeError:
+                        break
+            finally:
+                try:
+                    downstream_stdin.close()
+                except OSError:
+                    pass
+                tar_proc.stdout.close()
 
-        tar_err = tar_proc.stderr.read().decode("utf-8", errors="replace") if tar_proc.stderr else ""
-        if tar_proc.stderr:
-            tar_proc.stderr.close()
-        tar_rc = tar_proc.wait()
-        comp_err = ""
-        comp_rc = 0
-        if comp_proc is not None:
-            comp_err = comp_proc.stderr.read().decode("utf-8", errors="replace") if comp_proc.stderr else ""
-            if comp_proc.stderr:
-                comp_proc.stderr.close()
-            comp_rc = comp_proc.wait()
-        if age_proc.stdout:
-            age_proc.stdout.read()
-            age_proc.stdout.close()
-        age_err = age_proc.stderr.read().decode("utf-8", errors="replace") if age_proc.stderr else ""
-        if age_proc.stderr:
-            age_proc.stderr.close()
-        age_rc = age_proc.wait()
+            tar_rc = tar_proc.wait()
+            comp_rc = comp_proc.wait() if comp_proc is not None else 0
+            age_rc = age_proc.wait()
+
+            tar_err = _read_temp_stderr(tar_err_fh)
+            comp_err = _read_temp_stderr(comp_err_fh)
+            age_err = _read_temp_stderr(age_err_fh)
 
         if tar_rc != 0 or comp_rc != 0 or age_rc != 0:
             raise BackupError(
@@ -639,65 +669,67 @@ def verify_archive(
     age_proc = decomp_proc = tar_proc = None
     tar_hasher = hashlib.sha256()
     inner_tar_bytes = 0
+    stderr_dir = str(tmp_parent) if tmp_parent else None
     try:
-        age_proc = subprocess.Popen(
-            [age_bin, "-d", "-i", str(identity), str(archive)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        if decomp_cmd is not None:
-            decomp_proc = subprocess.Popen(
-                decomp_cmd,
-                stdin=age_proc.stdout,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+        with contextlib.ExitStack() as stack:
+            age_err_fh = stack.enter_context(tempfile.TemporaryFile(dir=stderr_dir))
+            decomp_err_fh = (
+                stack.enter_context(tempfile.TemporaryFile(dir=stderr_dir))
+                if decomp_cmd is not None
+                else None
             )
-            assert age_proc.stdout is not None
-            age_proc.stdout.close()
-            tar_source = decomp_proc.stdout
-        else:
-            tar_source = age_proc.stdout
+            tar_err_fh = stack.enter_context(tempfile.TemporaryFile(dir=stderr_dir))
 
-        tar_proc = subprocess.Popen(
-            [tar_bin, "-xf", "-", "-C", str(sandbox)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        assert tar_source is not None and tar_proc.stdin is not None
-        try:
-            while True:
-                chunk = tar_source.read(CHUNK_SIZE)
-                if not chunk:
-                    break
-                tar_hasher.update(chunk)
-                inner_tar_bytes += len(chunk)
-                tar_proc.stdin.write(chunk)
-        finally:
+            age_proc = subprocess.Popen(
+                [age_bin, "-d", "-i", str(identity), str(archive)],
+                stdout=subprocess.PIPE,
+                stderr=age_err_fh,
+            )
+            if decomp_cmd is not None:
+                decomp_proc = subprocess.Popen(
+                    decomp_cmd,
+                    stdin=age_proc.stdout,
+                    stdout=subprocess.PIPE,
+                    stderr=decomp_err_fh,
+                )
+                assert age_proc.stdout is not None
+                age_proc.stdout.close()
+                tar_source = decomp_proc.stdout
+            else:
+                tar_source = age_proc.stdout
+
+            tar_proc = subprocess.Popen(
+                [tar_bin, "-xf", "-", "-C", str(sandbox)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=tar_err_fh,
+            )
+            assert tar_source is not None and tar_proc.stdin is not None
             try:
-                tar_proc.stdin.close()
-            except OSError:
-                pass
-            tar_source.close()
+                while True:
+                    chunk = tar_source.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    tar_hasher.update(chunk)
+                    inner_tar_bytes += len(chunk)
+                    try:
+                        tar_proc.stdin.write(chunk)
+                    except BrokenPipeError:
+                        break
+            finally:
+                try:
+                    tar_proc.stdin.close()
+                except OSError:
+                    pass
+                tar_source.close()
 
-        if tar_proc.stdout:
-            tar_proc.stdout.read()
-            tar_proc.stdout.close()
-        tar_err = tar_proc.stderr.read().decode("utf-8", errors="replace") if tar_proc.stderr else ""
-        if tar_proc.stderr:
-            tar_proc.stderr.close()
-        tar_rc = tar_proc.wait()
-        decomp_err = ""
-        decomp_rc = 0
-        if decomp_proc is not None:
-            decomp_err = decomp_proc.stderr.read().decode("utf-8", errors="replace") if decomp_proc.stderr else ""
-            if decomp_proc.stderr:
-                decomp_proc.stderr.close()
-            decomp_rc = decomp_proc.wait()
-        age_err = age_proc.stderr.read().decode("utf-8", errors="replace") if age_proc.stderr else ""
-        if age_proc.stderr:
-            age_proc.stderr.close()
-        age_rc = age_proc.wait()
+            tar_rc = tar_proc.wait()
+            decomp_rc = decomp_proc.wait() if decomp_proc is not None else 0
+            age_rc = age_proc.wait()
+
+            tar_err = _read_temp_stderr(tar_err_fh)
+            decomp_err = _read_temp_stderr(decomp_err_fh)
+            age_err = _read_temp_stderr(age_err_fh)
 
         if age_rc != 0 or decomp_rc != 0 or tar_rc != 0:
             raise BackupError(

@@ -23,6 +23,7 @@ from lever_secondbrain.runtime.paths import memory_dir, repo_root_of, state_dir
 from lever_secondbrain.runtime.planes import is_entry_suppressed, load_suppressed_entries, suppressed_state_hash
 from lever_secondbrain.runtime.privacy import has_stop_marker, is_protected_path, redact
 from lever_secondbrain.state import fts as F
+from lever_secondbrain.state import hindsight as H
 from lever_secondbrain.state import prefs as P
 from lever_secondbrain.state import unified_query as UQ
 from lever_secondbrain.views import timeline as TL
@@ -635,6 +636,10 @@ def recall(
         except F.StateError:
             memory_status = "memory_index_missing"
             fallback_reasons.append("memory_index_missing")
+            best_mem.clear()
+        except H.HindsightError:
+            memory_status = "hindsight_unavailable"
+            fallback_reasons.append("hindsight_unavailable")
             best_mem.clear()
         except (sqlite3.Error, OSError):
             memory_status = "memory_index_missing"

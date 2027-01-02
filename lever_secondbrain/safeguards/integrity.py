@@ -301,6 +301,23 @@ def _load_state_dict(spath: Path) -> tuple[dict[str, Any] | None, str | None]:
     return data, None
 
 
+def _read_jsonl_lines(path: Path) -> list[str]:
+    """Read UTF-8 JSONL lines split strictly on LF/CRLF (preserving U+2028/U+2029/U+0085 and bare CR)."""
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    if not text:
+        return []
+    has_trailing_lf = text.endswith("\n")
+    if has_trailing_lf:
+        text = text[:-1]
+    parts = text.split("\n")
+    last_idx = len(parts) - 1
+    return [
+        part[:-1] if part.endswith("\r") and (idx < last_idx or has_trailing_lf) else part
+        for idx, part in enumerate(parts)
+    ]
+
+
 def _verify_chain(cpath: Path, state: dict[str, Any]) -> tuple[bool, list[str], int]:
     """Verify ``integrity_chain.jsonl`` from seq 0 to tip and cross-check against ``state``."""
     errors: list[str] = []
@@ -308,8 +325,8 @@ def _verify_chain(cpath: Path, state: dict[str, Any]) -> tuple[bool, list[str], 
         return False, ["integrity_chain.jsonl is missing"], 0
 
     try:
-        raw_lines = cpath.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
+        raw_lines = _read_jsonl_lines(cpath)
+    except (OSError, UnicodeDecodeError) as exc:
         return False, [f"failed to read integrity_chain.jsonl: {exc}"], 0
 
     lines = [ln for ln in raw_lines if ln.strip()]

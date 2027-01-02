@@ -13,7 +13,7 @@ CAPTURE_SOURCE_KINDS: tuple[str, ...] = ("stream", "snapshot_diff", "batch_impor
 TRACE_MODES: tuple[str, ...] = ("session", "range", "date", "daily", "get", "timeline")
 PLANE_NAMES: tuple[str, ...] = ("immutable", "curated", "ephemeral")
 SEAL_MODES: tuple[str, ...] = ("off", "soft", "hard")
-CROSS_PLANE_OPERATIONS: tuple[str, ...] = ("promote", "suppress", "extract-out", "redact")
+CROSS_PLANE_OPERATIONS: tuple[str, ...] = ("promote", "suppress", "unsuppress", "extract-out", "redact")
 # quota-ok: physical MCP/HTTP tool-response payload safety cap preventing context overflow
 SB_TRACE_DATE_DEFAULT_LIMIT = 50
 
@@ -82,7 +82,7 @@ PIPELINES: tuple[PipelineContract, ...] = (
          "audit", "daily-review", "monthly-audit", "promote-scan", "integrity", "status"),
         (), ("deterministic", "api"),
         extra_clis=(
-            ("lever_secondbrain.runtime.planes", ("status", "classify", "suppress")),
+            ("lever_secondbrain.runtime.planes", ("status", "classify", "suppress", "unsuppress")),
             ("lever_secondbrain.runtime.seal", ("status", "seal", "unseal", "extract-out", "redact")),
         ),
     ),

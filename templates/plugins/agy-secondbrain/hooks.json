@@ -1,13 +1,10 @@
 {
-  "hooks": {
+  "secondbrain-session-brief": {
     "SessionStart": [
       {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 <SECONDBRAIN_REPO>/scripts/hook_session_start.py --root <SECONDBRAIN_REPO> --format json"
-          }
-        ]
+        "type": "command",
+        "command": "python3 -m lever_secondbrain.runtime.hook --root <SECONDBRAIN_REPO> --format agy",
+        "timeout": 5
       }
     ]
   }

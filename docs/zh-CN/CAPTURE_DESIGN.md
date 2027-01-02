@@ -351,6 +351,7 @@ python3 -m lever_secondbrain.capture.cli check-adapter <adapter> --sample <file_
 - `run` 与 `tick` 用 `iter_files(src, adapter.suffixes)` 枚举候选文件；对每个文件在解析**之前**读取签名 `(mtime_ns, size)`，若与游标记录一致则跳过该文件并计入 `files_skipped`。否则只对该单文件调用 `adapter.parse_path`，写入仍沿用原有的 `local` / `outbox` / `remote` 与 `dry_run` 语义。`files_scanned` 表示实际解析的文件数。
 - **只有成功才推进游标**：某文件必须解析与写入均无错误（且非 dry-run），才用解析前取得的签名更新其游标记录。含坏 JSON 行或写入失败的文件不会推进游标，下次会重新解析；条目 ID 幂等，旧条目只会计为 `duplicates`。`--dry-run` 从不保存游标；`--no-cursor` / `--full` 保持整路径全量解析行为，`files_skipped=0`、`cursor=false`，且不改动游标。
 - 游标写入采用原子方式：同目录临时文件 + `os.replace`。游标文件不存在视为空状态；JSON 损坏或结构不正确时向 stderr 打印警告并以空游标恢复，绝不崩溃，后续成功运行会重写有效文件。
+- **无损 `last_user_sha256` 游标压缩、逻辑撤回与 macOS `UF_APPEND`**：游标元数据以紧凑 `last_user_sha256` 摘要替代原始提问正文（历史遗留的 `last_user_content` 字段可由 `lever_secondbrain.runtime.gc run` 无损压缩），避免 `.runtime/capture_cursor.json` 膨胀且保持去重精度不变；双向门逻辑撤回条目登记于 `.runtime/capture_suppressed_ids.txt`（`lever_secondbrain.runtime.planes suppress|unsuppress`），全读链与索引自动过滤且不改写 `01-记忆层/`；在 macOS 上，`writer.py` 的只追加写入与可选系统级 `UF_APPEND` 封存（`lever_secondbrain.runtime.seal`，详见 [`HARDENING.md`](HARDENING.md)）原生兼容，宽限期内文件仍可安全追加。
 - 报告保留全部旧字段并新增 `files_skipped` 与 `cursor`；文本输出同样打印 `files_skipped`。
 
 ### 10.2 `tick` 子命令与 `capture_sources.toml`
@@ -380,7 +381,7 @@ source = "codex"                 # 可选来源标签
 ### 10.3 近实时调度（2 分钟）
 
 - **推荐一键调度器（`lever_secondbrain.runtime.init`）**：`python3 -m lever_secondbrain.runtime.init --install-scheduler --dry-run` → `--apply` 可跨平台自动配置每 2 分钟执行 `capture tick --with-index`（macOS `launchd` / Linux `# BEGIN/END secondbrain-capture` 标记 crontab / Windows 无黑框 `pythonw.exe` 计划任务），随时可用 `--uninstall-scheduler --apply` 干净卸载。
-- `scripts/capture_tick.sh`：切换到仓库根目录；读取可选且不进 Git 的 `.runtime/capture_tick.env`（模板 `templates/runtime/capture_tick.example.env`）；若设置了 `SB_REQUIRE_MOUNT` 且该目录不存在则中止；把 `SB_EXTRA_PATH`（如设置）与 `/opt/homebrew/bin` 前置进 `PATH`（供可选 `zstd` 使用）；用 `/usr/bin/python3 -m lever_secondbrain.capture.cli tick --json` 运行，并把带时间戳的一行追加到 `SB_LOG_DIR`/capture_tick.log（默认 `.runtime/logs/`）。机器相关路径因此不会出现在受版本管理的文件里。
+- `scripts/capture_tick.sh`：切换到仓库根目录；读取可选且不进 Git 的 `.runtime/capture_tick.env`（模板 `templates/runtime/capture_tick.example.env`）；若设置了 `SB_REQUIRE_MOUNT` 且该目录不存在则中止；把 `SB_EXTRA_PATH`（如设置）与 `/opt/homebrew/bin` 前置进 `PATH`（供可选 `zstd` 使用）；先经 `lever_secondbrain.runtime.gc rotate-logs` 按 `SB_LOG_MAX_BYTES` / `SB_LOG_ROTATIONS` 轮转 `SB_LOG_DIR`/capture_tick.log；运行 `lever_secondbrain.capture.cli tick --json`；只要 `written > 0`（即便其他采集源存在局部报错，除非设置了 `SB_SKIP_FTS_INDEX=1`）或 `.runtime/state/fts5.sqlite` 尚未建立即自动触发增量 FTS5 索引刷新；把带时间戳的一行追加到 `SB_LOG_DIR`/capture_tick.log（默认 `.runtime/logs/`）；设置 `SB_CAPTURE_QUIET=1` 时静默省略标准输出回显（适配无噪音定时调度）。机器相关路径因此不会出现在受版本管理的文件里。
 - `templates/launchd/` 下的示例 launchd 任务：`StartInterval` 为 120（2 分钟），`RunAtLoad` 为 true。复制并按需修改到 `~/Library/LaunchAgents/` 后用 `launchctl` 加载；由于游标仅在成功时推进，重复或重叠执行也是安全幂等的。
 
 ## 11. 双边采集、角色硬隔离与噪音裁剪
@@ -403,6 +404,6 @@ source = "codex"                 # 可选来源标签
 ## 13. 保真校验与工程加固保证（2026-12-26）
 
 - **逐字节保真黄金测试**：`lever_secondbrain/tests/test_fidelity_golden.py` 在临时 vault 中通过对话适配器与采集写入器写入多角色 user + assistant 中文 Markdown 对话（含反引号、列表、标题、段落）到 `01-memory`，再经查询/状态链路读回，把完整原文（包括完整的 assistant 正文）逐字节比对一致；全程不触碰真实 vault。
-- **Agent 统一查询入口**：两个技能在通用检索/回忆时调用 `python3 -m lever_secondbrain.state.cli query QUERY`（自动路由 FTS5 或 Hindsight，不可达时回退 FTS5），同时保留 `lever_secondbrain.query.cli` 用于精确日期、会话、角色与坐标查询。
+- **Agent 统一查询入口**：日常检索优先路由至 `sb_recall` / `python3 -m lever_secondbrain.recall.cli recall`（单次调用跨 `00-原则层/`、`02-上层空间/` 与 `01-记忆层/` 分栏召回），同时保留 `lever_secondbrain.state.cli query` 与 `lever_secondbrain.query.cli` 作为底层 `01-记忆层/` 全文检索及精确日期、会话、角色与坐标回溯入口。
 - **下游作业可续跑**：提炼批次、防呆审计分块与 Hindsight 同步检查点统一保存在 `.runtime/state/`。默认并发 `1`，硬上限 `2`（超过 `2` 直接拒绝，原因在于上游模型池与本地 Hindsight 是共享瓶颈）；429/5xx 重试遵守 `Retry-After`；重试耗尽后非零退出且游标停留在最后一次成功处。提炼/审计显式窗口跨度 7 天及以下且结束日不早于昨天时视为最近一周，周一主作业的 `--end <昨天> --days 7` 窗口可直接通过；结束日早于昨天或跨度超过 7 天时需传 `--full-backfill`。默认窗口不变。Hindsight 游标持久化 `chunk_chars`：未传时沿用或可靠推断，否则以 `chunk_chars_mismatch` 拒绝真实发送（dry-run 只报告），显式改变时标记 `chunk_chars_changed`。
-- **运维工具**：作业状态（`idle|running|ok|degraded|failed`）、死信 `failed_items`、仅 `failed` 或连续两次 `degraded` 才触发的本地告警字段，以及基于 flock 的幂等调度详见 [`DEPLOYMENT.md`](DEPLOYMENT.md)。
+- **运维工具**：作业状态（`idle|running|ok|degraded|failed`）、死信 `failed_items`、仅 `failed` 或连续两次 `degraded` 才触发的本地告警字段，以及基于跨平台 `filelock.py` 的幂等调度详见 [`DEPLOYMENT.md`](DEPLOYMENT.md)。

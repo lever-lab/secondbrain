@@ -30,8 +30,13 @@ from lever_secondbrain.capture.noise import is_injected_user_noise
 from lever_secondbrain.capture.writer import load_paths, load_paths_config
 from lever_secondbrain.query.reader import list_by_date
 from lever_secondbrain.runtime.filelock import file_lock
-from lever_secondbrain.runtime.paths import memory_dir as runtime_memory_dir
-from lever_secondbrain.runtime.paths import repo_root_of
+from lever_secondbrain.runtime.paths import (
+    EN_LIVE_NOTES_DIR_NAME,
+    ZH_LIVE_NOTES_DIR_NAME,
+    live_notes_dir as runtime_live_notes_dir,
+    memory_dir as runtime_memory_dir,
+    repo_root_of,
+)
 from lever_secondbrain.runtime.planes import (
     PlanePolicy,
     classify_path,
@@ -110,8 +115,14 @@ def daily_dir(vdir: Path, *, repo_root: Path | None = None, lang: str | None = N
             candidate = vdir / name
             if candidate.is_dir():
                 return candidate
+        excluded_names = set(TIMELINE_DIR_NAMES) | {ZH_LIVE_NOTES_DIR_NAME, EN_LIVE_NOTES_DIR_NAME}
+        if repo_root is not None:
+            try:
+                excluded_names.add(runtime_live_notes_dir(repo_root).name)
+            except Exception:
+                pass
         for child in sorted(vdir.iterdir()):
-            if child.is_dir() and child.name not in TIMELINE_DIR_NAMES and not child.name.isascii():
+            if child.is_dir() and child.name not in excluded_names and not child.name.isascii():
                 return child
     eff_lang = lang if lang in {"zh", "en"} else _configured_lang(repo_root)
     if eff_lang == "zh":
@@ -784,17 +795,6 @@ def _inspect_view_target(
         "bytes": raw_bytes,
         "plane": plane,
     }
-
-
-def _assert_writable_view_path(
-    path: Path,
-    *,
-    repo_root: Path | None = None,
-    vault: Path | None = None,
-) -> None:
-    root = repo_root_of(repo_root)
-    policy = resolve_planes(root, vault)
-    _inspect_view_target(path, policy=policy)
 
 
 _STAT_UNKNOWN = object()

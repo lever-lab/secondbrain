@@ -29,6 +29,8 @@ import json
 import os
 import re
 import sys
+import tempfile
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -206,6 +208,7 @@ def make_handler(
 ) -> type[BaseHTTPRequestHandler]:
     resolved_root = repo_root_of(repo_root)
     secret_tokens = (token, ingest_token)
+    ingest_thread_lock = threading.Lock()
 
     class ReadOnlyHandler(BaseHTTPRequestHandler):
         server_version = "SecondBrainRead/1"
@@ -498,8 +501,8 @@ def make_handler(
                 fallback: str | None = None
                 if data.get("upper_index_source") == "memory_fallback":
                     fallback = "upper_memory_fallback"
-                elif data.get("memory_status") == "memory_index_missing":
-                    fallback = "memory_index_missing"
+                elif data.get("memory_status") in ("memory_index_missing", "hindsight_unavailable"):
+                    fallback = str(data.get("memory_status"))
             except (ValueError, UI.UpperIndexError) as exc:
                 self._audit(
                     cmd="recall",
@@ -857,31 +860,63 @@ def make_handler(
                 self._handle_trace(params, qs)
                 return
             if url.path == "/v1/query":
-                q_limit = max(0, min(_int(params, "limit", 100), MAX_QUERY_LIMIT))
-                if q_limit <= 0:
-                    self._send(200, {"results": []})
+                try:
+                    q_limit = max(0, min(_int(params, "limit", 100), MAX_QUERY_LIMIT))
+                    if q_limit <= 0:
+                        self._send(200, {"results": []})
+                        return
+                    hits = query_entries(
+                        date=params.get("date"), start=params.get("start"), end=params.get("end"),
+                        stream=params.get("stream"), source=params.get("source"), session=params.get("session"),
+                        q=params.get("q"), limit=q_limit, repo_root=resolved_root,
+                    )
+                except ValueError as exc:
+                    self._send(400, {"error": _safe_error(exc, resolved_root, secret_tokens)})
                     return
-                hits = query_entries(
-                    date=params.get("date"), start=params.get("start"), end=params.get("end"),
-                    stream=params.get("stream"), source=params.get("source"), session=params.get("session"),
-                    q=params.get("q"), limit=q_limit, repo_root=resolved_root,
-                )
+                except Exception as exc:
+                    self.log_message("internal error on /v1/query: %s", _safe_error(exc, resolved_root, secret_tokens))
+                    self._send(500, {"error": "internal_server_error"})
+                    return
                 self._send(200, {"results": [dataclasses.asdict(h) for h in hits]})
                 return
             if url.path.startswith("/v1/session/"):
-                sid = unquote(url.path[len("/v1/session/"):])
-                hits = get_session(sid, stream=params.get("stream"), repo_root=resolved_root)
+                try:
+                    sid = unquote(url.path[len("/v1/session/"):])
+                    hits = get_session(sid, stream=params.get("stream"), repo_root=resolved_root)
+                except ValueError as exc:
+                    self._send(400, {"error": _safe_error(exc, resolved_root, secret_tokens)})
+                    return
+                except Exception as exc:
+                    self.log_message("internal error on /v1/session: %s", _safe_error(exc, resolved_root, secret_tokens))
+                    self._send(500, {"error": "internal_server_error"})
+                    return
                 self._send(200, {"results": [dataclasses.asdict(h) for h in hits]})
                 return
             if url.path == "/v1/sessions":
-                items = list_sessions(params.get("date"), params.get("source"), params.get("stream"), resolved_root)
+                try:
+                    items = list_sessions(params.get("date"), params.get("source"), params.get("stream"), resolved_root)
+                except ValueError as exc:
+                    self._send(400, {"error": _safe_error(exc, resolved_root, secret_tokens)})
+                    return
+                except Exception as exc:
+                    self.log_message("internal error on /v1/sessions: %s", _safe_error(exc, resolved_root, secret_tokens))
+                    self._send(500, {"error": "internal_server_error"})
+                    return
                 self._send(200, {"results": items})
                 return
             if url.path == "/v1/entry":
                 if not params.get("path") or not params.get("id"):
                     self._send(400, {"error": "path and id are required"})
                     return
-                hit = get_by_coordinate(f"{params['path']}#{params['id']}", repo_root=resolved_root)
+                try:
+                    hit = get_by_coordinate(f"{params['path']}#{params['id']}", repo_root=resolved_root)
+                except ValueError as exc:
+                    self._send(400, {"error": _safe_error(exc, resolved_root, secret_tokens)})
+                    return
+                except Exception as exc:
+                    self.log_message("internal error on /v1/entry: %s", _safe_error(exc, resolved_root, secret_tokens))
+                    self._send(500, {"error": "internal_server_error"})
+                    return
                 if hit is None:
                     self._send(404, {"error": "not_found"})
                     return
@@ -948,13 +983,33 @@ def make_handler(
                 self._send(400, {"error": str(exc)})
                 return
             records = payload["records"]
-            incoming = default_incoming_dir(resolved_root)
-            folder = incoming / machine
-            folder.mkdir(parents=True, exist_ok=True)
-            stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-            packet = folder / f"remote-{stamp}-{uuid.uuid4().hex[:8]}.jsonl"
-            packet.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
-            report = ingest_incoming(incoming, repo_root=resolved_root)
+            try:
+                serialized = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records).encode("utf-8")
+                incoming = default_incoming_dir(resolved_root)
+                folder = incoming / machine
+                folder.mkdir(parents=True, exist_ok=True)
+                stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+                packet = folder / f"remote-{stamp}-{uuid.uuid4().hex[:8]}.jsonl"
+                tmp_fd, tmp_name = tempfile.mkstemp(dir=str(folder), prefix=".remote-", suffix=".tmp")
+                tmp_path = Path(tmp_name)
+                try:
+                    with os.fdopen(tmp_fd, "wb") as fh:
+                        fh.write(serialized)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.replace(tmp_path, packet)
+                except BaseException:
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
+                    raise
+                with ingest_thread_lock:
+                    report = ingest_incoming(incoming, repo_root=resolved_root)
+            except Exception as exc:
+                self.log_message("internal error on /v1/ingest: %s", _safe_error(exc, resolved_root, secret_tokens))
+                self._send(500, {"error": "internal_server_error"})
+                return
             self._send(200 if report["ok"] else 422, {
                 "ok": report["ok"],
                 "received": len(records),

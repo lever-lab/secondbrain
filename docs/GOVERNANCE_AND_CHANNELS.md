@@ -24,7 +24,7 @@ The solution splits governance by **time sensitivity and door type** (fast/slow 
 | Scope | (1) Live preferences and active runtime configuration; (2) instant thoughts and untested hypotheses | (1) `00-personal-principles.md`; (2) `00-agent-rules.md`; (3) `00-principles/sub-principles/`; (4) formal cognition and domain knowledge |
 | Who can write | Any ordinary agent, **strictly via controlled CLIs or skills** — never by hand-editing the full file | Read-only for ordinary agents; the engine produces candidates only; final writes go through a single governance entrypoint |
 | Effective latency | Seconds; the very next agent querying SecondBrain reads it right after the principle layer | Daily or slower; prioritize cleanliness over speed |
-| Safety guardrails | Exclusive `flock`, timezone-aware timestamps, source agent attribution, append-only change log, rollback at any time | Display full diff -> explicit human sign-off -> write to disk -> append entry to `vault/evolution-log.md` |
+| Safety guardrails | Exclusive cross-platform file lock (`filelock.py`), timezone-aware timestamps, source agent attribution, append-only change log, rollback at any time | Display full diff -> explicit human sign-off -> write to disk -> append entry to `vault/evolution-log.md` |
 
 ### 2.1 Fast Channel: Live Preferences and Active Runtime Configuration
 
@@ -72,7 +72,7 @@ This loop prevents both unauthorized AI edits (loss of control) and stale, ossif
 Without a retirement mechanism, a principle layer inevitably bloats and rots. Four hard subtraction rules apply:
 
 1. **Check for duplicates before adding; forbid synonymous stacking**: Merge into or replace an existing clause rather than adding a new one; route transient tool or model preferences straight back to the fast channel (`02-spaces/state/live-preferences.md`).
-2. **"Retire upon automation graduation" (primary subtraction rule)**: Whenever a constraint previously enforced by prose reminders is **pushed down into architectural constraints, deterministic scripts, validators, or mandatory unit tests** (for example, `check_boundaries.py` blocking non-ASCII tracked paths, code-level `user`/`note` ownership checks in `extract`/`apply`, or `flock` concurrency locks in `pref`), **immediately retire** the verbose prose steps in the principle layer or compress them into a one-line principle statement to free context budget.
+2. **"Retire upon automation graduation" (primary subtraction rule)**: Whenever a constraint previously enforced by prose reminders is **pushed down into architectural constraints, deterministic scripts, validators, or mandatory unit tests** (for example, `check_boundaries.py` blocking non-ASCII tracked paths, code-level `user`/`note` ownership checks in `extract`/`apply`, or cross-platform `filelock.py` concurrency locks in `pref`), **immediately retire** the verbose prose steps in the principle layer or compress them into a one-line principle statement to free context budget.
 3. **"Two consecutive intentional exceptions trigger mandatory review"**: When a rule is intentionally overridden by the user on 2 consecutive occasions during real collaboration, its boundary is misaligned or its premise has shifted; automatically flag it for review with a mandatory three-way choice: **(1) narrow its scope, (2) demote it back to a fast-channel live preference, or (3) formally retire and delete it**.
 4. **"Clear retired prose; record history in the evolution log"**: Delete retired clauses directly from active prose in `00-principles/` (keeping the control plane ultra-lean with high signal-to-noise), and append only a single log entry to `vault/evolution-log.md`: `YYYY-MM-DD Retired clause X (reason: automated via script / premise changed)`.
 
@@ -118,7 +118,7 @@ Ordinary agents query SecondBrain only when a request involves the user's past c
 
 | Command | Behavior |
 | --- | --- |
-| `pref set <key> "<value>" --source <agent> [--note <text>] [--dry-run] [--vault PATH]` | Writes or overwrites a key under an exclusive `flock`, appends timezone-aware timestamp, source, and previous value to the append-only history, and refreshes `.runtime/state/live-brief.md`; returns `unchanged` if the value is identical. |
+| `pref set <key> "<value>" --source <agent> [--note <text>] [--dry-run] [--vault PATH]` | Writes or overwrites a key under an exclusive cross-platform file lock (`filelock.py`), appends timezone-aware timestamp, source, and previous value to the append-only history, and refreshes `.runtime/state/live-brief.md`; returns `unchanged` if the value is identical. |
 | `pref get <key>` | Outputs the active value, timestamp, and source; exits non-zero if the key does not exist or is archived. |
 | `pref list [--all]` | Outputs active preferences (`--all` includes archived keys). |
 | `pref unset <key> --source <agent> [--dry-run]` | Marks the key archived and appends a history row; never deletes history. |

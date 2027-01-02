@@ -2,7 +2,7 @@ English | [简体中文](zh-CN/ROADMAP.md)
 
 # SecondBrain Public Engineering Roadmap
 
-> This document describes SecondBrain's core operational loops, the shipped `v0.1.x` (`v0.1.2` hardening) baseline, explicit non-goals, and open evolution directions for `v0.2+` (see the [Documentation Hub](README.md) for the full index).
+> This document describes SecondBrain's core operational loops, the shipped `v0.2.x` (`v0.2.1` hardening & lifecycle GC) baseline, explicit non-goals, and open evolution directions for `v0.2.x+` / `v0.3+` (see the [Documentation Hub](README.md) for the full index).
 
 ---
 
@@ -17,7 +17,7 @@ SecondBrain follows **"minimal, coherent microkernel x open external ecosystem"*
 
 ---
 
-## 2. Shipped `v0.1.x` Baseline (Through `v0.1.2` Pre-Release Hardening)
+## 2. Shipped `v0.2.x` Baseline (Through `v0.2.1` Hardening & Lifecycle GC)
 
 | Capability Area | Delivered Core Capabilities |
 | --- | --- |
@@ -26,13 +26,13 @@ SecondBrain follows **"minimal, coherent microkernel x open external ecosystem"*
 | **Two-Tier Retrieval & Unified Read Plane** | Dual SQLite FTS5 (`fts5.sqlite` + `upper_fts.sqlite`), automatic CJK 2-gram fallback, human-voice anti-dilution dual pool, server-side batch synonym merge (`queries=[...]`), 5 semantic primitives (`sb_brief`, `sb_recall`, `sb_preflight`, `sb_trace`, `sb_capture`), and metadata-only recall auditing |
 | **Three-Channel MCP & Multi-Host Access** | Local `stdio` MCP, `--remote` HTTPS proxy, stateless Streamable HTTP `POST /mcp` + `/v1/*` (dual read/ingest token isolation, strict `Origin` 403 DNS-rebinding protection, query-string-stripped & token-redacted access logs, `templates/relay/` configs) |
 | **Code-Enforced Write Separation & Governance** | 5-state relative cognition authority (code-locked `AI = auto`, `review-queue.md` proposal queue), fast/slow dual-channel governance (`pref` live preferences + `live-brief.md`, nightly read-only `promote-scan`), and mutable `live-notes/` mirror with one-way freezing |
-| **Integrity, Hardening & Defense-in-Depth Privacy** | `01-memory/` prefix SHA-256 tamper-evident chain (anchored inside encrypted backup manifests), three-plane `PlanePolicy` (`immutable`/`curated`/`ephemeral`) with cross-plane `promote`/`suppress`/`extract-out`/`redact` transfers, progressive opt-in `soft`/`hard` OS sealing (`lever_secondbrain.runtime.seal`), opt-in 1.5-layer curated Git (`init-curated-git`), single `privacy.py` outbound redaction source + extensible `.runtime/privacy_patterns.local.toml` custom domain regexes, structural `ai-stop` & protected-zone hard deny across all readers, `age + zstd` encrypted cold backup with sandbox restore verification |
-| **Lifecycle GC & Retrieval Resilience (`v0.2` Hardening)** | `sb_trace(mode="daily")` (digest + post-cutoff delta + automatic `live_fallback`), bounded `mode="date"` (`50`/`500` + `group_by_session` + `session_summary`), `views/builder.py` HTTP retry + redact-before-slice + pre-write coordinate verification + curated overwrite protection, safe-by-default global lifecycle GC (`lever_secondbrain.runtime.gc`), lossless `last_user_sha256` cursor compaction, multi-generation log rotation, and read-only `planes`/`seal`/`gc` observability in `health` |
+| **Integrity, Hardening & Defense-in-Depth Privacy** | `01-memory/` prefix SHA-256 tamper-evident chain (anchored inside encrypted backup manifests), three-plane `PlanePolicy` (`immutable`/`curated`/`ephemeral`) with cross-plane `promote`/`suppress`/`unsuppress`/`extract-out`/`redact` transfers, progressive opt-in `soft`/`hard` OS sealing (`lever_secondbrain.runtime.seal`, including macOS `UF_APPEND` / `uchg`), opt-in 1.5-layer curated Git (`init-curated-git`), single `privacy.py` outbound redaction source + extensible `.runtime/privacy_patterns.local.toml` custom domain regexes, structural `ai-stop` & protected-zone hard deny across all readers, `age + zstd` encrypted cold backup with sandbox restore verification |
+| **Lifecycle GC & Retrieval Resilience (`v0.2.1` Hardening)** | `sb_trace(mode="daily")` (digest + post-cutoff delta + automatic `live_fallback`), bounded `mode="date"` (`50`/`500` + `group_by_session` + `session_summary`), `views/builder.py` HTTP retry + redact-before-slice + pre-write coordinate verification + curated overwrite protection, safe-by-default global lifecycle GC (`lever_secondbrain.runtime.gc`), lossless `last_user_sha256` cursor compaction, multi-generation log rotation, and read-only `planes`/`seal`/`gc` observability in `health` |
 | **Multi-Source Capture, DIY & One-Shot Bootstrap** | 6 Tier-1 built-in host adapters (`claude_code`, `codex`, `agy`, `dsh`, `workbuddy`, `qwen`) + `apple_notes` + `markdown_archive` + 3-tier zero-core-edit DIY interfaces (`append` / `ingest-jsonl` / `local:` hot plugins) + `check-adapter` sandbox verifier + `lever_secondbrain.runtime.init` bootstrap kit (redacted previews & `.bak` preservation) |
 
 ---
 
-## 3. Open Evolution Directions for `v0.2+` (Driven by Real Bottlenecks)
+## 3. Open Evolution Directions for `v0.2.x+` / `v0.3+` (Driven by Real Bottlenecks)
 
 *(Completed in `v0.1.2`: automatic `v0.1.0` `engine.*` macOS `launchd` plist replacement in `_is_managed_launchd_plist()`, legacy `engine.*` migration hints in `load_local_adapter()` and `deploy_pull.sh`, and unified `secondbrain` wheel packaging.)*
 

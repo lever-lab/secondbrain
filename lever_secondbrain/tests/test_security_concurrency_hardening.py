@@ -107,7 +107,7 @@ class PrivacyAndViewsRedactionTests(unittest.TestCase):
     def test_store_and_audit_match_privacy_single_source_of_truth(self) -> None:
         samples = [
             "Call 13800138000 or 010-12345678 for alice@example.com",
-            "ID 11010119900101123X card 6222021234567890123",
+            "ID 11010119900101123X card 6222021234567890128",
             "Key sk-abcdef1234567890xyz and api_key: supersecret999",
             "Password: SecretPass99881 and token=AuthTok99881",
             "Personal marker SECRET_CUSTOM_NAME and INTERNAL_PROJECT_TAG",
@@ -286,11 +286,11 @@ class PrivacyAndViewsRedactionTests(unittest.TestCase):
 
     def test_redact_preserving_coords_is_deterministic_with_multiple_numeric_coords(self) -> None:
         c1 = "`dialogue/2026-12-27__a.md#1234567890123456`"
-        c2 = "`note/2026-12-27__b.md#6222021234567890123`"
+        c2 = "`note/2026-12-27__b.md#6222021234567890128`"
         c3 = "`dialogue/2026-12-27__c.md#13800138000`"
         sample = (
             f"{c1} phone 13800138000 {c2}{c3} "
-            "email dave@example.com card 6222021234567890123 SECRET_CUSTOM_NAME"
+            "email dave@example.com card 6222021234567890128 SECRET_CUSTOM_NAME"
         )
         out = V_builder._redact_preserving_coords(sample, self.root)
         self.assertIn(c1, out)
@@ -302,7 +302,7 @@ class PrivacyAndViewsRedactionTests(unittest.TestCase):
         # Verify the non-coordinate occurrences of the 11-digit phone and 19-digit card were redacted.
         stripped_coords = out.replace(c1, "").replace(c2, "").replace(c3, "")
         self.assertNotIn("13800138000", stripped_coords)
-        self.assertNotIn("6222021234567890123", stripped_coords)
+        self.assertNotIn("6222021234567890128", stripped_coords)
 
         _sys, user = V_builder.build_prompt(
             "2026-12-27",

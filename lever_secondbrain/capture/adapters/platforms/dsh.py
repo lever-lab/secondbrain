@@ -19,7 +19,16 @@ from typing import Any
 
 from lever_secondbrain.capture.noise import is_injected_user_noise
 
-from .common import ParseResult, iter_files, join_text, make_entry, read_jsonl_from_offset, to_local
+from .common import (
+    ParseResult,
+    iter_files,
+    join_text,
+    make_entry,
+    read_jsonl_from_offset,
+    read_jsonl_text,
+    split_jsonl_lines,
+    to_local,
+)
 
 
 def _common_zstd_candidates() -> list[Path]:
@@ -135,12 +144,12 @@ def _read_rows(file: Path, errors: list[str]) -> list[tuple[int, dict[str, Any]]
             return []
     else:
         try:
-            text = file.read_text(encoding="utf-8")
+            text = read_jsonl_text(file)
         except (OSError, UnicodeDecodeError) as exc:
             errors.append(f"{file.name}: cannot read ({exc})")
             return []
     rows = []
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    for lineno, line in enumerate(split_jsonl_lines(text), start=1):
         if not line.strip():
             continue
         try:

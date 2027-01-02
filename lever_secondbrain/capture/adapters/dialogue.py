@@ -14,6 +14,11 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable
 
+from lever_secondbrain.capture.adapters.platforms.common import (
+    read_jsonl_stream,
+    read_jsonl_text,
+    split_jsonl_lines,
+)
 from lever_secondbrain.capture.writer import VALID_ROLES, CaptureEntry, WriteResult, append_entry
 from lever_secondbrain.runtime.stdio import ensure_utf8_stdio
 
@@ -56,7 +61,7 @@ def load_records(text: str) -> list[Any]:
             raise ValueError("JSON input must be an array of records")
         return data
     records: list[Any] = []
-    for lineno, line in enumerate(stripped.splitlines(), start=1):
+    for lineno, line in enumerate(split_jsonl_lines(stripped), start=1):
         if not line.strip():
             continue
         try:
@@ -127,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
     args = parser.parse_args(argv)
 
-    text = sys.stdin.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
+    text = read_jsonl_stream(sys.stdin) if args.input == "-" else read_jsonl_text(Path(args.input))
     try:
         records = load_records(text)
     except ValueError as exc:

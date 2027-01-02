@@ -42,6 +42,41 @@ def iter_files(path: Path, suffixes: tuple[str, ...]) -> list[Path]:
     return sorted(p for p in path.rglob("*") if p.is_file() and p.name.endswith(suffixes))
 
 
+def split_jsonl_lines(text: str) -> list[str]:
+    """Split JSONL text strictly on LF/CRLF without splitting on Unicode line separators.
+
+    Python's ``str.splitlines()`` splits on U+2028 (LS), U+2029 (PS), NEL, VT, FF,
+    and bare CR, which breaks valid RFC 8259 JSON strings containing raw Unicode
+    line/paragraph separators. Only CR immediately followed by LF (CRLF) is stripped;
+    bare CR (including at EOF) is preserved verbatim.
+    """
+    if not text:
+        return []
+    has_trailing_lf = text.endswith("\n")
+    if has_trailing_lf:
+        text = text[:-1]
+    parts = text.split("\n")
+    last_idx = len(parts) - 1
+    return [
+        part[:-1] if part.endswith("\r") and (idx < last_idx or has_trailing_lf) else part
+        for idx, part in enumerate(parts)
+    ]
+
+
+def read_jsonl_text(path: Path) -> str:
+    """Read UTF-8 JSONL text with ``newline=''`` so bare CR is never translated to LF."""
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        return fh.read()
+
+
+def read_jsonl_stream(stream: Any) -> str:
+    """Read UTF-8 JSONL text from a stream without universal-newline CR translation."""
+    buf = getattr(stream, "buffer", None)
+    if buf is not None:
+        return buf.read().decode("utf-8")
+    return str(stream.read())
+
+
 def read_jsonl_from_offset(
     path: Path,
     errors: list[str],

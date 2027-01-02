@@ -38,7 +38,13 @@ from pathlib import Path
 from typing import Any
 
 from lever_secondbrain.capture.adapters.note import parse_time
-from lever_secondbrain.capture.adapters.platforms.common import iter_files, to_local
+from lever_secondbrain.capture.adapters.platforms.common import (
+    iter_files,
+    read_jsonl_stream,
+    read_jsonl_text,
+    split_jsonl_lines,
+    to_local,
+)
 from lever_secondbrain.capture.cursor import (
     file_identity,
     file_signature,
@@ -1685,7 +1691,7 @@ def ingest_jsonl(
         if not fpath.is_file():
             raise ValueError(f"input file not found: {fpath}")
         try:
-            raw_lines = fpath.read_text(encoding="utf-8").splitlines()
+            raw_lines = split_jsonl_lines(read_jsonl_text(fpath))
         except (OSError, UnicodeDecodeError) as exc:
             raise ValueError(f"cannot read input file {fpath}: {exc}") from exc
     else:
@@ -2297,7 +2303,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "ingest-jsonl":
         eff_root = args.root
-        in_lines = None if args.file_path is not None else sys.stdin.read().splitlines()
+        try:
+            in_lines = None if args.file_path is not None else split_jsonl_lines(read_jsonl_stream(sys.stdin))
+        except (OSError, UnicodeDecodeError) as exc:
+            err_msg = f"cannot read stdin: {exc}"
+            if args.json:
+                print(json.dumps({"command": "ingest-jsonl", "ok": False, "error": err_msg}, ensure_ascii=False, indent=2))
+            else:
+                print(f"ERROR: {err_msg}", file=sys.stderr)
+            return 2
         try:
             rep = ingest_jsonl(
                 lines=in_lines,

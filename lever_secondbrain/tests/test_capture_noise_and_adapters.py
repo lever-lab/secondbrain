@@ -563,6 +563,203 @@ class AdapterAndPipelineNoiseTests(unittest.TestCase):
             self.assertEqual(sources[key]["written"], 1)
             self.assertEqual(sources[key]["status"], "ok")
 
+    def test_jsonl_parsers_preserve_unicode_line_separators_without_splitting(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        from lever_secondbrain.capture.adapters import dialogue as dialogue_adapter
+        from lever_secondbrain.capture.adapters.platforms import dsh as dsh_mod
+        from lever_secondbrain.capture.adapters.platforms.common import split_jsonl_lines
+
+        ls = "\u2028"
+        ps = "\u2029"
+        nel = "\u0085"
+        vt = "\x0b"
+        ff = "\x0c"
+
+        # 1. Helper unit edge cases: strict LF/CRLF only; never split on LS/PS/NEL/VT/FF/bare CR.
+        self.assertEqual(split_jsonl_lines(""), [])
+        self.assertEqual(split_jsonl_lines("\n"), [""])
+        self.assertEqual(split_jsonl_lines("\r\n"), [""])
+        self.assertEqual(
+            split_jsonl_lines(f'{{"a":"x{ls}y{ps}z{nel}"}}\r\n{{"b":"ok"}}\r\n'),
+            [f'{{"a":"x{ls}y{ps}z{nel}"}}', '{"b":"ok"}'],
+        )
+        self.assertEqual(split_jsonl_lines('{"a":1}\r{"b":2}'), ['{"a":1}\r{"b":2}'])
+        self.assertEqual(split_jsonl_lines("abc\r"), ["abc\r"])
+        self.assertEqual(split_jsonl_lines("\r"), ["\r"])
+        self.assertEqual(split_jsonl_lines("abc\r\r\n"), ["abc\r"])
+        self.assertEqual(split_jsonl_lines("a\r\nb\r"), ["a", "b\r"])
+        self.assertEqual(split_jsonl_lines(f'{{"a":1}}{vt}{{"b":2}}'), [f'{{"a":1}}{vt}{{"b":2}}'])
+        self.assertEqual(split_jsonl_lines(f'{{"a":1}}{ff}{{"b":2}}'), [f'{{"a":1}}{ff}{{"b":2}}'])
+
+        # 2. DSH .jsonl.zstd containing raw U+2028/U+2029/U+0085 and CRLF across tool/result and messages
+        dsh_dir = self.base / "dsh_u2028" / "sess-u2028"
+        dsh_dir.mkdir(parents=True)
+        zstd_file = dsh_dir / "session.v4.jsonl.zstd"
+        zstd_file.write_bytes(b"mock-zstd-payload")
+        dsh_rows = [
+            {"type": "session", "version": 4, "id": "sess-u2028", "createdAt": 1798807800000},
+            {"type": "tool/result", "seq": 1, "time": 1798807801000,
+             "data": {"output": f"part1{ls}part2{ps}part3{nel}part4"}},
+            {"type": "user/message", "seq": 2, "time": 1798807802000,
+             "data": {"id": "u-ls", "role": "user",
+                      "content": [{"type": "text", "text": f"lineA{ls}lineB{nel}lineC"}],
+                      "source": {"kind": "user"}}},
+            {"type": "assistant/message", "seq": 3, "time": 1798807803000,
+             "data": {"message": {"id": "a-ps", "role": "assistant",
+                                  "content": [{"type": "text", "text": f"replyA{ps}replyB{nel}replyC"}]}}},
+        ]
+        zstd_payload = "".join(json.dumps(r, ensure_ascii=False) + "\r\n" for r in dsh_rows)
+        self.assertIn(ls, zstd_payload)
+        self.assertIn(ps, zstd_payload)
+        self.assertIn(nel, zstd_payload)
+
+        with mock.patch.object(dsh_mod, "_decompress_zstd_file", return_value=(zstd_payload, None)):
+            rep1 = capture_cli.run_adapter("dsh", dsh_dir, repo_root=self.root, use_cursor=True)
+            self.assertTrue(rep1["ok"], rep1)
+            self.assertEqual(rep1["errors"], [])
+            self.assertEqual(rep1["parsed"], 2)
+            self.assertEqual(rep1["written"], 2)
+
+            # Because parse_errors == 0, cursor must advance and skip the file on second run.
+            rep2 = capture_cli.run_adapter("dsh", dsh_dir, repo_root=self.root, use_cursor=True)
+            self.assertTrue(rep2["ok"], rep2)
+            self.assertEqual(rep2["files_scanned"], 0)
+            self.assertEqual(rep2["files_skipped"], 1)
+
+        # DSH bare-CR-separated objects must NOT be treated as two separate records.
+        dsh_cr_payload = (
+            json.dumps(dsh_rows[0], ensure_ascii=False)
+            + "\n"
+            + json.dumps(dsh_rows[2], ensure_ascii=False)
+            + "\r"
+            + json.dumps(dsh_rows[3], ensure_ascii=False)
+            + "\n"
+        )
+        with mock.patch.object(dsh_mod, "_decompress_zstd_file", return_value=(dsh_cr_payload, None)):
+            cr_parsed = DshAdapter().parse_path(dsh_dir)
+            self.assertEqual(len(cr_parsed.entries), 0)
+            self.assertEqual(len(cr_parsed.errors), 1)
+            self.assertIn("invalid JSON", cr_parsed.errors[0])
+
+        # 3. Generic dialogue JSONL loader with CRLF and raw U+2028/U+2029/U+0085 (direct + CLI file/stdin)
+        dialogue_text = (
+            json.dumps({"timestamp": "2026-12-27T10:00:00", "role": "user", "content": f"hello{ls}world{nel}1"}, ensure_ascii=False)
+            + "\r\n"
+            + json.dumps({"timestamp": "2026-12-27T10:00:01", "role": "assistant", "content": f"ok{ps}done{nel}2"}, ensure_ascii=False)
+            + "\r\n"
+        )
+        self.assertIn(ls, dialogue_text)
+        self.assertIn(ps, dialogue_text)
+        self.assertIn(nel, dialogue_text)
+        loaded = dialogue_adapter.load_records(dialogue_text)
+        self.assertEqual(len(loaded), 2)
+        self.assertEqual(loaded[0]["content"], f"hello{ls}world{nel}1")
+        self.assertEqual(loaded[1]["content"], f"ok{ps}done{nel}2")
+
+        # Bare-CR-separated objects must fail JSONL parsing instead of splitting into 2 records.
+        bare_cr_text = (
+            json.dumps({"timestamp": "2026-12-27T10:00:05", "role": "user", "content": "cr-one"}, ensure_ascii=False)
+            + "\r"
+            + json.dumps({"timestamp": "2026-12-27T10:00:06", "role": "user", "content": "cr-two"}, ensure_ascii=False)
+            + "\n"
+        )
+        with self.assertRaises(ValueError):
+            dialogue_adapter.load_records(bare_cr_text)
+
+        bare_cr_file = self.base / "bare_cr.jsonl"
+        bare_cr_file.write_bytes(bare_cr_text.encode("utf-8"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(dialogue_adapter.main([str(bare_cr_file), "--source", "dlg-file-cr", "--root", str(self.root)]), 2)
+        self.assertEqual(list((self.root / "vault" / "01-memory").rglob("*dlg-file-cr*")), [])
+
+        # dialogue.main stdin with default universal newlines: accept CRLF+Unicode, reject bare CR with zero writes.
+        dlg_stdin_ok = io.TextIOWrapper(io.BytesIO(dialogue_text.encode("utf-8")), encoding="utf-8")
+        dlg_out = io.StringIO()
+        with mock.patch("sys.stdin", dlg_stdin_ok), contextlib.redirect_stdout(dlg_out):
+            rc_dlg_ok = dialogue_adapter.main(["-", "--source", "dlg-stdin-u2028", "--root", str(self.root)])
+        self.assertEqual(rc_dlg_ok, 0)
+        self.assertIn("records=2 written=2", dlg_out.getvalue())
+        self.assertEqual(len(list((self.root / "vault" / "01-memory").rglob("*dlg-stdin-u2028*"))), 1)
+
+        dlg_stdin_cr = io.TextIOWrapper(io.BytesIO(bare_cr_text.encode("utf-8")), encoding="utf-8")
+        with mock.patch("sys.stdin", dlg_stdin_cr), contextlib.redirect_stderr(io.StringIO()):
+            rc_dlg_cr = dialogue_adapter.main(["-", "--source", "dlg-stdin-cr", "--root", str(self.root)])
+        self.assertEqual(rc_dlg_cr, 2)
+        self.assertEqual(list((self.root / "vault" / "01-memory").rglob("*dlg-stdin-cr*")), [])
+
+        # 4. capture.cli ingest-jsonl file path and stdin path (CRLF + raw U+2028/U+2029/U+0085 + bare CR rejection)
+        ingest_file = self.base / "ingest_u2028.jsonl"
+        ingest_file.write_bytes(dialogue_text.encode("utf-8"))
+        ing_rep = capture_cli.ingest_jsonl(
+            file_path=ingest_file,
+            stream="dialogue",
+            source="test-u2028",
+            repo_root=self.root,
+        )
+        self.assertTrue(ing_rep["ok"], ing_rep)
+        self.assertEqual(ing_rep["errors"], [])
+        self.assertEqual(ing_rep["written"], 2)
+
+        bare_cr_rep = capture_cli.ingest_jsonl(
+            file_path=bare_cr_file,
+            stream="dialogue",
+            source="test-bare-cr",
+            repo_root=self.root,
+        )
+        self.assertFalse(bare_cr_rep["ok"])
+        self.assertEqual(bare_cr_rep["written"], 0)
+        self.assertEqual(len(bare_cr_rep["errors"]), 1)
+
+        stdin_payload = (
+            json.dumps(
+                {"timestamp": "2026-12-27T10:00:02", "role": "user", "content": f"stdin{ls}row{ps}ok{nel}end"},
+                ensure_ascii=False,
+            )
+            + "\r\n"
+            + json.dumps(
+                {"timestamp": "2026-12-27T10:00:03", "role": "assistant", "content": f"reply{ls}{ps}{nel}"},
+                ensure_ascii=False,
+            )
+            + "\r\n"
+        )
+        self.assertIn(ls, stdin_payload)
+        self.assertIn(ps, stdin_payload)
+        self.assertIn(nel, stdin_payload)
+        fake_stdin = io.TextIOWrapper(io.BytesIO(stdin_payload.encode("utf-8")), encoding="utf-8")
+        out_buf = io.StringIO()
+        with mock.patch("sys.stdin", fake_stdin), contextlib.redirect_stdout(out_buf):
+            rc = capture_cli.main([
+                "--root", str(self.root),
+                "ingest-jsonl",
+                "--stream", "dialogue",
+                "--source", "test-u2028-stdin",
+                "--json",
+            ])
+        self.assertEqual(rc, 0)
+        stdin_rep = json.loads(out_buf.getvalue())
+        self.assertTrue(stdin_rep["ok"], stdin_rep)
+        self.assertEqual(stdin_rep["written"], 2)
+
+        # Real TextIOWrapper stdin with universal newlines enabled by default must still reject bare CR.
+        fake_cr_stdin = io.TextIOWrapper(io.BytesIO(bare_cr_text.encode("utf-8")), encoding="utf-8")
+        cr_out = io.StringIO()
+        with mock.patch("sys.stdin", fake_cr_stdin), contextlib.redirect_stdout(cr_out):
+            rc_cr = capture_cli.main([
+                "--root", str(self.root),
+                "ingest-jsonl",
+                "--stream", "dialogue",
+                "--source", "test-bare-cr-stdin",
+                "--json",
+            ])
+        self.assertEqual(rc_cr, 1)
+        cr_stdin_rep = json.loads(cr_out.getvalue())
+        self.assertFalse(cr_stdin_rep["ok"])
+        self.assertEqual(cr_stdin_rep["written"], 0)
+        self.assertEqual(len(cr_stdin_rep["errors"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
